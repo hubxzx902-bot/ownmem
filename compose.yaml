@@ -1,0 +1,18 @@
+services:
+  supersleep:
+    build: .
+    image: supersleep:local
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,nodev,size=536870912,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["-container", "-data", "/data", "-port", "${PORT:-17836}", "-ollama", "${OLLAMA_URL-http://host.docker.internal:11434}", "-model", "${EMBED_MODEL:-qwen3-embedding:0.6b-q8_0}"]
+    ports:
+      - "127.0.0.1:${PORT:-17836}:${PORT:-17836}"
+    volumes:
+      - "${DATA_DIR:-./data}:/data"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

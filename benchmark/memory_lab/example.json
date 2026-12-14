@@ -1,0 +1,122 @@
+[
+  {
+    "source": "合成数据",
+    "seq": 0,
+    "topic": "图片上传大小上限",
+    "statement": "单张图片最多上传 15 MB。",
+    "link": "http://127.0.0.1:17836/#example/0",
+    "date": "2026-01-01",
+    "status": "confirmed",
+    "category": "采集与更新"
+  },
+  {
+    "source": "合成数据",
+    "seq": 1,
+    "topic": "离线地图刷新间隔",
+    "statement": "离线地图每隔四十八小时刷新一次。",
+    "link": "http://127.0.0.1:17836/#example/1",
+    "date": "2026-01-02",
+    "status": "confirmed",
+    "category": "采集与更新"
+  },
+  {
+    "source": "合成数据",
+    "seq": 2,
+    "topic": "试用期天数",
+    "statement": "新用户可免费试用十四天。",
+    "link": "http://127.0.0.1:17836/#example/2",
+    "date": "2026-01-03",
+    "status": "confirmed",
+    "category": "产品边界"
+  },
+  {
+    "source": "合成数据",
+    "seq": 3,
+    "topic": "首页卡片顺序",
+    "statement": "首页从上到下排列日程、天气和运动三张卡片。",
+    "link": "http://127.0.0.1:17836/#example/3",
+    "date": "2026-01-04",
+    "status": "confirmed",
+    "category": "浏览与检索"
+  },
+  {
+    "source": "合成数据",
+    "seq": 4,
+    "topic": "晨会地点",
+    "statement": "晨会在松林会议室举行。",
+    "link": "http://127.0.0.1:17836/#example/4",
+    "date": "2026-01-05",
+    "status": "confirmed",
+    "category": "产品边界"
+  },
+  {
+    "source": "合成数据",
+    "seq": 5,
+    "topic": "西区配送费",
+    "statement": "西区配送费用每单九元。",
+    "link": "http://127.0.0.1:17836/#example/5",
+    "date": "2026-01-06",
+    "status": "confirmed",
+    "category": "产品边界"
+  },
+  {
+    "source": "合成数据",
+    "seq": 6,
+    "topic": "夜间静音时段",
+    "statement": "夜间静音从二十二点到次日七点。",
+    "link": "http://127.0.0.1:17836/#example/6",
+    "date": "2026-01-07",
+    "status": "confirmed",
+    "category": "模型选择"
+  },
+  {
+    "source": "合成数据",
+    "seq": 7,
+    "topic": "评论审核方式",
+    "statement": "评论先由人工审核，再公开展示。",
+    "link": "http://127.0.0.1:17836/#example/7",
+    "date": "2026-01-08",
+    "status": "confirmed",
+    "category": "纠错与删除"
+  },
+  {
+    "source": "合成数据",
+    "seq": 8,
+    "topic": "测试环境区域",
+    "statement": "测试环境位于新加坡。",
+    "link": "http://127.0.0.1:17836/#example/8",
+    "date": "2026-01-09",
+    "status": "confirmed",
+    "category": "模型选择"
+  },
+  {
+    "source": "合成数据",
+    "seq": 9,
+    "topic": "付款成功通知渠道",
+    "statement": "付款成功后发送短信给付款人。",
+    "link": "http://127.0.0.1:17836/#example/9",
+    "date": "2026-01-10",
+    "status": "confirmed",
+    "category": "浏览与检索"
+  },
+  {
+    "source": "合成数据",
+    "seq": 10,
+    "topic": "文档编号规则",
+    "statement": "文档编号按年份与六位流水号组成。",
+    "link": "http://127.0.0.1:17836/#example/10",
+    "date": "2026-01-11",
+    "status": "confirmed",
+    "category": "采集与更新"
+  },
+  {
+    "source": "合成数据",
+    "seq": 11,
+    "topic": "灰度发布比例",
+    "statement": "新版本先面向百分之二的用户开放。",
+    "link": "http://127.0.0.1:17836/#example/11",
+    "date": "2026-01-12",
+    "status": "confirmed",
+    "category": "模型选择"
+  }
+]

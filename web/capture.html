@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none';base-uri 'none'">
+<title>SuperSleep · 离线采集</title>
+<style>
+:root{font:16px/1.65 -apple-system,system-ui,sans-serif;background:#f7f7fd;color:#222539}main{max-width:590px;margin:auto;padding:24px 12px}h1{font-size:24px;margin:0}section{background:white;padding:18px;border:1px solid #e2e1ef;border-radius:16px}p{color:#595d74;font-size:14px}
+label{display:block;margin:12px 0;font-weight:500}input,textarea,select,button{width:100%;box-sizing:border-box;border:1px solid #dbd9e8;background:white;color:inherit;font:inherit;padding:9px 11px;border-radius:9px}
+button{cursor:pointer;margin-top:10px}button[type=submit]{background:#5547ce;color:white}span{color:#5547ce;font-weight:650}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}small{color:#525970}
+</style>
+<main><span>SuperSleep</span><h1>离线采集</h1>
+<p>把手机或平板上的对话暂存在当前页面。导出后将文件传回电脑，选择「导入」或放进已启用的收件箱。页面不发送网络请求。</p>
+<section><form>
+<div class="pair"><label>来源<select name="source"><option>移动端</option><option>ChatGPT</option><option>Gemini</option><option>NotebookLM</option><option>DeepSeek</option><option>Codex</option><option>Antigravity</option><option>Claude</option><option>其他</option></select></label>
+<label>场景<select name="kind"><option>研究</option><option>日常</option><option>开发</option></select></label></div>
+<label>项目<input name="project" maxlength="60" placeholder="可选"></label>
+<label>原始时间（可选）<input name="original" type="datetime-local"></label>
+<label>标题<input name="title" placeholder="默认取第一行"></label>
+<label>对话或附件说明<textarea name="text" rows="5" placeholder="粘贴选中的内容"></textarea></label>
+<label>图片、录音和文档<input name="file" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.webm,.pdf,.docx" multiple></label>
+<small>附件合计不超过 32 MB。请在关闭页面前导出。</small>
+<button type="button" id="next">再记一条</button><button type="submit">导出采集包</button>
+<p role="status" id="state"></p></form></section></main>
+<script>
+const form=document.querySelector('form'),state=document.getElementById('state'),records=[];
+let total=0;
+function encoded(file){return new Promise((ok,bad)=>{const r=new FileReader();r.onload=()=>ok({name:file.name,data:r.result.split(',')[1]});r.onerror=()=>bad(Error('无法读取附件'));r.readAsDataURL(file)})}
+async function add(){
+ const data=Object.fromEntries(new FormData(form)), files=Array.from(form.elements.file.files);
+ delete data.file;
+ if(data.original)data.occurred_at=new Date(data.original).toISOString();
+ delete data.original;
+ if(!data.text.trim()&&!files.length)return false;
+ const size=files.reduce((n,x)=>n+x.size,0);
+ if(size+total>32*1024**2)throw Error('附件过大，请分批导出');
+ records.push({...data,id:'mobile-'+Array.from(crypto.getRandomValues(new Uint8Array(16))).map(x=>x.toString(16).padStart(2,'0')).join(''),capturedAt:new Date().toISOString(),files:await Promise.all(files.map(encoded))});
+ total+=size;
+ for(const name of ['text','title','file','original'])form.elements[name].value='';
+ state.textContent='本页暂存 '+records.length+' 条，请及时导出。';
+ return true;
+}
+async function submit(exporting){
+ for(const b of form.querySelectorAll('button'))b.disabled=true;
+ try{
+  const added=await add();
+  if(!records.length||!exporting&&!added){state.textContent='请填写原文或选择附件';return}
+  if(exporting){
+   const link=document.createElement('a');
+   link.href=URL.createObjectURL(new Blob([JSON.stringify({supersleepCapture:1,records})],{type:'application/json'}));
+   link.download='supersleep-'+Date.now()+'.json';document.body.append(link);link.click();link.remove();
+   setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+   state.textContent='已请求导出 '+records.length+' 条，请确认文件已保存。重复导入同一份采集包会自动跳过。';
+  }
+ }catch(e){state.textContent=e.message}finally{for(const b of form.querySelectorAll('button'))b.disabled=false}
+}
+document.getElementById('next').onclick=()=>submit(false);
+form.onsubmit=e=>{e.preventDefault();submit(true)};
+</script></html>

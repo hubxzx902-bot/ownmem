@@ -1,0 +1,414 @@
+import { tagPicker, projects, selectedSources } from './library.js';
+import { createInsight, reviewFact, library } from './knowledge.js';
+import { drawOverview, copyOverview } from './overview.js';
+import {
+  $,
+  api,
+  copyText,
+  drawDoc,
+  drawList,
+  drawNav,
+  drawStatus,
+  ico,
+  initial,
+  notify,
+  placeholder,
+  projectScope,
+  st,
+} from './view.js';
+import { showDialog } from './dialogs.js';
+import { quickCopy, connectionDialog, isMemoryPaste } from './connect.js';
+
+document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = ico(el.dataset.icon)));
+let timer,
+  searchNo = 0,
+  readNo = 0,
+  controller;
+function hashTarget() {
+  const parts = location.hash.slice(1).split('/');
+  if (parts[0] === 'project' && parts[1]) {
+    try {
+      return { project: decodeURIComponent(parts[1]) };
+    } catch {
+      return {};
+    }
+  }
+  return { id: parts[0], seq: Number(parts[1]) || 0, offset: Number(parts[2]) || 0, focus: parts.length > 1 };
+}
+function resetReader() {
+  st.active = '';
+  st.doc = null;
+  st.topics = null;
+  $('#reader').setAttribute('aria-label', '原文阅读');
+  $('.project-home').setAttribute('aria-current', 'false');
+}
+async function openDoc(id, seq = 0, focus = false, navigate = false, offset = 0) {
+  const no = ++readNo;
+  if (!id) {
+    resetReader();
+    placeholder();
+    return;
+  }
+  try {
+    const m = await api('memories/' + encodeURIComponent(id));
+    if (no !== readNo) return;
+    resetReader();
+    st.doc = m;
+    st.active = id;
+    st.seq = seq;
+    st.offset = offset;
+    st.raw = false;
+    st.focus = focus;
+    if (navigate) {
+      const url = '#' + id + (focus ? '/' + seq + (offset ? '/' + offset : '') : '');
+      if (location.hash !== url) history.pushState({}, '', url);
+      $('#shell').classList.add('reading');
+    }
+    document.querySelectorAll('.entry').forEach((el) => {
+      const selected = el.dataset.id === id;
+      el.classList.toggle('selected', selected);
+      el.setAttribute('aria-current', String(selected));
+    });
+    drawDoc(focus);
+  } catch (e) {
+    if (no === readNo) {
+      notify(e.message);
+      placeholder();
+      resetReader();
+      clearLocation();
+    }
+  }
+}
+async function load(prefer = null, more = false, focusLink = false, revealProject = false) {
+  const no = ++searchNo;
+  const reader = more ? readNo : ++readNo;
+  controller?.abort();
+  controller = new AbortController();
+  $('#collection').setAttribute('aria-busy', 'true');
+  $('#apply-nav').disabled = true;
+  try {
+    const p = new URLSearchParams(st.filter);
+    if (more) p.set('offset', st.hits.length);
+    const { project, view, source, tag, channel } = st.filter;
+    const scope = new URLSearchParams({ project, view, source, tag, channel }).toString();
+    const showOverview = !more && !focusLink && !prefer && projectScope();
+    const [data, options, topics] = await Promise.all([
+      api('memories?' + p, 'GET', undefined, controller.signal),
+      st.optionsScope === scope ? null : api('filters?' + scope, 'GET', undefined, controller.signal),
+      showOverview
+        ? api(
+            'projects/overview?project=' + encodeURIComponent(project),
+            'GET',
+            undefined,
+            controller.signal,
+          ).catch((err) => {
+            if (err.name === 'AbortError') throw err;
+            if (no === searchNo) notify('项目概览暂不可用，可以继续查看原文');
+            return null;
+          })
+        : null,
+    ]);
+    if (no !== searchNo) return;
+    if (options) {
+      st.options = options;
+      st.optionsScope = scope;
+      drawNav();
+    }
+    st.hits = more ? st.hits.concat(data.hits) : data.hits;
+    st.mode = data.mode;
+    st.total = data.total;
+    if (topics && st.total && reader === readNo) {
+      const wasOpen = st.topics !== null;
+      const position = wasOpen ? $('#reader').scrollTop : 0;
+      resetReader();
+      st.topics = topics;
+      drawList();
+      drawOverview();
+      $('#reader').scrollTop = position;
+      if (revealProject || !wasOpen) {
+        history.replaceState({}, '', '#project/' + encodeURIComponent(project));
+        $('#shell').classList.add('reading');
+      }
+      return;
+    }
+    const hit = st.hits.find((it) => it.id === prefer) || st.hits[0];
+    const target = hashTarget();
+    const id = focusLink ? target.id : hit?.id;
+    drawList();
+    if (!more && reader === readNo) {
+      $('#entries').scrollTop = 0;
+      await openDoc(
+        id,
+        focusLink ? target.seq : hit?.seq,
+        focusLink ? target.focus : Boolean(st.filter.q),
+        false,
+        focusLink ? target.offset : hit?.offset,
+      );
+      if (showOverview) clearLocation();
+      if (prefer) $('.entry.selected')?.scrollIntoView({ block: 'nearest' });
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') notify(err.message);
+  } finally {
+    if (no === searchNo) {
+      $('#collection').removeAttribute('aria-busy');
+      $('#apply-nav').disabled = false;
+    }
+  }
+}
+async function refresh() {
+  st.facets = await api('status');
+  st.optionsScope = null;
+  drawNav();
+}
+function clearLocation() {
+  history.replaceState({}, '', location.pathname);
+  $('#shell').classList.remove('reading');
+}
+function toggleNav(open) {
+  $('#shell').classList.toggle('show-nav', open);
+  $('#shade').hidden = !open;
+  $('#apply-nav').hidden = !open || !st.filter.source;
+}
+async function browse(filter = {}, multiple = false) {
+  clearTimeout(timer);
+  const keepOpen = multiple && !$('#shade').hidden;
+  if (!keepOpen) toggleNav(false);
+  else $('#apply-nav').hidden = false;
+  clearLocation();
+  resetReader();
+  st.projectTab = 'current';
+  $('#reader').replaceChildren();
+  $('#entries').replaceChildren();
+  $('#entries').scrollTop = 0;
+  $('.project-home').hidden = true;
+  st.filter = { ...initial(), ...filter };
+  $('#query').value = st.filter.q;
+  drawNav();
+  await load(null, false, false, true);
+}
+async function afterChange(id, reset = false) {
+  await refresh();
+  if (reset) {
+    st.filter = initial();
+    $('#query').value = '';
+    clearLocation();
+    drawNav();
+  }
+  await load(id);
+  if (reset && id) await openDoc(id, 0, false, true);
+  if (!id && st.topics === null) clearLocation();
+}
+async function perform(btn) {
+  const { action: a, key, id, index } = btn.dataset,
+    m = st.doc;
+  switch (a) {
+    case 'overview':
+      if (btn.classList.contains('project-crumb') && (!projectScope() || m.project !== st.filter.project)) {
+        return browse({ project: m.project });
+      }
+      return load(null, false, false, true);
+    case 'project-tab':
+      drawOverview(key);
+      return;
+    case 'review': {
+      const candidate = st.topics.flatMap((topic) => topic.pending || []).find((x) => x.id === id);
+      if (candidate)
+        await reviewFact(candidate, btn.dataset.review, async () => {
+          await refresh();
+          await load();
+        });
+      return;
+    }
+    case 'copy-overview':
+      return copyOverview();
+    case 'library':
+      toggleNav(false);
+      return library(afterChange);
+    case 'remember':
+      return createInsight(Number(index), afterChange);
+    case 'prompt':
+      return quickCopy();
+    case 'connect':
+      return connectionDialog();
+    case 'nav':
+      toggleNav($('#shade').hidden);
+      break;
+    case 'back':
+      clearLocation();
+      break;
+    case 'tags':
+      return tagPicker(browse);
+    case 'projects':
+      return projects(afterChange);
+    case 'project':
+      return browse({ ...st.filter, project: st.filter.project === key ? '' : key, tag: '', view: 'all' });
+    case 'tag':
+      return browse({ ...st.filter, tag: st.filter.tag === key ? '' : key });
+    case 'apply-nav':
+      return toggleNav(false);
+    case 'reset-source':
+      return browse({ ...st.filter, source: '' }, true);
+    case 'source': {
+      const selected = new Set(selectedSources());
+      if (selected.has(key)) selected.delete(key);
+      else selected.add(key);
+      return browse({ ...st.filter, source: [...selected].join(',') }, true);
+    }
+    case 'page':
+      await browse({ view: key });
+      break;
+    case 'removefilter':
+      await browse({
+        ...st.filter,
+        [key]: btn.dataset.source
+          ? selectedSources()
+              .filter((s) => s !== btn.dataset.source)
+              .join(',')
+          : '',
+      });
+      break;
+    case 'more':
+      await load(null, true);
+      break;
+    case 'open':
+      await openDoc(
+        id,
+        st.hits.find((h) => h.id === id)?.seq,
+        !!st.filter.q,
+        true,
+        st.hits.find((h) => h.id === id)?.offset,
+      );
+      break;
+    case 'format': {
+      const pos = $('#reader').scrollTop;
+      st.raw = !st.raw;
+      drawDoc(false);
+      $('#reader').scrollTop = pos;
+      break;
+    }
+    case 'favorite':
+      await api('memories/' + m.id, 'PATCH', { favorite: !m.favorite });
+      m.favorite = !m.favorite;
+      if (st.filter.view === 'favorites' && !m.favorite) {
+        await afterChange(null);
+        break;
+      }
+      st.hits.filter((h) => h.id === m.id).forEach((h) => (h.favorite = m.favorite));
+      const pos = $('#reader').scrollTop;
+      await refresh();
+      drawList();
+      drawDoc(st.focus);
+      $('#reader').scrollTop = pos;
+      break;
+    case 'origin':
+      await openDoc(id, 0, false, true);
+      break;
+    case 'copycode':
+      await copyText(btn.closest('.code-wrap').querySelector('pre code').textContent);
+      break;
+    case 'message':
+      await copyText(m.messages[Number(index)].text);
+      break;
+    case 'copy':
+      await copyText(
+        m.messages
+          .map((msg) =>
+            msg.role === 'excerpt' ? msg.text : (msg.role === 'user' ? '我' : m.source) + '\n' + msg.text,
+          )
+          .join('\n\n'),
+      );
+      break;
+    case 'anchor':
+      await copyText(
+        location.origin +
+          '/#' +
+          m.id +
+          '/' +
+          index +
+          (st.seq === Number(index) && st.offset ? '/' + st.offset : ''),
+      );
+      break;
+    default:
+      await showDialog(a, { browse, afterChange, index });
+  }
+}
+document.addEventListener('click', (ev) => {
+  const op = ev.target.closest('#reader [data-do]');
+  if (op) {
+    const x = st.doc?.insights?.find((item) => item.id === op.closest('[data-fact]').dataset.fact);
+    if (x) reviewFact(x, op.dataset.do, afterChange).catch((e) => notify(e.message));
+    return;
+  }
+  const btn = ev.target.closest('[data-action]');
+  if (btn) perform(btn).catch((e) => notify(e.message));
+});
+$('#query').addEventListener('input', (ev) => {
+  clearTimeout(timer);
+  timer = setTimeout(() => browse({ ...st.filter, q: ev.target.value.trim() }), 220);
+});
+document.addEventListener('paste', (ev) => {
+  if ($('#modal').open || ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  const pastedText = ev.clipboardData?.getData('text/plain');
+  if (!pastedText || !isMemoryPaste(pastedText)) return;
+  ev.preventDefault();
+  showDialog('import', { browse, afterChange, pastedText }).catch((err) => notify(err.message));
+});
+document.addEventListener('keydown', (ev) => {
+  if ($('#modal').open) return;
+  if (ev.key === 'Escape') {
+    if (!$('#shade').hidden) toggleNav(false);
+    else if (matchMedia('(max-width: 740px)').matches && $('#shell').classList.contains('reading'))
+      clearLocation();
+    else if (st.filter.q) browse({ ...st.filter, q: '' });
+  } else if (ev.key.toLowerCase() === 'k' && (ev.ctrlKey || ev.metaKey)) {
+    ev.preventDefault();
+    $('#query').focus();
+    $('#query').select();
+  }
+});
+window.addEventListener('popstate', () => {
+  const t = hashTarget();
+  if (t.project) browse({ project: t.project });
+  else if (t.id) openDoc(t.id, t.seq, t.focus, true, t.offset);
+  else clearLocation();
+});
+async function start() {
+  try {
+    await refresh();
+    const t = hashTarget();
+    if (t.project) await browse({ project: t.project });
+    else {
+      if (t.id) $('#shell').classList.add('reading');
+      await load(t.id, false, Boolean(t.id));
+    }
+    setInterval(async () => {
+      if (document.hidden || $('#modal').open) return;
+      try {
+        const prior = st.facets,
+          f = await api('status');
+        st.facets = f;
+        if (
+          prior.all !== f.all ||
+          prior.archived !== f.archived ||
+          prior.insights !== f.insights ||
+          (st.topics !== null && prior.library_revision !== f.library_revision) ||
+          prior.last_change !== f.last_change
+        ) {
+          st.optionsScope = null;
+          drawNav();
+          if (!st.filter.q && (st.topics !== null || !$('#entries').scrollTop)) await load(st.active);
+        } else if (prior.ready !== f.ready || prior.online !== f.online) {
+          drawStatus();
+          if (prior.ready < f.ready && f.ready === f.parts && st.filter.q) await load(st.active);
+        }
+      } catch {
+        /* No background alerts while the local service is restarting. */
+      }
+    }, 4500);
+  } catch (err) {
+    notify('无法载入记忆库，请检查本地服务');
+    placeholder();
+  }
+}
+start();

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <title>打开 SuperSleep · 个人记忆库</title>
+    <style>
+      :root {
+        font:
+          16px/1.65 -apple-system,
+          BlinkMacSystemFont,
+          'PingFang SC',
+          system-ui,
+          sans-serif;
+        color: #202333;
+        background: #f7f8fc;
+        --panel: white;
+        --sub: #596176;
+        --border: #e3e5ef;
+        --accent: #594acb;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 20px;
+      }
+      main {
+        width: min(100%, 456px);
+        padding: clamp(22px, 5vw, 36px);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        box-shadow: 0 14px 48px #2225540a;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.6px;
+      }
+      h1 {
+        margin: 24px 0 10px;
+        font-size: 22px;
+        line-height: 1.4;
+      }
+      p {
+        color: var(--sub);
+        margin: 10px 0;
+        font-size: 14px;
+        overflow-wrap: anywhere;
+      }
+      code {
+        color: inherit;
+        font-size: 0.95em;
+        user-select: all;
+      }
+      a {
+        display: block;
+        padding: 11px 16px;
+        background: #594acb;
+        color: white;
+        border-radius: 10px;
+        text-align: center;
+        text-decoration: none;
+        margin: 23px 0 12px;
+        font-weight: 550;
+      }
+      a:hover {
+        background: #493abe;
+      }
+      a:focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 3px;
+      }
+      footer {
+        color: var(--sub);
+        text-align: center;
+        font-size: 13px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color: #f1f1f9;
+          background: #14151c;
+          --panel: #1e1f29;
+          --sub: #b4bace;
+          --border: #343649;
+          --accent: #b9afff;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg viewBox="0 0 40 40" width="36" height="36" fill="#7662ef" aria-hidden="true">
+          <path d="M22 2a18 18 0 1 0 16 20c-3.6 4.7-10.8 7.2-17.9 4.6-8.8-3.1-8.7-17.8 1.9-24.6Z" />
+          <path d="M25 4.3c1.3 7 3.1 9 10 10-6.9 1.1-8.7 3-10 10-1.1-7-3-8.9-10-10 7-1 8.9-3 10-10Z" />
+          <circle cx="35.4" cy="4.1" r="2.4" />
+        </svg>
+        SuperSleep
+      </header>
+      <h1 id="state" role="status">打开本机记忆库</h1>
+      <p>如果记忆库尚未启动，请在项目目录中双击 <code>scripts/demo.command</code>，保持终端窗口打开。</p>
+      <p>如果你使用了自定义端口，请打开终端显示的地址。</p>
+      <a id="open" href="http://127.0.0.1:17836/">进入记忆库</a>
+      <footer>本机地址 <code>127.0.0.1:17836</code></footer>
+    </main>
+    <script>
+      // The file launcher never loads the app module or reads memory data.
+      const stateLabel = document.getElementById('state');
+      const link = document.getElementById('open');
+      if (/^#[a-z]_[a-f0-9]{32}(?:\/\d+(?:\/\d+)?)?$/.test(location.hash)) {
+        link.hash = location.hash;
+      }
+      const target = new URL(link.href);
+      if (location.protocol === 'file:') {
+        stateLabel.textContent = '正在连接本机记忆库…';
+        const probe = new Image();
+        function offline() {
+          stateLabel.textContent = '暂时无法连接本机记忆库';
+        }
+        const timer = setTimeout(offline, 3000);
+        probe.onerror = () => {
+          clearTimeout(timer);
+          offline();
+        };
+        probe.onload = () => {
+          clearTimeout(timer);
+          stateLabel.textContent = '连接成功，正在打开…';
+          location.replace(target.href);
+        };
+        probe.src = new URL('/mark.svg', target).href;
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,463 @@
+import { channels, selectedSources } from './library.js';
+import { bindPaste, parsePaste } from './connect.js';
+import { settings } from './settings.js';
+import { $, st, esc, api, notify, copyText, ico } from './view.js';
+
+const dialog = $('#modal');
+const options = (values, current) =>
+  values
+    .map((x) => `<option value="${esc(x)}" ${current === x ? 'selected' : ''}>${esc(x)}</option>`)
+    .join('');
+const sources = [
+  '手动保存',
+  'ChatGPT',
+  'Codex',
+  'Gemini',
+  'DeepSeek',
+  'Antigravity',
+  'NotebookLM',
+  'Claude',
+  '网页',
+  '移动端',
+  '文档',
+  '图片',
+  '音频',
+  'Markdown',
+  '其他',
+];
+const choice = (name, icon, label, extra = '') =>
+  `<button type="button" class="choice" value="${name}">${ico(icon)}${label}${extra}</button>`;
+const footer = (label) =>
+  `<footer><button type="button" value="cancel" class="btn">取消</button><button type="submit" class="btn primary">${label}</button></footer>`;
+function frame(title, body, small = false) {
+  dialog.className = small ? 'compact' : '';
+  dialog.innerHTML = `<form><header><h2 id="modalTitle">${title}</h2><button type="button" value="cancel" class="icon" aria-label="关闭窗口">${ico('X')}</button></header>${body}
+ <p id="failure" role="alert"></p></form>`;
+  if (!dialog.open) dialog.showModal();
+}
+function projectInput(project) {
+  return `<label>项目<input name="project" value="${esc(project)}" placeholder="未分类" list="known" maxlength="60"></label>
+ <datalist id="known">${options(Object.keys(st.facets.projects))}</datalist>`;
+}
+function dateParts(at) {
+  if (!at) return ['', ''];
+  if (at.length === 10) return [at, ''];
+  const d = new Date(at);
+  if (!Number.isFinite(d.valueOf())) return ['', ''];
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString();
+  return [local.slice(0, 10), local.slice(11, 19)];
+}
+function saveForm(edit) {
+  const m = edit
+    ? st.doc
+    : {
+        title: '',
+        tags: [],
+        project: st.filter.project,
+        source: selectedSources().length === 1 ? st.filter.source : '',
+      };
+  const [date, clock] = dateParts(m.at);
+  return `<label>标题<input name="title" placeholder="${edit ? '记忆标题' : '留空时取原文第一行'}" value="${esc(m.title)}" maxlength="240" ${edit ? 'required' : ''} autofocus></label>
+ ${edit ? '' : '<label>原文<textarea name="text" placeholder="粘贴对话片段、实施计划或研究记录…" rows="5" required></textarea></label>'}
+ <div class="pair"><label>原始来源<select name="source">${edit ? '' : '<option value="">自动识别链接</option>'}${options(sources, m.source)}</select></label>
+ ${edit ? projectInput(m.project) : `<label>场景<select name="kind">${options(['研究', '开发', '日常'])}</select></label>`}</div>
+ <div class="${edit ? '' : 'pair'}">${edit ? '' : projectInput(m.project)}<label>标签<input name="tags" value="${esc(m.tags.join('，'))}" placeholder="用逗号分隔"></label></div>
+ <div class="pair"><label>原始日期（可选）<input type="date" name="date" value="${esc(date)}"></label>
+ <label>当地时间（可选）<input type="time" name="clock" step="1" value="${esc(clock)}"></label></div>
+ <p class="help">不知道时间可以留空。首次入库时间由系统单独记录。</p>
+ ${edit ? '' : '<label>原始链接（可选）<input type="url" name="url" placeholder="https://"></label>'}
+ ${footer(edit ? '保存修改' : '保存记忆')}`;
+}
+function error(e) {
+  $('#failure').textContent = e.message;
+}
+export async function showDialog(type, actions) {
+  const f = st.facets,
+    m = st.doc,
+    q = st.filter;
+  let batches = [];
+  switch (type) {
+    case 'import':
+      frame(
+        '导入对话与资料',
+        `<div class="prompt-row">
+        <button type="button" class="test" id="import-prompt" disabled>${ico('Copy', 15)}<span aria-live="polite">复制 AI 导出提示词</span></button>
+        <button type="button" class="test" id="paste-toggle" aria-expanded="false" aria-controls="paste-panel">${ico('TextQuote', 15)}粘贴 JSON</button>
+        </div>
+        <div id="paste-panel" hidden>
+        <label>AI 返回的 JSON<textarea rows="4" id="paste-input" spellcheck="false" placeholder="在这里粘贴完整的 SuperSleep JSON，支持带代码围栏的回复"></textarea></label>
+        <div class="help" id="paste-review" role="status"></div>
+        </div>
+        <div class="import-fields"><div class="pair"><label><span id="source-caption">数据来源</span><select name="source"><option value="">自动识别</option>${options(sources.slice(1))}</select></label>
+        ${projectInput(q.project)}</div>
+        <label class="drop">${ico('CloudUpload', 30)}<b id="filename">选择文件或拖到这里</b><small>对话导出包、文档、图片或音频 · 支持多选</small>
+        <input type="file" id="file" multiple accept=".zip,.json,.jsonl,.zst,.ndjson,.md,.markdown,.txt,.html,.htm,.pdf,.docx,.csv,.png,.jpg,.jpeg,.gif,.webp,.wav,.mp3,.m4a,.aac,.flac,.ogg,.oga,.opus,.webm" aria-label="选择导出文件"></label>
+        <label class="choose-dir">${ico('Folder', 15)} 选择项目或笔记本文件夹<input id="folder" type="file" webkitdirectory multiple></label>
+        <div id="pending-files" hidden></div>\n        <p class="help" id="supported"></p>
+        <label><span id="kind-caption">保存场景</span><select name="kind">${options(['研究', '开发', '日常'])}</select></label>
+        <p class="help" id="rule"></p>
+        <label id="note-field" hidden>搜索说明或转录文本（可选）<textarea name="note" rows="2" placeholder="描述这批附件，以后可以直接搜索…"></textarea></label>
+        <p class="help">原文一致的记录合并展示，保留各来源。单个附件上限 64 MB，导入总量上限 512 MB。</p></div>${footer('开始导入')}`,
+      );
+      bindPaste(actions.pastedText);
+      const updateRule = () => {
+        const src = $('#modal select[name=source]').value;
+        $('#supported').textContent =
+          {
+            ChatGPT: '官方 ZIP 或 conversations.json，导入当前分支。',
+            Codex: '会话 JSONL / JSONL.ZST、Markdown 对话、实施计划。按项目导入时跳过代码。',
+            Gemini: 'Takeout 中 Gemini Apps 的 MyActivity.html / JSON、ZIP 和 Gemini CLI 会话。',
+            DeepSeek: '导出 ZIP、chat_sessions 中的 JSON，支持当前分支和旧版对话。',
+            Antigravity: '导出的 Markdown 对话、实施计划、任务清单、复盘与结构化 JSON。',
+            NotebookLM: '笔记、来源、导出的 Markdown、TXT、DOCX、PDF、音频和资料文件夹。',
+            文档: 'Markdown、TXT、CSV、DOCX、PDF。',
+          }[src] || '支持 ChatGPT、Codex、Gemini、DeepSeek、Antigravity、NotebookLM。';
+        $('#rule').textContent =
+          $('#modal select[name=kind]').value === '开发'
+            ? '保留需求、关键讨论和方案，跳过围栏代码与工具消息。'
+            : '保留自然语言问答和文字材料，跳过隐藏消息与工具调用。';
+      };
+      updateRule();
+      $('#modal select[name=kind]').onchange = () => {
+        updateRule();
+      };
+      $('#modal select[name=source]').onchange = (e) => {
+        $('#modal select[name=kind]').value = ['Codex', 'Antigravity'].includes(e.target.value)
+          ? '开发'
+          : '研究';
+        updateRule();
+      };
+      const drawFiles = () => {
+        const files = batches.flatMap((b) => b.files);
+        $('#source-caption').textContent = files.length ? '下一批来源' : '数据来源';
+        $('#kind-caption').textContent = files.length ? '下一批场景' : '保存场景';
+        $('#note-field').hidden = !files.some(
+          (v) => /^(image|audio)\//.test(v.type) || /\.(?:docx|pdf|m4a|opus|webm)$/i.test(v.name),
+        );
+        $('#filename').textContent = files.length
+          ? '已选 ' + files.length + ' 个文件 · 点击继续添加'
+          : '选择文件或拖到这里';
+        const container = $('#pending-files');
+        container.hidden = !files.length;
+        container.innerHTML = batches
+          .map(
+            (set, i) => `<div class="batch">
+          <div class="batch-name"><strong class="clip">${esc(set.name)}</strong><small>${set.files.length} 份</small></div>
+          <select aria-label="第 ${i + 1} 批来源" data-provider="${i}"><option value="">自动识别</option>${options(sources.slice(1), set.source)}</select>
+          <select aria-label="第 ${i + 1} 批场景" data-scene="${i}">${options(['研究', '开发', '日常'], set.kind)}</select>
+          <button type="button" class="icon" data-remove="${i}" aria-label="移除此批">${ico('X', 15)}</button>
+          </div>`,
+          )
+          .join('');
+        container.querySelectorAll('[data-remove]').forEach(
+          (b) =>
+            (b.onclick = (ev) => {
+              ev.stopPropagation();
+              batches.splice(Number(b.dataset.remove), 1);
+              drawFiles();
+            }),
+        );
+        container.querySelectorAll('[data-provider]').forEach(
+          (el) =>
+            (el.onchange = () => {
+              const set = batches[Number(el.dataset.provider)];
+              set.source = el.value;
+              set.kind = ['Codex', 'Antigravity'].includes(set.source) ? '开发' : '研究';
+              drawFiles();
+            }),
+        );
+        container
+          .querySelectorAll('[data-scene]')
+          .forEach((el) => (el.onchange = () => (batches[Number(el.dataset.scene)].kind = el.value)));
+      };
+      const setFile = (x) => {
+        if (!x?.length) return;
+        const files = Array.from(x);
+        const folder = files[0].webkitRelativePath?.split('/')[0];
+        const src = $('#modal select[name=source]').value;
+        batches.push({
+          files,
+          name: folder || files[0].name + (files.length > 1 ? ' 等' : ''),
+          source: src,
+          kind: $('#modal select[name=kind]').value,
+        });
+        $('#failure').textContent = '';
+        drawFiles();
+      };
+      $('#file').onchange = (e) => {
+        setFile(e.target.files);
+        e.target.value = '';
+      };
+      $('#folder').onchange = (e) => {
+        const selected = Array.from(e.target.files).filter(
+          (f) =>
+            (!/(^|\/)(?:\.|node_modules\/|vendor\/|dist\/|target\/|build\/)/i.test(f.webkitRelativePath) &&
+              /\.(?:md|markdown|txt|pdf|docx|csv|jsonl|jsonl\.zst|ndjson|jpe?g|gif|webp|png|wav|mp3|m4a|aac|flac|ogg|opus|webm|resolved)$/i.test(
+                f.name,
+              )) ||
+            (/^(?:conversations(?:[-_]\d+)?|MyActivity|session[-_].*|notebook|notes|sources)\.json$/i.test(
+              f.name,
+            ) &&
+              !f.webkitRelativePath
+                .split('/')
+                .some((p) => p.startsWith('.') || ['vendor', 'node_modules'].includes(p))),
+        );
+        if (!selected.length) {
+          $('#failure').textContent = '未找到支持的项目资料';
+          return;
+        }
+        setFile(selected);
+        e.target.value = '';
+        const dest = $('#modal [name=project]');
+        if (!dest.value) dest.value = selected[0].webkitRelativePath.split('/')[0];
+      };
+      $('.drop').ondragover = (e) => {
+        e.preventDefault();
+        $('.drop').classList.add('hover');
+      };
+      $('.drop').ondragleave = () => $('.drop').classList.remove('hover');
+      $('.drop').ondrop = (e) => {
+        e.preventDefault();
+        $('.drop').classList.remove('hover');
+        setFile(e.dataTransfer.files);
+      };
+      break;
+    case 'save':
+    case 'edit':
+      frame(type === 'edit' ? '编辑记忆信息' : '保存记忆', saveForm(type === 'edit'));
+      $('#modal [name=date]').onchange = (ev) => {
+        if (!ev.target.value) $('#modal [name=clock]').value = '';
+      };
+      break;
+    case 'filters':
+      frame(
+        '筛选记忆',
+        `<label>来源<select name="source"><option value="">全部来源</option>${q.source.includes(',') ? `<option selected value="${esc(q.source)}">${esc(q.source.replaceAll(',', '、'))}</option>` : ''}${options([...new Set([...Object.keys(f.sources), ...sources])], q.source)}</select></label>
+   <label>写入方式<select name="channel"><option value="">全部方式</option>${Object.entries(channels)
+     .map(
+       ([k, v]) =>
+         `<option value="${k}" ${q.channel === k ? 'selected' : ''}>${v}${st.options?.channels[k] ? ' · ' + st.options.channels[k] : ''}</option>`,
+     )
+     .join('')}</select></label>
+   <label>检索方式<select name="mode"><option value="">混合检索</option><option value="keyword" ${q.mode ? 'selected' : ''}>仅关键词</option></select></label>
+   <p class="help">可在侧栏多选来源。向量未就绪或浏览归档时使用关键词检索。</p>${footer('应用筛选')}`,
+        true,
+      );
+      break;
+    case 'order':
+      frame(
+        '排序方式',
+        [
+          ['newest', '原始时间 · 从新到旧'],
+          ['oldest', '原始时间 · 从旧到新'],
+          ['saved', '最近保存优先'],
+        ]
+          .map(([k, v]) => choice(k, 'Clock', v, q.sort === k ? ico('Check') : ''))
+          .join(''),
+        true,
+      );
+      break;
+    case 'status':
+      return settings();
+    case 'summary': {
+      const { settings: cfg } = await api('settings');
+      const p = cfg.summary;
+      if (p.mode === 'off') {
+        notify('请在设置中启用内容整理模型');
+        return;
+      }
+      frame(
+        '提炼要点',
+        `<p class="help">${p.mode === 'external' ? '本次将把当前对话的文字发送到 ' + esc(p.externalBase) + '，可能产生费用。' : '使用本地 Ollama 处理当前对话。'}原文会保留，生成的要点单独展示。</p><p>${esc(p.mode === 'external' ? p.externalModel : p.model)}</p>${footer('开始提炼')}`,
+      );
+      break;
+    }
+    case 'version': {
+      const version = m.versions[Number(actions.index)];
+      const rows = await api('memories/' + m.id + '/versions/' + version.hash);
+      frame(
+        version.conflict ? '待核对的版本' : '历史版本',
+        `<p class="help">${esc(version.title)} · ${esc(version.revised || version.saved)}</p>
+      ${version.hasFile ? `<a href="/api/attachments/${m.id}?version=${version.hash}" download>下载此版本附件</a>` : ''}
+      <div class="versions-body">${rows.map((x) => `<section><b>${x.role === 'user' ? '我' : esc(m.source)}</b><p class="prose">${esc(x.text)}</p></section>`).join('')}</div>
+      <p class="help">设为当前版本后，现有正文会转入历史，旧的提炼要点将失效。</p>${footer('设为当前版本')}`,
+      );
+      break;
+    }
+    case 'manage':
+      frame(
+        '记忆操作',
+        choice('edit', 'Pencil', '编辑标题、项目与标签') +
+          (!m.archived ? choice('derive', 'BookMarked', '提取结构化记忆') : '') +
+          (!m.archived ? choice('summary', 'Sparkles', m.summary ? '重新提炼要点' : '提炼要点') : '') +
+          (m.summary ? choice('unsummarize', 'X', '移除要点') : '') +
+          choice('link', 'Link2', '复制本地链接') +
+          choice('archive', m.archived ? 'ArchiveRestore' : 'Archive', m.archived ? '移出归档' : '归档') +
+          choice('remove', 'Trash2', '删除记忆'),
+        true,
+      );
+      break;
+    case 'remove':
+      frame(
+        '删除这条记忆？',
+        `<p class="warning">将删除「${esc(m.title)}」在当前来源的原文、附件、版本和索引，其他来源会保留。无法撤销。${!m.id.startsWith('m_') ? '再次导入同一会话也会跳过。' : ''}</p>${footer('确认删除')}`,
+        true,
+      );
+      $('[type=submit]').classList.add('danger');
+      break;
+    default:
+      return;
+  }
+  const form = $('#modal form');
+  let busy = false;
+  dialog.oncancel = (e) => {
+    if (busy) e.preventDefault();
+  };
+  form.onclick = async (e) => {
+    const b = e.target.closest('button[type=button]');
+    if (!b || !b.value || busy) return;
+    const v = b.value;
+    try {
+      if (v === 'cancel') {
+        dialog.close();
+        return;
+      }
+      if (type === 'order') {
+        dialog.close();
+        await actions.browse({ ...q, sort: v });
+        return;
+      }
+      if (v === 'mcp' || v === 'link') {
+        await copyText(location.origin + (v === 'mcp' ? '/mcp' : '/#' + m.id));
+        dialog.close();
+        return;
+      }
+      if (v === 'derive') {
+        const settings = await api('settings');
+        const local_model = settings.settings.summary.mode === 'local';
+        await api('memories/' + m.id + '/extract', 'POST', { local_model });
+        dialog.close();
+        await actions.afterChange(m.id);
+        notify(local_model ? '规则提取完成，本地模型候选已排队' : '已按原文规则提取');
+        return;
+      }
+      if (v === 'unsummarize') {
+        await api('memories/' + m.id + '/summary', 'DELETE');
+        dialog.close();
+        await actions.afterChange(m.id);
+        return;
+      }
+      if (v === 'archive') {
+        busy = true;
+        await api('memories/' + m.id, 'PATCH', { archived: !m.archived });
+        dialog.close();
+        await actions.afterChange(null);
+        notify(m.archived ? '已移出归档' : '已归档，不再参与默认检索');
+        return;
+      }
+      await showDialog(v, actions);
+    } catch (ex) {
+      error(ex);
+    } finally {
+      busy = false;
+    }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const payload = Object.fromEntries(new FormData(form));
+    const submit = $('#modal button[type=submit]');
+    if (!submit) return;
+    const old = submit.textContent;
+    submit.disabled = busy = true;
+    submit.textContent = '处理中…';
+    $('#failure').textContent = '';
+    try {
+      if (typeof payload.tags === 'string')
+        payload.tags = payload.tags
+          .split(/[,，]/)
+          .map((t) => t.trim())
+          .filter(Boolean);
+      if (type === 'save' || type === 'edit') {
+        const [day, clock] = dateParts(type === 'edit' ? m.at : '');
+        if (payload.date !== day || payload.clock !== clock) {
+          if (!payload.date && payload.clock) throw Error('填写具体时刻时，请选择原始日期');
+          payload.occurred_at = payload.clock
+            ? new Date(payload.date + 'T' + payload.clock).toISOString()
+            : payload.date;
+        }
+        delete payload.date;
+        delete payload.clock;
+      }
+      if (type === 'filters') {
+        dialog.close();
+        await actions.browse({ ...q, ...payload });
+      } else if (type === 'import') {
+        const body = new FormData();
+        if (!$('#paste-panel').hidden) {
+          const bundle = parsePaste($('#paste-input').value);
+          body.append('via', 'paste');
+          body.append(
+            'file',
+            new File([JSON.stringify(bundle)], 'supersleep.json', { type: 'application/json' }),
+          );
+          for (const key of Object.keys(payload)) delete payload[key];
+        } else {
+          if (!batches.length) throw Error('请选择文件或粘贴 JSON');
+          body.append('note', payload.note || '');
+          delete payload.note;
+          if (
+            batches.reduce((sum, set) => sum + set.files.reduce((n, f) => n + f.size, 0), 0) >
+            512 * 1024 * 1024
+          )
+            throw Error('文件总量超过 512 MB，请分批导入');
+          for (const set of batches)
+            for (const f of set.files) {
+              body.append('provider', set.source);
+              body.append('scene', set.kind);
+              if (f.webkitRelativePath) body.append('relative', f.webkitRelativePath);
+              body.append('modified', String(f.lastModified));
+              body.append('file', f);
+            }
+        }
+        const c = await api('transcripts?' + new URLSearchParams(payload), 'POST', body);
+        dialog.close();
+        await actions.afterChange(c.id, true);
+        notify(
+          `新增 ${c.added - c.merged} · 合并 ${c.merged} · 更新 ${c.updated} · 待核对 ${c.conflicts} · 跳过 ${c.skipped + c.empty + c.removed}`,
+        );
+      } else if (type === 'version') {
+        const v = m.versions[Number(actions.index)];
+        await api('memories/' + m.id + '/versions/' + v.hash + '/use', 'POST', {});
+        dialog.close();
+        await actions.afterChange(m.id, true);
+        notify('版本已切换');
+      } else if (type === 'summary') {
+        await api('memories/' + m.id + '/summary', 'POST', {});
+        dialog.close();
+        await actions.afterChange(m.id);
+        notify('要点已生成');
+      } else if (type === 'save') {
+        const c = await api('memories', 'POST', payload);
+        dialog.close();
+        await actions.afterChange(c.id, true);
+        notify(c.skipped ? '已存在相同片段，未重复保存' : '记忆已保存');
+      } else if (type === 'edit') {
+        await api('memories/' + m.id, 'PATCH', payload);
+        dialog.close();
+        await actions.afterChange(m.id, true);
+        notify('修改已保存');
+      } else if (type === 'remove') {
+        await api('memories/' + m.id, 'DELETE');
+        dialog.close();
+        await actions.afterChange(null);
+        notify('已删除记忆');
+      }
+    } catch (ex) {
+      error(ex);
+    } finally {
+      submit.disabled = busy = false;
+      submit.textContent = old;
+    }
+  };
+}

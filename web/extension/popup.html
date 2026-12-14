@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><title>保存到 SuperSleep</title>
+<style>
+body{font:14px/1.5 system-ui;margin:16px;width:300px;color:#292739}h3{margin:0 0 6px}input,textarea,button,select{padding:9px;border-radius:7px;border:1px solid #d8d5e5;font:inherit;width:100%;box-sizing:border-box;margin-top:9px}button{background:#5747ce;color:white;cursor:pointer}p{font-size:13px;color:#57536e}a{color:#5142c0}
+</style>
+<h3>SuperSleep</h3><p>选中文字后点右键即可保存，也可以直接粘贴到这里。</p>
+<form><select name="source" aria-label="来源"><option>网页</option><option>ChatGPT</option><option>Codex</option><option>Gemini</option><option>DeepSeek</option><option>Antigravity</option><option>NotebookLM</option><option>Claude</option><option>其他</option></select>
+<input name="project" placeholder="项目（可选）" maxlength="60">
+<label>原始时间（可选）<input name="original" type="datetime-local"></label>
+<textarea name="text" placeholder="粘贴原文…" rows="6" required></textarea>
+<button>保存到本机</button></form><p role="status"></p><a href="http://127.0.0.1:17836/" target="_blank" rel="noreferrer">打开记忆库</a>
+<script src="popup.js"></script></html>

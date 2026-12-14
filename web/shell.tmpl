@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>SuperSleep · 个人记忆库</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div id="shell">
+      <button id="shade" data-action="nav" aria-label="关闭导航" hidden></button>
+      <aside id="sidebar" aria-label="记忆库导航">
+        <div class="brand"><img src="/mark.svg" alt="" width="34" height="34" />SuperSleep</div>
+        <nav id="groups"></nav>
+        <button type="button" class="btn primary" id="apply-nav" data-action="apply-nav" hidden>查看记忆</button>
+        <div id="status"></div>
+      </aside>
+      <header class="toolbar">
+        <button class="icon narrow" data-action="nav" aria-label="导航" data-icon="Menu"></button>
+        <div class="search">
+          <span data-icon="Search"></span>
+          <input
+            id="query"
+            type="search"
+            placeholder="搜索标题、原文或相关内容"
+            aria-label="搜索记忆"
+            maxlength="512"
+            autocomplete="off"
+          />
+          <kbd>⌘ K</kbd>
+        </div>
+        <div class="connect-buttons" role="group" aria-label="AI 接入">
+          <button
+            type="button"
+            class="btn"
+            data-action="prompt"
+            title="复制 AI 导出提示词，粘贴到要保存的对话末尾"
+            aria-label="复制 AI 导出提示词"
+            disabled
+          >
+            <span data-icon="Copy"></span><span class="hide-small">复制提示词</span>
+          </button>
+          <button
+            type="button"
+            class="btn"
+            data-action="connect"
+            aria-label="AI 接入选项"
+            title="AI 接入选项与 MCP 配置"
+            aria-haspopup="dialog"
+            data-icon="ChevronDown"
+          ></button>
+        </div>
+        <button class="btn" data-action="import" aria-label="导入">
+          <span data-icon="Upload"></span><span class="hide-small">导入</span>
+        </button>
+        <button class="btn primary" data-action="save" aria-label="保存记忆">
+          <span data-icon="Plus"></span><span class="hide-small">保存记忆</span>
+        </button>
+      </header>
+      <main id="collection" aria-label="记忆列表">
+        <div class="topline">
+          <h1 id="heading">全部记忆</h1>
+          <span id="counter" role="status"></span>
+          <span class="flex"></span>
+          <button
+            class="icon"
+            data-action="order"
+            data-icon="ArrowUpDown"
+            aria-label="排序"
+            title="排序"
+          ></button>
+          <button
+            class="icon"
+            data-action="filters"
+            data-icon="SlidersHorizontal"
+            aria-label="筛选"
+            title="筛选"
+          ></button>
+        </div>
+        <div id="choices"></div>
+        <button class="project-home" type="button" data-action="overview" hidden>
+          <span data-icon="BookOpen"></span>项目概览<span class="flex"></span><span data-icon="ChevronRight"></span>
+        </button>
+        <div id="entries"></div>
+      </main>
+      <section id="reader" aria-label="原文阅读"></section>
+    </div>
+    <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+    <div id="notice" role="status" hidden></div>
+    <noscript>请启用 JavaScript 以使用个人记忆库。</noscript>
+  </body>
+</html>

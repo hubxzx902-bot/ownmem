@@ -1,0 +1,318 @@
+[
+  {
+    "title": "离线笔记的增量同步方案",
+    "id": "sample-sync",
+    "create_time": 1796882880.0,
+    "update_time": 1796883160.0,
+    "mapping": {
+      "root": {
+        "parent": null,
+        "message": null
+      },
+      "0": {
+        "parent": "root",
+        "message": {
+          "id": "0",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1796882880.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "我想让笔记在地铁里也能随手写。手机和电脑都改过同一段文字，恢复网络后，怎样才能保证内容不丢？"
+            ]
+          }
+        }
+      },
+      "1": {
+        "parent": "0",
+        "message": {
+          "id": "1",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1796882950.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "可以把同步拆成三个步骤。\n\n1. 本地先写入。每次修改同时写入笔记和待发送队列，给操作分配唯一标识。\n2. 联网后增量推送。服务端按操作标识去重，只返回游标之后的新变化。\n3. 遇到冲突保留两份。共同版本不同、且双方都改了正文时，保留冲突副本，由你选择要合并的内容。"
+            ]
+          }
+        }
+      },
+      "2": {
+        "parent": "1",
+        "message": {
+          "id": "2",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1796883020.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "就按这个方案做。第一版保留冲突副本，先不做自动合并。同步失败时本地编辑不能被阻塞。"
+            ]
+          }
+        }
+      },
+      "3": {
+        "parent": "2",
+        "message": {
+          "id": "3",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1796883090.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "实施计划\n\n先验证断网写入和重启恢复，再验证重复提交只生效一次。最后让两台设备离线修改同一条笔记，确认恢复连接后两份内容都能找回。"
+            ]
+          }
+        }
+      },
+      "discarded": {
+        "parent": "0",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "过期分支：始终用整份文件覆盖本地修改。"
+            ]
+          }
+        }
+      }
+    },
+    "current_node": "3"
+  },
+  {
+    "title": "语义检索与关键词搜索的边界",
+    "id": "sample-index",
+    "create_time": 1796818500.0,
+    "update_time": 1796818640.0,
+    "mapping": {
+      "root": {
+        "parent": null,
+        "message": null
+      },
+      "0": {
+        "parent": "root",
+        "message": {
+          "id": "0",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1796818500.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "搜索一段读过的文字，记得意思却想不起原话，怎么提高命中率？"
+            ]
+          }
+        }
+      },
+      "1": {
+        "parent": "0",
+        "message": {
+          "id": "1",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1796818570.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "可以同时保留两条检索路径。关键词适合找原始编号和专有名词，向量相似度适合找不同措辞表达的相同想法。用一组实际问题评估两者合并后的排名。"
+            ]
+          }
+        }
+      }
+    },
+    "current_node": "1"
+  },
+  {
+    "title": "读书笔记的三种整理方式",
+    "id": "sample-reading",
+    "create_time": 1796729400.0,
+    "update_time": 1796729540.0,
+    "mapping": {
+      "root": {
+        "parent": null,
+        "message": null
+      },
+      "0": {
+        "parent": "root",
+        "message": {
+          "id": "0",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1796729400.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "读完一本书，怎样把零散的摘录变成自己真正能用的知识？"
+            ]
+          }
+        }
+      },
+      "1": {
+        "parent": "0",
+        "message": {
+          "id": "1",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1796729470.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "保留原句与页码，写下自己的解释，再补一个能用上它的真实场景。复习时先看场景，尝试回忆后再读原文。"
+            ]
+          }
+        }
+      }
+    },
+    "current_node": "1"
+  },
+  {
+    "title": "京都散步路线与街区观察",
+    "id": "sample-route",
+    "create_time": 1796617440.0,
+    "update_time": 1796617580.0,
+    "mapping": {
+      "root": {
+        "parent": null,
+        "message": null
+      },
+      "0": {
+        "parent": "root",
+        "message": {
+          "id": "0",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1796617440.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "想在京都安排一个慢节奏的下午，沿着鸭川散步，尽量少坐车。"
+            ]
+          }
+        }
+      },
+      "1": {
+        "parent": "0",
+        "message": {
+          "id": "1",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1796617510.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "从出町柳附近出发，沿河岸往南走，途中在长椅休息。过桥后再选一条小巷慢慢逛，傍晚回到河边看光线变化。"
+            ]
+          }
+        }
+      }
+    },
+    "current_node": "1"
+  },
+  {
+    "title": "相似照片的筛选与归档",
+    "id": "sample-images",
+    "create_time": 1796517720.0,
+    "update_time": 1796517860.0,
+    "mapping": {
+      "root": {
+        "parent": null,
+        "message": null
+      },
+      "0": {
+        "parent": "root",
+        "message": {
+          "id": "0",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1796517720.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "同一场景按了好几次快门，怎么从连拍中挑选最值得保留的一张？"
+            ]
+          }
+        }
+      },
+      "1": {
+        "parent": "0",
+        "message": {
+          "id": "1",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1796517790.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "先按拍摄时间分组，再比较清晰度、人物表情和构图。相似度只用于分组，最后保留哪一帧由人决定。"
+            ]
+          }
+        }
+      }
+    },
+    "current_node": "1"
+  },
+  {
+    "title": "从语音随想整理成写作提纲",
+    "id": "sample-audio",
+    "create_time": 1796395080.0,
+    "update_time": 1796395220.0,
+    "mapping": {
+      "root": {
+        "parent": null,
+        "message": null
+      },
+      "0": {
+        "parent": "root",
+        "message": {
+          "id": "0",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1796395080.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "走路时习惯把灵感录下来，但是回家后很少逐条去听。"
+            ]
+          }
+        }
+      },
+      "1": {
+        "parent": "0",
+        "message": {
+          "id": "1",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1796395150.0,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "先把录音转成带时间点的文字，把反复出现的主题归为一组。写提纲时给每个要点附上时间点，方便回到原声。"
+            ]
+          }
+        }
+      }
+    },
+    "current_node": "1"
+  }
+]
