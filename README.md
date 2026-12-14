@@ -99,6 +99,8 @@ docker compose down
 
 用户明确要求浏览项目里的相关讨论时，给 `memory_overview` 传 `include_discussions=true` 和项目或工作区，可额外取最多 5 组讨论，每组最多 4 个原文定位。`discussions` 的状态为 `reference`，不会放进 `context`。默认关闭，Hook 行为不变。
 
+手动搜索命中助手的提议时，如果该条与下一条用户答复共同构成一条已确认、有效的记忆，结果会额外附上 `user_reply_link`。原始命中仍是参考材料，可用对应的 `id`、`seq=end_seq` 和 `before=1` 回读用户选择及前文。
+
 `memory_search` 的 `at` 优先使用命中消息时间，缺失时取会话时间。`conversation_at` 表示会话开始，`saved` 表示入库。`confidence` 反映相关性，历史建议和模型要点仍须回到原文核对。参见[中文评测](benchmark/RESULTS.md)。
 
 ### 绑定当前工作区

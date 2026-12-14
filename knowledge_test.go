@@ -187,6 +187,45 @@ func TestChoiceEvidenceAndReanchor(t *testing.T) {
 		t.Fatal(retained)
 	}
 }
+
+func TestManualSearchLinksOnlyGroundedReply(t *testing.T) {
+	s := testStore(t, nil)
+	m := Memory{Meta: Meta{ID: "x_reply", Source: "Codex", Project: "项目", Title: "需求讨论"}, Messages: []Message{
+		{Role: "assistant", Text: "备选方案 XR-518 是全量同步，我建议优先试这个。"},
+		{Role: "user", Text: "不用，按 A 做。"},
+	}}
+	if err := s.transact(func(tx *sql.Tx) error { return saveMemory(tx, &m, &Change{}) }); err != nil {
+		t.Fatal(err)
+	}
+	check := func(end int, reply string) {
+		t.Helper()
+		got := recallFor(t, s, m.Project, "XR-518", "manual")
+		if len(got.Matches) != 1 {
+			t.Fatal(got)
+		}
+		h := got.Matches[0]
+		if h.Seq != 0 || h.StartSeq != 0 || h.EndSeq != end || h.Role != "assistant" || h.Status != "reference" || h.UserReplyLink != reply || h.Link != link(localBase, m.ID, 0, 0) {
+			t.Fatal(h)
+		}
+	}
+	check(0, "")
+	id, err := s.addInsight(m.ID, InsightInput{Type: "decision", Topic: "增量同步", Statement: "采用方案 A", Start: 0, End: 1, Status: "candidate"}, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(0, "")
+	if err = s.review(id, Review{Action: "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	check(1, link(localBase, m.ID, 1, 0))
+	if err = s.review(id, Review{Action: "reject"}); err != nil {
+		t.Fatal(err)
+	}
+	result := recallFor(t, s, m.Project, "XR-518", "manual")
+	if len(result.Matches) != 1 || result.Matches[0].UserReplyLink != "" || result.Matches[0].Status != "rejected" {
+		t.Fatal(result)
+	}
+}
 func TestPrivacyAndHookBudgets(t *testing.T) {
 	s := testStore(t, nil)
 	w := workspace(t, s)

@@ -20,6 +20,8 @@ var privatePattern = regexp.MustCompile(`(?i)(?:-----BEGIN [^-\r\n]*PRIVATE KEY-
 
 func privateText(t string) bool { return privatePattern.MatchString(t) }
 
+const codexReplyPrefix = "<send_user_message_question_reply>"
+
 func cleanTurn(m Message) Message {
 	t := strings.TrimSpace(m.Text)
 	if strings.Contains(t, "<supersleep-evidence>") || strings.HasPrefix(t, "<turn_aborted>") || strings.HasPrefix(t, "<system-") || strings.HasPrefix(t, "<user_instructions>") {
@@ -29,7 +31,7 @@ func cleanTurn(m Message) Message {
 		if strings.HasPrefix(t, "# Files mentioned by the user:") || strings.HasPrefix(t, "# Files pasted by the user:") {
 			_, t, _ = strings.Cut(t, "## My request:")
 		}
-		if strings.HasPrefix(t, "<send_user_message_question_reply>") {
+		if strings.HasPrefix(t, codexReplyPrefix) {
 			var answers []struct {
 				Answer string `json:"answer"`
 			}

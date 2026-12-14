@@ -75,6 +75,46 @@ func TestSources(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexFileQuestionReplies(t *testing.T) {
+	for _, format := range []string{"event_msg", "response_item"} {
+		t.Run(format, func(t *testing.T) {
+			s := testStore(t, nil)
+			turn := func(text string) string {
+				payload := map[string]any{"type": "user_message", "message": text}
+				if format == "response_item" {
+					payload = map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": text}}}
+				}
+				raw, err := json.Marshal(map[string]any{"type": format, "timestamp": "2026-01-05T10:00:00Z", "payload": payload})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(raw) + "\n"
+			}
+			content := `{"type":"session_meta","payload":{"id":"choice-import"}}` + "\n" +
+				turn("先看一下方案") +
+				turn(`<send_user_message_question_reply>[{"questionItemId":"hidden","question":"不应入库的提示","answer":"仅保存原文"},{"answer":"优先本机"}]</send_user_message_question_reply>`) +
+				turn("<send_user_message_question_reply>broken</send_user_message_question_reply>") +
+				turn(`<send_user_message_question_reply>[{"answer":"密码：不可保存"}]</send_user_message_question_reply>`) +
+				turn("请解释 <send_user_message_question_reply> 的含义")
+			files := map[string]string{"rollout-choice.jsonl": content}
+			c, err := importFiles(s, "Codex", files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := readMemory(s.db, c.ID)
+			if err != nil || len(m.Messages) != 3 {
+				t.Fatal(err, m.Messages)
+			}
+			if m.Messages[1].Text != "仅保存原文\n优先本机" || m.Messages[1].Role != "user" || m.Messages[1].At != "2026-01-05T10:00:00Z" || m.Messages[2].Text != "请解释 <send_user_message_question_reply> 的含义" {
+				t.Fatal(m.Messages)
+			}
+			if again, e := importFiles(s, "Codex", files); e != nil || again.Skipped != 1 {
+				t.Fatal(again, e)
+			}
+		})
+	}
+}
 func TestMixedArchive(t *testing.T) {
 	s := testStore(t, nil)
 	b := pack(t, map[string]string{

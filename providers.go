@@ -454,6 +454,11 @@ func (b *batch) parseLog(r io.Reader, name, hint string) error {
 				continue
 			}
 			msg := visibleMessage(payload, b.kind)
+			// Match the Stop hook for Codex's structured user replies, without
+			// applying automatic-capture filters to ordinary manual imports.
+			if msg.Role == "user" && strings.HasPrefix(msg.Text, codexReplyPrefix) {
+				msg = cleanTurn(msg)
+			}
 			if msg.Text != "" {
 				if typ == "event_msg" {
 					events = append(events, msg)

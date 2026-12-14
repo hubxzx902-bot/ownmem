@@ -48,6 +48,7 @@ type Evidence struct {
 	File           string `json:"file,omitempty"`
 	Offset         int    `json:"offset"`
 	Link           string `json:"link"`
+	UserReplyLink  string `json:"user_reply_link,omitempty"`
 	Match          string `json:"match"`
 }
 type EvidenceList struct {
@@ -101,7 +102,7 @@ func (s *Store) mcpHandler(base, client string) http.Handler {
 			out, err := s.overviewContext(ctx, base, in)
 			return nil, out, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "memory_search", Description: "需要回顾历史或偏好时检索。自动召回须传项目或工作区及 mode=auto，最多三条，弱相关时返回空。manual 保留主动搜索，核实决定需查原文。", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "memory_search", Description: "需要回顾历史或偏好时检索。自动召回须传项目或工作区及 mode=auto，最多三条，弱相关时返回空。manual 保留主动搜索。出现 user_reply_link 时可用 memory_get 按 end_seq 和 before=1 核对用户答复与前文。", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, EvidenceList, error) {
 			out, err := s.evidence(ctx, base, in)
 			return nil, out, err

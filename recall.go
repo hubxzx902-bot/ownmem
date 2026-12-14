@@ -314,10 +314,25 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 			item.Title = excerpt(item.Title, 50)
 		}
 		if !auto {
+			// Keep the original hit and its reference status. Adjacency alone
+			// cannot establish that a user accepted the assistant's proposal.
 			var status string
-			if s.db.QueryRowContext(ctx, "SELECT status FROM insights WHERE memory=? AND valid AND start_seq<=? AND end_seq>=? ORDER BY status='confirmed' DESC,saved DESC LIMIT 1", h.ID, h.Seq, h.Seq).Scan(&status) == nil && (status == "superseded" || status == "rejected") {
-				item.Status = status
-				item.Confidence = "low"
+			var reply bool
+			err := s.db.QueryRowContext(ctx, `SELECT i.status,
+ CASE WHEN ?='assistant' AND i.status='confirmed' AND i.start_seq=? AND i.end_seq=?
+ AND json_extract(CAST(m.body AS TEXT),'$['||i.end_seq||'].role')='user' THEN 1 ELSE 0 END AS linked
+ FROM insights i JOIN memories m ON i.memory=m.id
+ WHERE i.memory=? AND m.archived=0 AND i.valid AND i.start_seq<=? AND i.end_seq>=?
+ ORDER BY i.status='confirmed' DESC,linked DESC,i.saved DESC LIMIT 1`,
+				h.Role, h.Seq, h.Seq+1, h.ID, h.Seq, h.Seq).Scan(&status, &reply)
+			if err == nil {
+				if status == "superseded" || status == "rejected" {
+					item.Status = status
+					item.Confidence = "low"
+				} else if reply {
+					item.EndSeq = h.Seq + 1
+					item.UserReplyLink = link(base, h.ID, item.EndSeq, 0)
+				}
 			}
 			var summary string
 			if s.db.QueryRowContext(ctx, "SELECT body FROM summaries WHERE memory=?", h.ID).Scan(&summary) == nil {
