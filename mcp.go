@@ -98,7 +98,7 @@ func (s *Store) mcpHandler(base, client string) http.Handler {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(server, &mcp.Tool{Name: "memory_overview", Description: "查询项目名、记录数、最近入库时间。提供 project 或 workspace 时先读已确认背景和主题目录，再按需用 memory_search 查询主题、memory_get 核对原文。", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in OverviewInput) (*mcp.CallToolResult, Overview, error) {
-			out, err := s.overview(base, in)
+			out, err := s.overviewContext(ctx, base, in)
 			return nil, out, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "memory_search", Description: "需要回顾历史或偏好时检索。自动召回须传项目或工作区及 mode=auto，最多三条，弱相关时返回空。manual 保留主动搜索，核实决定需查原文。", Annotations: readOnly},

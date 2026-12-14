@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -40,15 +41,17 @@ type ProjectInfo struct {
 	Recent string `json:"last_import,omitempty"`
 }
 type OverviewInput struct {
-	Project   string `json:"project,omitempty" jsonschema:"名称或别名"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"当前工作区的绝对路径。未匹配时不会猜测其他项目"`
+	Project            string `json:"project,omitempty" jsonschema:"名称或别名"`
+	Workspace          string `json:"workspace,omitempty" jsonschema:"当前工作区的绝对路径。未匹配时不会猜测其他项目"`
+	IncludeDiscussions bool   `json:"include_discussions,omitempty" jsonschema:"仅在用户要求浏览项目相关讨论时开启。分组只供找原文，不能用作已确认结论。"`
 }
 type Overview struct {
-	Resolved string        `json:"resolved_project,omitempty"`
-	Projects []ProjectInfo `json:"projects"`
-	Tags     []string      `json:"tags"`
-	Context  []Evidence    `json:"context"`
-	Topics   []string      `json:"topics,omitempty"`
+	Resolved    string        `json:"resolved_project,omitempty"`
+	Projects    []ProjectInfo `json:"projects"`
+	Tags        []string      `json:"tags"`
+	Context     []Evidence    `json:"context"`
+	Topics      []string      `json:"topics,omitempty"`
+	Discussions []Discussion  `json:"discussions,omitempty"`
 }
 
 // Group references at read time. A topic name alone never supersedes a decision.
@@ -221,6 +224,10 @@ func (s *Store) resolve(in OverviewInput) (string, error) {
 }
 
 func (s *Store) overview(base string, in OverviewInput) (Overview, error) {
+	return s.overviewContext(context.Background(), base, in)
+}
+
+func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInput) (Overview, error) {
 	out := Overview{Projects: []ProjectInfo{}, Tags: []string{}, Context: []Evidence{}}
 	name, err := s.resolve(in)
 	if err != nil {
@@ -283,7 +290,10 @@ func (s *Store) overview(base string, in OverviewInput) (Overview, error) {
 			break
 		}
 	}
-	return out, nil
+	if in.IncludeDiscussions {
+		out.Discussions, err = s.discussions(ctx, base, name, 5, 4)
+	}
+	return out, err
 }
 func (s *Store) current(project, source string, global bool) ([]Insight, error) {
 	return s.currentFrom(project, Filter{Source: source}, global)

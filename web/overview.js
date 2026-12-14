@@ -2,7 +2,27 @@ import { titles } from './knowledge.js';
 import { ordered } from './library.js';
 import { $, copyText, esc, ico, shortDate, sourceIcon, st } from './view.js';
 
-const sections = { current: '已确认', pending: '待核对', history: '历史变更' };
+const sections = { current: '已确认', discussions: '相关讨论', pending: '待核对', history: '历史变更' };
+const reasons = { topic: '同一主题', tag: '共同标签', title: '标题相关', semantic: '内容相近' };
+
+function discussionBlock(group) {
+  const more = group.count > group.references.length;
+  const label = more
+    ? `共 ${group.count} 条，显示最近保存的 ${group.references.length} 条`
+    : `${group.count} 条记忆`;
+  return `<section class="topic-block discussion-block">
+    <div class="discussion-meta"><span>${reasons[group.reason]}</span>${label}</div>
+    <h3>${esc(group.name)}</h3>
+    ${group.references
+      .map(
+        (r) => `<a href="#${esc(r.id)}/${r.seq}" title="${esc(r.title)}">
+      ${sourceIcon(r.source)}<span>${esc(r.title)}</span>
+      <small>${esc(r.source)} · ${shortDate(r.at) || '时间未知'}</small>${ico('ChevronRight', 15)}
+    </a>`,
+      )
+      .join('')}
+  </section>`;
+}
 
 function statements(items) {
   // Same words can be backed by several independent conversations.
@@ -87,11 +107,22 @@ export function copyOverview() {
 export function drawOverview(tab = st.projectTab) {
   $('#reader').setAttribute('aria-label', '项目概览');
   const counts = {};
-  for (const key of Object.keys(sections)) counts[key] = st.topics.filter((t) => t[key]?.length).length;
-  if (!counts[tab]) tab = 'current';
+  for (const key of Object.keys(sections)) {
+    counts[key] =
+      key === 'discussions' ? st.discussions.length : st.topics.filter((t) => t[key]?.length).length;
+  }
+  if (!Object.hasOwn(counts, tab) || !counts[tab]) {
+    tab = counts.current
+      ? 'current'
+      : counts.discussions
+        ? 'discussions'
+        : counts.pending
+          ? 'pending'
+          : 'current';
+  }
   st.projectTab = tab;
   const tabs = Object.entries(sections)
-    .filter(([k]) => k === 'current' || counts[k])
+    .filter(([k]) => counts[k])
     .map(
       ([k, label]) =>
         `<button data-action="project-tab" data-key="${k}" aria-pressed="${k === tab}">${label} <span>${counts[k]}</span></button>`,
@@ -105,13 +136,18 @@ export function drawOverview(tab = st.projectTab) {
     )
     .join('');
   const sources = Object.keys(st.options?.sources || {}).length;
-  const content = st.topics.map((t) => topicBlock(t, tab)).join('');
+  const content =
+    tab === 'discussions'
+      ? st.discussions.map(discussionBlock).join('')
+      : st.topics.map((t) => topicBlock(t, tab)).join('');
   const hint =
-    tab === 'pending'
-      ? '这些内容尚未确认，请先核对原文。'
-      : tab === 'history'
-        ? '以下记录已被替代，仅供回顾。'
-        : '';
+    tab === 'discussions'
+      ? `根据${st.total > 200 ? '最近保存的 200 条' : '项目内的'}记忆自动归类，仅供查找原文。`
+      : tab === 'pending'
+        ? '这些内容尚未确认，请先核对原文。'
+        : tab === 'history'
+          ? '以下记录已被替代，仅供回顾。'
+          : '';
   $('#reader').innerHTML = `<div class="readbar">
     <button class="icon back" data-action="back" aria-label="返回列表">${ico('ArrowLeft')}</button>
     <span class="crumb">${ico('BookOpen', 16)} 项目概览</span><span class="flex"></span>
@@ -121,14 +157,14 @@ export function drawOverview(tab = st.projectTab) {
     <h2>${esc(st.filter.project)}</h2>
     <div class="facts"><span>${st.total} 条记忆</span><i></i>${sources} 个来源<i></i>${counts.current} 个已确认主题</div>
     ${tags ? `<div class="labels">${tags}</div>` : ''}
-    ${st.topics.length ? `<div class="overview-tabs" role="group" aria-label="按主题状态查看">${tabs}</div>` : ''}
+    ${tabs ? `<div class="overview-tabs" role="group" aria-label="按主题状态查看">${tabs}</div>` : ''}
     ${hint ? `<p class="overview-hint">${hint}</p>` : ''}
     ${
       content ||
       `<div class="overview-empty"><strong>还没有已确认的结论</strong>
-      <p>打开一条记忆，点击消息旁的书签记录决定、目标或偏好。${counts.pending ? '也可以在「待核对」中确认已有内容。' : ''}</p></div>`
+      <p>打开一条记忆，点击消息旁的书签记录决定、目标或偏好。</p></div>`
     }
-    ${tab === 'current' ? materials() : ''}
+    ${tab === 'current' || (!counts.current && tab === 'discussions') ? materials() : ''}
   </article>`;
   $('#reader').scrollTop = 0;
 }

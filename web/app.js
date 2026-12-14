@@ -28,7 +28,7 @@ function hashTarget() {
   const parts = location.hash.slice(1).split('/');
   if (parts[0] === 'project' && parts[1]) {
     try {
-      return { project: decodeURIComponent(parts[1]) };
+      return { project: decodeURIComponent(parts[1]), tab: parts[2] };
     } catch {
       return {};
     }
@@ -39,6 +39,7 @@ function resetReader() {
   st.active = '';
   st.doc = null;
   st.topics = null;
+  st.discussions = [];
   $('#reader').setAttribute('aria-label', '原文阅读');
   $('.project-home').setAttribute('aria-current', 'false');
 }
@@ -92,7 +93,7 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
     const { project, view, source, tag, channel } = st.filter;
     const scope = new URLSearchParams({ project, view, source, tag, channel }).toString();
     const showOverview = !more && !focusLink && !prefer && projectScope();
-    const [data, options, topics] = await Promise.all([
+    const [data, options, topics, discussions] = await Promise.all([
       api('memories?' + p, 'GET', undefined, controller.signal),
       st.optionsScope === scope ? null : api('filters?' + scope, 'GET', undefined, controller.signal),
       showOverview
@@ -107,6 +108,18 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
             return null;
           })
         : null,
+      showOverview
+        ? api(
+            'projects/discussions?project=' + encodeURIComponent(project),
+            'GET',
+            undefined,
+            controller.signal,
+          ).catch((err) => {
+            if (err.name === 'AbortError') throw err;
+            if (no === searchNo) notify('相关讨论暂不可用，仍可查看项目结论');
+            return [];
+          })
+        : [],
     ]);
     if (no !== searchNo) return;
     if (options) {
@@ -122,13 +135,12 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
       const position = wasOpen ? $('#reader').scrollTop : 0;
       resetReader();
       st.topics = topics;
+      st.discussions = discussions;
       drawList();
       drawOverview();
       $('#reader').scrollTop = position;
-      if (revealProject || !wasOpen) {
-        history.replaceState({}, '', '#project/' + encodeURIComponent(project));
-        $('#shell').classList.add('reading');
-      }
+      if (revealProject || !wasOpen) $('#shell').classList.add('reading');
+      if ($('#shell').classList.contains('reading')) projectLocation();
       return;
     }
     const hit = st.hits.find((it) => it.id === prefer) || st.hits[0];
@@ -156,6 +168,10 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
     }
   }
 }
+function projectLocation() {
+  const tab = st.projectTab === 'current' ? '' : '/' + st.projectTab;
+  history.replaceState({}, '', '#project/' + encodeURIComponent(st.filter.project) + tab);
+}
 async function refresh() {
   st.facets = await api('status');
   st.optionsScope = null;
@@ -170,19 +186,22 @@ function toggleNav(open) {
   $('#shade').hidden = !open;
   $('#apply-nav').hidden = !open || !st.filter.source;
 }
-async function browse(filter = {}, multiple = false) {
+async function browse(filter = {}, multiple = false, tab = 'current') {
   clearTimeout(timer);
   const keepOpen = multiple && !$('#shade').hidden;
   if (!keepOpen) toggleNav(false);
   else $('#apply-nav').hidden = false;
-  clearLocation();
+  // Keep an incoming project link intact while its requests are in flight,
+  // including a browser reload immediately after following the link.
+  const next = { ...initial(), ...filter };
+  if (!projectScope(next) || hashTarget().project !== next.project) clearLocation();
   resetReader();
-  st.projectTab = 'current';
+  st.projectTab = tab;
   $('#reader').replaceChildren();
   $('#entries').replaceChildren();
   $('#entries').scrollTop = 0;
   $('.project-home').hidden = true;
-  st.filter = { ...initial(), ...filter };
+  st.filter = next;
   $('#query').value = st.filter.q;
   drawNav();
   await load(null, false, false, true);
@@ -210,6 +229,7 @@ async function perform(btn) {
       return load(null, false, false, true);
     case 'project-tab':
       drawOverview(key);
+      projectLocation();
       return;
     case 'review': {
       const candidate = st.topics.flatMap((topic) => topic.pending || []).find((x) => x.id === id);
@@ -369,7 +389,7 @@ document.addEventListener('keydown', (ev) => {
 });
 window.addEventListener('popstate', () => {
   const t = hashTarget();
-  if (t.project) browse({ project: t.project });
+  if (t.project) browse({ project: t.project }, false, t.tab);
   else if (t.id) openDoc(t.id, t.seq, t.focus, true, t.offset);
   else clearLocation();
 });
@@ -377,7 +397,7 @@ async function start() {
   try {
     await refresh();
     const t = hashTarget();
-    if (t.project) await browse({ project: t.project });
+    if (t.project) await browse({ project: t.project }, false, t.tab);
     else {
       if (t.id) $('#shell').classList.add('reading');
       await load(t.id, false, Boolean(t.id));
@@ -400,7 +420,8 @@ async function start() {
           if (!st.filter.q && (st.topics !== null || !$('#entries').scrollTop)) await load(st.active);
         } else if (prior.ready !== f.ready || prior.online !== f.online) {
           drawStatus();
-          if (prior.ready < f.ready && f.ready === f.parts && st.filter.q) await load(st.active);
+          if (prior.ready < f.ready && f.ready === f.parts && (st.filter.q || st.topics !== null))
+            await load(st.active);
         }
       } catch {
         /* No background alerts while the local service is restarting. */

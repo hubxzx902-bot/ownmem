@@ -147,6 +147,27 @@ async function testOverview(page, url) {
   await page.locator('.project-crumb').click();
   await pane.locator('.overview-empty').waitFor();
   assert.equal(await pane.locator('.topic-block').count(), 0);
+  // Start from unannotated sources. Only a genuine second conversation
+  // should create a group, even when a second platform has an identical copy.
+  const plain = { project: '原始资料', tags: ['周末 <路线>'], type: '', topic: '', status: '' };
+  await save('周末先去湖边散步，再到山下吃饭。', { ...plain, source: 'Codex', title: '湖边计划' });
+  await save('周末先去湖边散步，再到山下吃饭。', { ...plain, source: 'ChatGPT', title: '湖边计划' });
+  const second = await save('下午改从西门入园。', { ...plain, source: 'Gemini', title: '西门路线' });
+  await page.goto(url + '/#project/' + encodeURIComponent(plain.project));
+  await page.reload();
+  await pane.locator('.discussion-block').waitFor();
+  assert.equal(await pane.locator('.discussion-block a').count(), 2);
+  assert.equal(await pane.locator('.discussion-block h3').innerText(), plain.tags[0]);
+  assert.equal(await pane.locator('.copy-overview').count(), 0);
+  await pane.locator('.discussion-block a').filter({ hasText: '西门路线' }).click();
+  await page.locator('.message.current').filter({ hasText: '西门入园' }).waitFor();
+  await page.goBack();
+  await pane.locator('.discussion-block').waitFor();
+  assert(page.url().endsWith('/discussions'));
+  assert((await page.request.delete(url + '/api/memories/' + second.id)).ok());
+  await pane.locator('.overview-empty').waitFor({ timeout: 9000 });
+  assert.equal(await pane.locator('.discussion-block').count(), 0);
+  assert(!page.url().endsWith('/discussions'));
   console.log(
     'Verified project overview, evidence, history, confirmation, live refresh, copy, search and narrow navigation.',
   );

@@ -36,6 +36,7 @@ export const st = {
   hits: [],
   doc: null,
   topics: null,
+  discussions: [],
   projectTab: 'current',
   active: '',
   seq: 0,

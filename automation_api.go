@@ -14,7 +14,11 @@ type RecallPreview struct {
 func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		v, err := s.overview(base, OverviewInput{Project: q.Get("project"), Workspace: q.Get("workspace")})
+		v, err := s.overviewContext(r.Context(), base, OverviewInput{Project: q.Get("project"), Workspace: q.Get("workspace"), IncludeDiscussions: q.Get("include_discussions") == "true"})
+		respond(w, v, err)
+	})
+	mux.HandleFunc("GET /api/projects/discussions", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.discussions(r.Context(), base, r.URL.Query().Get("project"), 12, 8)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("POST /api/recall", func(w http.ResponseWriter, r *http.Request) {
