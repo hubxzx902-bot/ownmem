@@ -92,6 +92,15 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 		}
 		respond(w, true, s.review(r.PathValue("id"), in))
 	})
+	mux.HandleFunc("POST /api/insights/{id}/revision", func(w http.ResponseWriter, r *http.Request) {
+		var in RevisionInput
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		change, err := s.reviseInsight(r.PathValue("id"), in)
+		respond(w, change, err)
+	})
 	mux.HandleFunc("POST /api/memories/{id}/extract", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			LocalModel bool `json:"local_model"`

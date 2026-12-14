@@ -104,6 +104,28 @@ async function testOverview(page, url) {
   await pane.locator('.topic-block').filter({ hasText: '先支持手机' }).waitFor();
   await page.locator('[data-action=project-tab][data-key=pending]').waitFor({ state: 'detached' });
   assert.equal(await pane.locator('.topic-block').count(), 3);
+  await pane.locator('[data-key=profile]').click();
+  assert.equal(await pane.locator('.topic-block').count(), 1);
+  await pane.locator('[data-action=revise]').click();
+  const revise = page.locator('#modal');
+  await revise.locator('button[type=submit]').click();
+  await revise.getByText('新内容与当前结论相同').waitFor();
+  await revise.locator('textarea').fill('下个版本支持手机和平板。');
+  await revise.locator('button[type=submit]').click();
+  await revise.waitFor({ state: 'hidden' });
+  await pane.locator('.topic-item').filter({ hasText: '下个版本支持手机和平板' }).waitFor();
+  await page.reload();
+  await pane.locator('[data-key=profile][aria-pressed=true]').waitFor();
+  await pane.locator('.topic-changes summary').click();
+  assert.match(await pane.locator('.topic-changes').innerText(), /先支持手机/);
+  await action('copy-overview');
+  const profile = await page.evaluate(() => navigator.clipboard.readText());
+  assert(
+    profile.includes('下个版本支持手机和平板') &&
+      !profile.includes('先支持手机') &&
+      !profile.includes('最终采用离线队列'),
+  );
+  await pane.locator('[data-key=current]').click();
   await page.request.post(url + '/api/insights/' + current.insight_id + '/review', {
     data: { action: 'lock' },
   });

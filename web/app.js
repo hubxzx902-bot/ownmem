@@ -1,5 +1,5 @@
 import { tagPicker, projects, selectedSources } from './library.js';
-import { createInsight, reviewFact, library } from './knowledge.js';
+import { createInsight, reviewFact, reviseFact, library } from './knowledge.js';
 import { drawOverview, copyOverview } from './overview.js';
 import {
   $,
@@ -231,14 +231,17 @@ async function perform(btn) {
       drawOverview(key);
       projectLocation();
       return;
+    case 'revise':
     case 'review': {
-      const candidate = st.topics.flatMap((topic) => topic.pending || []).find((x) => x.id === id);
-      if (candidate)
-        await reviewFact(candidate, btn.dataset.review, async () => {
-          await refresh();
-          await load();
-        });
-      return;
+      const state = a === 'review' ? 'pending' : 'current';
+      const item = st.topics.flatMap((topic) => topic[state] || []).find((x) => x.id === id);
+      if (!item) return;
+      const done = async () => {
+        await refresh();
+        await load();
+      };
+      if (a === 'revise') return reviseFact(item, done);
+      return reviewFact(item, btn.dataset.review, done);
     }
     case 'copy-overview':
       return copyOverview();
@@ -418,9 +421,12 @@ async function start() {
           st.optionsScope = null;
           drawNav();
           if (!st.filter.q && (st.topics !== null || !$('#entries').scrollTop)) await load(st.active);
-        } else if (prior.ready !== f.ready || prior.online !== f.online) {
+        } else if (prior.ready !== f.ready || prior.online !== f.online || prior.model !== f.model) {
           drawStatus();
-          if (prior.ready < f.ready && f.ready === f.parts && (st.filter.q || st.topics !== null))
+          if (
+            (st.topics !== null && prior.model !== f.model) ||
+            (prior.ready < f.ready && f.ready === f.parts && (st.filter.q || st.topics !== null))
+          )
             await load(st.active);
         }
       } catch {

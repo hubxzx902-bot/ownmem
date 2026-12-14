@@ -2,7 +2,13 @@ import { titles } from './knowledge.js';
 import { ordered } from './library.js';
 import { $, copyText, esc, ico, shortDate, sourceIcon, st } from './view.js';
 
-const sections = { current: '已确认', discussions: '相关讨论', pending: '待核对', history: '历史变更' };
+const sections = {
+  current: '已确认',
+  profile: '偏好与目标',
+  discussions: '相关讨论',
+  pending: '待核对',
+  history: '历史变更',
+};
 const reasons = { topic: '同一主题', tag: '共同标签', title: '标题相关', semantic: '内容相近' };
 
 function discussionBlock(group) {
@@ -49,6 +55,11 @@ function evidence(item) {
 function statement(items, pending) {
   const entry = items[0];
   const locked = items.some((i) => i.locked);
+  const editable =
+    entry.status === 'confirmed' &&
+    !locked &&
+    items.length === 1 &&
+    ['decision', 'preference', 'goal'].includes(entry.type);
   const review = pending
     ? `<div class="review-buttons">
     <button data-action="review" data-id="${esc(entry.id)}" data-review="confirm">核对并确认</button>
@@ -61,8 +72,33 @@ function statement(items, pending) {
     ${entry.status === 'superseded' ? '<small>已被替代</small>' : ''}
     ${entry.origin === 'rule' ? '<small>从用户原话识别</small>' : ''}
     ${entry.origin === 'model' ? '<small>本地模型提取</small>' : ''}
-    ${items.map(evidence).join('')}${review}
+    ${entry.scope === 'global' ? '<small>跨项目偏好</small>' : ''}
+    <div class="topic-links">
+      <div>${items.map(evidence).join('')}</div>
+      ${editable ? `<button data-action="revise" data-id="${esc(entry.id)}" aria-label="更新${esc(entry.topic)}">${ico('Pencil', 14)}更新${titles[entry.type]}</button>` : ''}
+    </div>${review}
   </div>`;
+}
+
+function profileTopics() {
+  return st.topics.flatMap((topic) => {
+    const current = (topic.current || []).filter(
+      (item) => item.type === 'preference' || item.type === 'goal',
+    );
+    if (!current.length) return [];
+    // A goal and a decision can share a title. Only walk explicit replacements.
+    const history = [];
+    const versions = new Map((topic.history || []).map((item) => [item.id, item]));
+    for (const item of current) {
+      let prior = versions.get(item.supersedes);
+      while (prior && prior.type === item.type && prior.scope === item.scope) {
+        history.push(prior);
+        versions.delete(prior.id);
+        prior = versions.get(prior.supersedes);
+      }
+    }
+    return [{ name: topic.name, current, history }];
+  });
 }
 
 function topicBlock(topic, tab) {
@@ -93,8 +129,9 @@ function materials() {
 }
 
 export function copyOverview() {
-  const lines = [st.filter.project + ' · 已确认的项目记忆'];
-  for (const topic of st.topics) {
+  const profile = st.projectTab === 'profile';
+  const lines = [st.filter.project + (profile ? ' · 偏好与目标' : ' · 已确认的项目记忆')];
+  for (const topic of profile ? profileTopics() : st.topics) {
     for (const group of statements(topic.current || [])) {
       lines.push('', `【${topic.name}】${group[0].statement}`);
       for (const x of group)
@@ -106,11 +143,10 @@ export function copyOverview() {
 
 export function drawOverview(tab = st.projectTab) {
   $('#reader').setAttribute('aria-label', '项目概览');
-  const counts = {};
-  for (const key of Object.keys(sections)) {
-    counts[key] =
-      key === 'discussions' ? st.discussions.length : st.topics.filter((t) => t[key]?.length).length;
-  }
+  const profile = profileTopics();
+  const counts = { profile: profile.length, discussions: st.discussions.length };
+  for (const key of ['current', 'pending', 'history'])
+    counts[key] = st.topics.filter((t) => t[key]?.length).length;
   if (!Object.hasOwn(counts, tab) || !counts[tab]) {
     tab = counts.current
       ? 'current'
@@ -139,19 +175,19 @@ export function drawOverview(tab = st.projectTab) {
   const content =
     tab === 'discussions'
       ? st.discussions.map(discussionBlock).join('')
-      : st.topics.map((t) => topicBlock(t, tab)).join('');
-  const hint =
-    tab === 'discussions'
-      ? `根据${st.total > 200 ? '最近保存的 200 条' : '项目内的'}记忆自动归类，仅供查找原文。`
-      : tab === 'pending'
-        ? '这些内容尚未确认，请先核对原文。'
-        : tab === 'history'
-          ? '以下记录已被替代，仅供回顾。'
-          : '';
+      : (tab === 'profile' ? profile : st.topics)
+          .map((t) => topicBlock(t, tab === 'profile' ? 'current' : tab))
+          .join('');
+  const hint = {
+    discussions: `根据${st.total > 200 ? '最近保存的 200 条' : '项目内的'}记忆自动归类，仅供查找原文。`,
+    pending: '这些内容尚未确认，请先核对原文。',
+    history: '以下记录已被替代，仅供回顾。',
+    profile: '这里只显示本项目已确认的偏好与目标。展开历史变更，可回看每次更新的依据。',
+  }[tab];
   $('#reader').innerHTML = `<div class="readbar">
     <button class="icon back" data-action="back" aria-label="返回列表">${ico('ArrowLeft')}</button>
     <span class="crumb">${ico('BookOpen', 16)} 项目概览</span><span class="flex"></span>
-    ${counts.current ? `<button class="btn copy-overview" data-action="copy-overview" title="仅复制已确认的内容和原文链接">${ico('Copy', 15)}复制概览</button>` : ''}
+    ${counts.current ? `<button class="btn copy-overview" data-action="copy-overview" title="仅复制已确认的内容和原文链接">${ico('Copy', 15)}${tab === 'profile' ? '复制偏好与目标' : '复制概览'}</button>` : ''}
   </div>
   <article class="project-summary">
     <h2>${esc(st.filter.project)}</h2>

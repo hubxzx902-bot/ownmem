@@ -137,6 +137,30 @@ export async function createInsight(idx, done) {
     notify('已关联原文并保存');
   });
 }
+export function reviseFact(x, done) {
+  const label = titles[x.type];
+  const global = x.scope === 'global';
+  const form = panel(
+    '更新' + label,
+    `<b>${esc(x.topic)}</b>
+     <div class="review-quote"><b>原${label}</b><p>${esc(x.statement)}</p></div>
+     <label>新${label}<textarea name="statement" autofocus rows="4" maxlength="500" required>${esc(x.statement)}</textarea></label>
+     <p class="help">确认后，新内容将作为一条手动记忆保存在「${esc(x.project)}」，从本次确认起生效。原文和旧${label}仍可在历史中查看。</p>
+     <label class="check"><input type="checkbox" name="locked">${global ? '锁定新偏好并允许跨项目召回' : '锁定新' + label + '，解锁前不允许替代'}</label>`,
+    '确认更新',
+  );
+  submit(form, async (values) => {
+    await api('insights/' + x.id + '/revision', 'POST', {
+      project: x.project,
+      statement: values.statement,
+      locked: !!values.locked,
+    });
+    $('#modal').close();
+    await done();
+    notify(label + '已更新，原记录已保留');
+  });
+}
+
 export async function reviewFact(x, action, done) {
   if (action === 'source') {
     $('#modal').close();

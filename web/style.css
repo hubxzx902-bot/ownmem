@@ -2073,6 +2073,7 @@ label.check {
 }
 .project-summary {
   overflow-wrap: anywhere;
+  container-type: inline-size;
 }
 .project-summary .labels {
   margin-bottom: 15px;
@@ -2083,7 +2084,8 @@ label.check {
 }
 .overview-tabs {
   display: flex;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 0 24px;
   border-bottom: 1px solid var(--rule);
   margin-top: 16px;
   color: var(--sub);
@@ -2237,11 +2239,9 @@ label.check {
   color: var(--sub);
   font-size: 12px;
 }
-@media (max-width: 520px) {
+@container (max-width: 475px) {
   .overview-tabs {
-    gap: 15px;
-    flex-wrap: wrap;
-    row-gap: 0;
+    column-gap: 14px;
   }
   .overview-tabs button {
     font-size: 13px;
@@ -2249,6 +2249,20 @@ label.check {
   .overview-tabs span {
     margin-left: 0;
   }
+  .overview-tabs:has(button:nth-child(5)) {
+    justify-content: space-between;
+    column-gap: 5px;
+  }
+  .overview-tabs:has(button:nth-child(5)) span {
+    display: none;
+  }
+}
+@container (max-width: 340px) {
+  .overview-tabs:has(button:nth-child(4)) span {
+    display: none;
+  }
+}
+@media (max-width: 520px) {
   .topic-block {
     padding: 18px 0;
   }
@@ -2312,4 +2326,26 @@ label.check {
     grid-column: 3;
     grid-row: 1 / 3;
   }
+}
+.topic-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 14px;
+}
+.topic-links > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.topic-links button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  font-size: 13px;
+  color: var(--sub);
+}
+.topic-links button:hover {
+  color: var(--accent);
 }

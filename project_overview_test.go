@@ -157,3 +157,114 @@ func TestProjectOverviewSpansPages(t *testing.T) {
 		t.Fatal(err, o)
 	}
 }
+
+func TestRevisionsPreserveEvidenceAndRejectStaleChanges(t *testing.T) {
+	s := testStore(t, nil)
+	const proj = "写作"
+	const original = "先说明背景，再给出完整的方案。"
+	old, err := s.capture(Capture{
+		Project: proj, Source: "Gemini", Type: "preference", Topic: "阅读习惯",
+		Text: original, Status: "confirmed", Locked: true, OccurredAt: "2025-05-01",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := RevisionInput{Project: proj, Statement: "以后先给出三句要点。"}
+	blocked := func(id string, in RevisionInput) {
+		t.Helper()
+		before := s.libraryRevision.Load()
+		if c, err := s.reviseInsight(id, in); err == nil || c.Added != 0 || c.InsightID != "" {
+			t.Fatal("unexpected change", c, err)
+		}
+		if before != s.libraryRevision.Load() {
+			t.Fatal("blocked revision caused a write")
+		}
+	}
+	blocked(old.InsightID, input)
+	if err = s.review(old.InsightID, Review{Action: "unlock"}); err != nil {
+		t.Fatal(err)
+	}
+	blocked(old.InsightID, RevisionInput{Project: proj, Statement: " " + original})
+	blocked(old.InsightID, RevisionInput{Project: "其他", Statement: input.Statement})
+	blocked(old.InsightID, RevisionInput{Project: proj, Statement: "   "})
+	blocked(old.InsightID, RevisionInput{Project: proj, Statement: "密码：不可写入"})
+	b, err := s.reviseInsight(old.InsightID, input)
+	if err != nil || b.Added != 1 || b.InsightID == "" {
+		t.Fatal(b, err)
+	}
+	blocked(old.InsightID, input)
+	blocked(old.InsightID, RevisionInput{Project: proj, Statement: "另一端的旧编辑"})
+	prev, err := readMemory(s.db, old.ID)
+	if err != nil || prev.Messages[0].Text != original || prev.Source != "Gemini" || prev.At != "2025-05-01" {
+		t.Fatal(prev, err)
+	}
+	current, err := readMemory(s.db, b.ID)
+	if err != nil || current.Messages[0].Text != input.Statement || current.Messages[0].Role != "user" || current.Channel != "manual" || current.Source != "手动保存" || current.At == "" || current.Messages[0].At != current.At {
+		t.Fatal(current, err)
+	}
+	again, err := s.reviseInsight(b.InsightID, RevisionInput{Project: proj, Statement: original, Locked: true})
+	if err != nil || again.ID == old.ID || again.ID == b.ID {
+		t.Fatal(again, err)
+	}
+	list, err := s.projectOverview(proj)
+	if err != nil || len(list) != 1 || len(list[0].History) != 2 || len(list[0].Current) != 1 {
+		t.Fatal(list, err)
+	}
+	now := list[0].Current[0]
+	if !now.Locked || now.ID != again.InsightID || now.Supersedes != b.InsightID || now.Statement != original {
+		t.Fatal(now)
+	}
+	ov, err := s.overview(localBase, OverviewInput{Project: proj})
+	if err != nil || len(ov.Context) != 1 || ov.Context[0].InsightID != now.ID {
+		t.Fatal(ov, err)
+	}
+	if err = s.remove(again.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, e := s.current(proj, "", false); e != nil || len(got) != 0 {
+		t.Fatal("old revision revived", got, e)
+	}
+	blocked(b.InsightID, input)
+}
+
+func TestRevisionGuardsAndRollback(t *testing.T) {
+	s := testStore(t, nil)
+	const name = "个人项目"
+	update := RevisionInput{Project: name, Statement: "一条新确认的内容"}
+	for _, test := range []struct {
+		kind, status string
+		archive      bool
+	}{
+		{"fact", "confirmed", false}, {"preference", "candidate", false}, {"goal", "confirmed", true},
+	} {
+		c, err := s.capture(Capture{Project: name, Text: test.kind + "测试", Topic: test.kind, Type: test.kind, Status: test.status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if test.archive {
+			if e := s.edit(c.ID, Edit{Archived: &test.archive}); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if _, e := s.reviseInsight(c.InsightID, update); e == nil {
+			t.Fatal("unsupported or inactive item was updated", test)
+		}
+	}
+	old, err := s.capture(Capture{Project: name, Type: "decision", Topic: "本地方案", Status: "confirmed", Text: "保留当前方案"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := query(t, s, Filter{}).Total
+	if _, err = s.db.Exec(`CREATE TRIGGER block_revision BEFORE INSERT ON insights BEGIN SELECT RAISE(FAIL,'cancel'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := s.reviseInsight(old.InsightID, update); e == nil {
+		t.Fatal("write failure ignored")
+	}
+	if n := query(t, s, Filter{}).Total; n != before {
+		t.Fatal("new source was committed after failure", n)
+	}
+	if facts, err := s.current(name, "", false); err != nil || !slices.ContainsFunc(facts, func(f Insight) bool { return f.ID == old.InsightID }) {
+		t.Fatal("prior decision lost", facts, err)
+	}
+}

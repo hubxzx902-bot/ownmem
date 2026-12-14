@@ -279,6 +279,66 @@ func (s *Store) addInsight(memory string, in InsightInput, origin string) (strin
 	return id, err
 }
 
+type RevisionInput struct {
+	Project   string `json:"project"`
+	Statement string `json:"statement"`
+	Locked    bool   `json:"locked"`
+}
+
+// A user-entered change is its own dated source. Never overwrite a conversation
+// or attach new wording to an old message that did not actually say it.
+func (s *Store) reviseInsight(id string, in RevisionInput) (Change, error) {
+	var change Change
+	text := strings.TrimSpace(in.Statement)
+	if text == "" || utf8.RuneCountInString(text) > 500 || !validateText(text) || privateText(text) {
+		return change, errors.New("请输入 1 到 500 字的新内容，避免包含凭据")
+	}
+	err := s.transact(func(tx *sql.Tx) error {
+		prior, err := insights(tx, `i.id=? AND m.project=? AND m.archived=0 AND i.status='confirmed' AND i.valid=1`, id, in.Project)
+		if err != nil {
+			return err
+		}
+		if len(prior) != 1 {
+			return errors.New("当前结论或依据已变化，请刷新后核对")
+		}
+		old := prior[0]
+		if !slices.Contains([]string{"decision", "preference", "goal"}, old.Type) {
+			return errors.New("仅支持更新决定、偏好和目标")
+		}
+		if old.Locked {
+			return errors.New("该主题已锁定，请先在原文中解锁")
+		}
+		if old.Statement == text {
+			return errors.New("新内容与当前结论相同")
+		}
+		var kind string
+		if err = tx.QueryRow("SELECT kind FROM memories WHERE id=?", old.Memory).Scan(&kind); err != nil {
+			return err
+		}
+		now := stamp()
+		// Include the predecessor so returning from A to B to A is a new event.
+		m := Memory{Meta: Meta{
+			ID: "m_" + digest("revision\x00" + id + "\x00" + text)[:32], Project: old.Project, Kind: kind,
+			Title: old.Topic, Source: "手动保存", Channel: "manual", At: now, TimeSource: "manual",
+		}, Messages: []Message{{Role: "user", Text: text, At: now}}}
+		if err = saveMemory(tx, &m, &change); err != nil {
+			return err
+		}
+		if change.Added != 1 {
+			return errors.New("这次更新已经处理或删除，请刷新后核对")
+		}
+		change.InsightID, err = putInsight(tx, m, InsightInput{
+			Type: old.Type, Topic: old.Topic, Statement: text, Scope: old.Scope,
+			Status: "confirmed", Locked: in.Locked, Supersedes: old.ID,
+		}, "manual")
+		return err
+	})
+	if err != nil {
+		return Change{}, err
+	}
+	return change, nil
+}
+
 type Review struct {
 	Action     string `json:"action"`
 	Supersedes string `json:"supersedes,omitempty"`
