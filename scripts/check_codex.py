@@ -1,4 +1,4 @@
-"""Verify the local Codex -> MCP -> SuperSleep path. No model turn or API key."""
+"""Verify the local Codex -> MCP -> Ownmem path. No model turn or API key."""
 
 import argparse
 import json
@@ -45,7 +45,7 @@ def verify(proc, args, home):
     call(
         "initialize",
         {
-            "clientInfo": {"name": "supersleep_smoke", "version": "0.1.0"},
+            "clientInfo": {"name": "ownmem_smoke", "version": "0.1.0"},
             "capabilities": {"experimentalApi": True},
         },
     )
@@ -56,15 +56,15 @@ def verify(proc, args, home):
     )
     tid = t["thread"]["id"]
     status = call("mcpServerStatus/list", {"threadId": tid})
-    server = next((x for x in status["data"] if x["name"] == "supersleep"), None)
+    server = next((x for x in status["data"] if x["name"] == "ownmem"), None)
     if not server or "memory_search" not in server["tools"]:
-        raise RuntimeError("SuperSleep tools unavailable. Is the local service running?")
+        raise RuntimeError("Ownmem tools unavailable. Is the local service running?")
     print("Codex tools:", ", ".join(sorted(server["tools"])))
 
     def tool(name, payload):
         r = call(
             "mcpServer/tool/call",
-            {"threadId": tid, "server": "supersleep", "tool": name, "arguments": payload},
+            {"threadId": tid, "server": "ownmem", "tool": name, "arguments": payload},
         )
         if r.get("isError"):
             raise RuntimeError(r["content"][0]["text"])
@@ -113,10 +113,10 @@ if __name__ == "__main__":
     opts.add_argument("--query", default="冲突副本")
     opts.add_argument("--expect", default="")
     args = opts.parse_args()
-    with tempfile.TemporaryDirectory(prefix="supersleep-codex-") as home:
+    with tempfile.TemporaryDirectory(prefix="ownmem-codex-") as home:
         suffix = "" if args.client == "Codex" else "/" + args.client.lower()
         Path(home, "config.toml").write_text(
-            f'[mcp_servers.supersleep]\nurl = "http://127.0.0.1:{args.port}/mcp{suffix}"\n'
+            f'[mcp_servers.ownmem]\nurl = "http://127.0.0.1:{args.port}/mcp{suffix}"\n'
         )
         env = {
             "HOME": home,

@@ -1,7 +1,7 @@
 services:
-  supersleep:
+  ownmem:
     build: .
-    image: supersleep:local
+    image: ownmem:local
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     read_only: true
     tmpfs:

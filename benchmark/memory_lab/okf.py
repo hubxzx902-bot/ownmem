@@ -19,7 +19,7 @@ def compile_pages(home, records):
     with TemporaryDirectory(prefix="ss-raw-") as raw:
         _, evidence = snapshot(Path(raw), visible)
     if not (home / "lab.flag").is_file():
-        (home / "lab.flag").write_text("supersleep-okf-test")
+        (home / "lab.flag").write_text("ownmem-okf-test")
     result = subprocess.run(
         ["node", HERE / "okf.mjs", DIST],
         cwd=home,

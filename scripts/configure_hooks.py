@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def definition(client, port):
     cmd = shlex.join(
-        [str(ROOT / "bin/supersleep"), "-hook", client, "-workspace", str(ROOT), "-port", str(port)]
+        [str(ROOT / "bin/ownmem"), "-hook", client, "-workspace", str(ROOT), "-port", str(port)]
     )
     keys = [
         "SessionStart",
@@ -38,17 +38,17 @@ def merge(client, port):
         for event, values in handlers.items():
             group = events.setdefault(event, [])
             if values[0] not in group:
-                if any("supersleep -hook" in json.dumps(entry) for entry in group):
+                if any("ownmem -hook" in json.dumps(entry) for entry in group):
                     raise RuntimeError(
-                        f"Existing SuperSleep hook differs in {dst}. Check before changing ports."
+                        f"Existing Ownmem hook differs in {dst}. Check before changing ports."
                     )
                 group.extend(values)
-    elif "supersleep" in data and data["supersleep"] != handlers:
+    elif "ownmem" in data and data["ownmem"] != handlers:
         raise RuntimeError(
-            f"Existing SuperSleep hook differs in {dst}. Check before changing ports."
+            f"Existing Ownmem hook differs in {dst}. Check before changing ports."
         )
     else:
-        data["supersleep"] = handlers
+        data["ownmem"] = handlers
     if dst.exists() and data == json.loads(dst.read_text()):
         print("Unchanged", dst)
         return
@@ -64,7 +64,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("--port", type=int, default=17836)
     args = cli.parse_args()
-    if not 1 <= args.port <= 65535 or not (ROOT / "bin/supersleep").is_file():
-        cli.error("Build bin/supersleep and select a valid port first.")
+    if not 1 <= args.port <= 65535 or not (ROOT / "bin/ownmem").is_file():
+        cli.error("Build bin/ownmem and select a valid port first.")
     for client in ["codex", "antigravity"]:
         merge(client, args.port)

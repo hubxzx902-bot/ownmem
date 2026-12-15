@@ -164,7 +164,7 @@ func (s *Store) uploads(ctx context.Context, parts *multipart.Reader, project, k
 
 func (b *batch) upload(name string, r io.Reader) error {
 	// Spool just this part for random access to archives; never trust its filename.
-	f, err := os.CreateTemp("", "supersleep-part-")
+	f, err := os.CreateTemp("", "ownmem-part-")
 	if err != nil {
 		return err
 	}

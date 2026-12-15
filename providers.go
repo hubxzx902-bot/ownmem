@@ -203,14 +203,14 @@ func (b *batch) jsonItem(data json.RawMessage, name, hint string) error {
 			return b.notebook(name, o)
 		}
 	}
-	if hint == "NotebookLM" && o["messages"] == nil && o["mapping"] == nil && o["supersleepCapture"] == nil {
+	if hint == "NotebookLM" && o["messages"] == nil && o["mapping"] == nil && o["ownmemCapture"] == nil && o["supersleepCapture"] == nil {
 		section := "notes"
 		if strings.Contains(strings.ToLower(name), "source") || o["sourceId"] != nil || o["source_id"] != nil {
 			section = "sources"
 		}
 		return b.notebook(name, object{"notebookId": first(o, "notebook_id", "notebookId"), section: []any{o}})
 	}
-	if o["supersleepCapture"] != nil {
+	if o["ownmemCapture"] != nil || o["supersleepCapture"] != nil {
 		return b.mobile(o, name)
 	}
 	if mapping := obj(o["mapping"]); mapping != nil {

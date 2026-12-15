@@ -3,13 +3,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none';base-uri 'none'">
-<title>SuperSleep · 离线采集</title>
+<title>Ownmem · 离线采集</title>
 <style>
 :root{font:16px/1.65 -apple-system,system-ui,sans-serif;background:#f7f7fd;color:#222539}main{max-width:590px;margin:auto;padding:24px 12px}h1{font-size:24px;margin:0}section{background:white;padding:18px;border:1px solid #e2e1ef;border-radius:16px}p{color:#595d74;font-size:14px}
 label{display:block;margin:12px 0;font-weight:500}input,textarea,select,button{width:100%;box-sizing:border-box;border:1px solid #dbd9e8;background:white;color:inherit;font:inherit;padding:9px 11px;border-radius:9px}
 button{cursor:pointer;margin-top:10px}button[type=submit]{background:#5547ce;color:white}span{color:#5547ce;font-weight:650}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}small{color:#525970}
 </style>
-<main><span>SuperSleep</span><h1>离线采集</h1>
+<main><span>Ownmem</span><h1>离线采集</h1>
 <p>把手机或平板上的对话暂存在当前页面。导出后将文件传回电脑，选择「导入」或放进已启用的收件箱。页面不发送网络请求。</p>
 <section><form>
 <div class="pair"><label>来源<select name="source"><option>移动端</option><option>ChatGPT</option><option>Gemini</option><option>NotebookLM</option><option>DeepSeek</option><option>Codex</option><option>Antigravity</option><option>Claude</option><option>其他</option></select></label>
@@ -47,8 +47,8 @@ async function submit(exporting){
   if(!records.length||!exporting&&!added){state.textContent='请填写原文或选择附件';return}
   if(exporting){
    const link=document.createElement('a');
-   link.href=URL.createObjectURL(new Blob([JSON.stringify({supersleepCapture:1,records})],{type:'application/json'}));
-   link.download='supersleep-'+Date.now()+'.json';document.body.append(link);link.click();link.remove();
+   link.href=URL.createObjectURL(new Blob([JSON.stringify({ownmemCapture:1,records})],{type:'application/json'}));
+   link.download='ownmem-'+Date.now()+'.json';document.body.append(link);link.click();link.remove();
    setTimeout(()=>URL.revokeObjectURL(link.href),60000);
    state.textContent='已请求导出 '+records.length+' 条，请确认文件已保存。重复导入同一份采集包会自动跳过。';
   }

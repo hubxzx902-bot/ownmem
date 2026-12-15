@@ -10,7 +10,7 @@ from local import LAB, Models, write
 from openwiki import snapshot
 
 SECTIONS = ["使用方式", "采集与保存", "确认与遗忘", "模型与运行"]
-TITLE = "SuperSleep 项目决定"
+TITLE = "Ownmem 项目决定"
 
 
 def digest(record):

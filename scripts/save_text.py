@@ -1,4 +1,4 @@
-"""Save explicit stdin to the local SuperSleep library without any cloud API."""
+"""Save explicit stdin to the local Ownmem library without any cloud API."""
 
 import argparse
 import json

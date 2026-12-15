@@ -1,0 +1,11 @@
+---
+trigger: always_on
+---
+
+## Antigravity 开发协作补充规范
+
+- 本仓库的工程规范以根目录 `AGENTS.md` 为唯一事实源；修改代码前先阅读 `AGENTS.md` 与 `docs/architecture.md`，不得与之冲突。
+- 修改 `web/` 前端页面或交互后，优先使用 `make build && node scripts/check_ui.cjs` 做自动化回归；需要人工视觉或网络排查时，启动隔离临时目录与端口的 `bin/ownmem` 实例，通过外部 Chrome DevTools MCP 核验，不要连接或写入 `.local/experience/`。
+- 不要在仓库根目录遗留临时脚本、日志文件或导出样例；一次性实验文件放入 `.local/`（已忽略）或系统临时目录。
+- 更新 Hook 配置只通过 `python3 scripts/configure_hooks.py` 修改当前项目的 `.agents/hooks.json` 与 `.codex/hooks.json`，不自动修改全局客户端配置。
+- 交付前必须说明实际执行过的验证命令与范围，未执行的项（如真实模型推理、真实客户端 Hook 触发、容器构建）须如实标明未测。

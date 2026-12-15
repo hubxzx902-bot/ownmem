@@ -2,11 +2,11 @@ import { $, esc, ico, notify } from './view.js';
 
 const addr = location.origin + '/mcp';
 export const clients = [
-  ['Codex', '[mcp_servers.supersleep]\nurl = "' + addr + '"'],
-  ['Gemini CLI', JSON.stringify({ mcpServers: { supersleep: { httpUrl: addr + '/gemini' } } }, null, 2)],
+  ['Codex', '[mcp_servers.ownmem]\nurl = "' + addr + '"'],
+  ['Gemini CLI', JSON.stringify({ mcpServers: { ownmem: { httpUrl: addr + '/gemini' } } }, null, 2)],
   [
     'Antigravity',
-    JSON.stringify({ mcpServers: { supersleep: { serverUrl: addr + '/antigravity' } } }, null, 2),
+    JSON.stringify({ mcpServers: { ownmem: { serverUrl: addr + '/antigravity' } } }, null, 2),
   ],
   ...['ChatGPT', 'DeepSeek', 'NotebookLM', 'Claude'].map((name) => [name, addr + '/' + name.toLowerCase()]),
   ['其他 MCP 客户端', addr + '/other'],
@@ -23,7 +23,7 @@ const loading = fetch('/export-prompt.txt')
     $('[data-action=prompt]').disabled = false;
   });
 
-const durableRules = `## SuperSleep 记忆使用规则
+const durableRules = `## Ownmem 记忆使用规则
 
 - 用户明确回顾旧决定或偏好时，用 memory_search 的 manual 模式检索。核对具体决定前调用 memory_get，短对话可从头读。未覆盖命中点时按原 id、seq、offset 读取，必要时加 before=2 到 4，引用本机原文链接。
 - 新会话需要项目背景时，memory_overview 传当前工作区路径。项目选型、方案和排障只做一次本项目 mode=auto 检索。已有 Hook 证据足够时直接使用，不重复检索。
@@ -40,7 +40,7 @@ const hookClients = {
   },
   Antigravity: {
     file: '.agents/hooks.json',
-    rules: '.agents/rules/supersleep.md',
+    rules: '.agents/rules/ownmem.md',
     promptEvent: 'PreInvocation',
     review: '在 Antigravity 中核对项目 Hook 的信任、启用和加载状态。',
   },
@@ -49,28 +49,28 @@ const hookClients = {
 function automationSetup(name) {
   const client = hookClients[name];
   if (!client) {
-    return `SuperSleep 暂未提供适用于 ${name} 的自动采集 Hook。请只接入 MCP 和项目规则，不要每轮调用 memory_save。`;
+    return `Ownmem 暂未提供适用于 ${name} 的自动采集 Hook。请只接入 MCP 和项目规则，不要每轮调用 memory_save。`;
   }
 
   const port = location.port || (location.protocol === 'https:' ? '443' : '80');
-  const command = `SS_BIN -hook ${name.toLowerCase()} -workspace ROOT -port ${port}`;
+  const command = `OWNMEM_BIN -hook ${name.toLowerCase()} -workspace ROOT -port ${port}`;
   const handler = { type: 'command', command, timeout: 2 };
   const events = ['SessionStart', client.promptEvent, 'Stop'];
   const entry = name === 'Codex' ? { hooks: [handler] } : handler;
   const hooks = Object.fromEntries(events.map((event) => [event, [entry]]));
-  const template = name === 'Codex' ? { hooks } : { supersleep: hooks };
+  const template = name === 'Codex' ? { hooks } : { ownmem: hooks };
 
   return `请同时开启当前工作区的自动记忆。即使 MCP 已连接，也请完成以下检查。
 
-1. 绑定工作区。ROOT 取当前项目根目录的真实绝对路径。从监听 ${port} 端口的本机 SuperSleep 进程核实可执行文件 SS_BIN 和正在使用的 memories.sqlite 所在目录 DATA。不要猜测库目录、创建空库或另启服务。
+1. 绑定工作区。ROOT 取当前项目根目录的真实绝对路径。从监听 ${port} 端口的本机 Ownmem 进程核实可执行文件 OWNMEM_BIN 和正在使用的 memories.sqlite 所在目录 DATA。不要猜测库目录、创建空库或另启服务。
 通过 GET ${location.origin}/api/automation 按 ROOT 精确查找绑定。已有绑定保留项目名和 aliases，仅在需要时用 PUT /api/automation 提交该条完整 JSON，将 recall、capture、extract 设为 true。项目归属冲突时先确认。
 仅首次绑定时，PROJECT 用我指定的项目名，未指定时用当前项目目录名。核实变量后执行下列命令。
-"$SS_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT"
+"$OWNMEM_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT"
 
-2. 只向当前项目的 ${client.file} 合并以下 JSON。先把命令中的 SS_BIN 和 ROOT 替换为经过 shell 安全转义的实际绝对路径。保留其他 Hook，相同项不重复添加，同名命令冲突时先确认。
+2. 只向当前项目的 ${client.file} 合并以下 JSON。先把命令中的 OWNMEM_BIN 和 ROOT 替换为经过 shell 安全转义的实际绝对路径。保留其他 Hook，相同项不重复添加，同名命令冲突时先确认。
 ${JSON.stringify(template)}
 
-3. 只信任并启用本项目这三条 SuperSleep Hook，重新加载工作区。${client.review}不要全部信任或绕过审核。若需我在界面操作，请给出具体入口和待确认命令。
+3. 只信任并启用本项目这三条 Ownmem Hook，重新加载工作区。${client.review}不要全部信任或绕过审核。若需我在界面操作，请给出具体入口和待确认命令。
 
 4. 验收。回读绑定和三个开关，核实 SessionStart 启动召回、${client.promptEvent} 按需召回、Stop 每轮结束后自动采集。采集由 Hook 触发，无需调用 memory_save。检查「记忆库设置 → 自动记忆」中的事件时间和新增或更新条数。没有新事件或只显示跳过时，标记入库待验证。候选记忆仅由本地模型异步提炼，留待核对。分别报告 MCP 连接、Hook 生效、采集入库和本地提炼的验证结果。`;
 }
@@ -78,7 +78,7 @@ ${JSON.stringify(template)}
 function setup(client) {
   const [name, config] = clients[client];
   const rules = hookClients[name]?.rules || '客户端规则文件';
-  return `请帮我在当前项目的 ${name} 接入本机 SuperSleep 记忆库，服务名为 supersleep，协议为 Streamable HTTP。
+  return `请帮我在当前项目的 ${name} 接入本机 Ownmem 记忆库，服务名为 ownmem，协议为 Streamable HTTP。
 
 请先检查是否已接入。按需合并下方 MCP 配置，保留其他服务和现有设置，不覆盖同名但地址不同的服务。若没有配置权限，请说明手动配置方式。不要开放公网端口、读取密钥或修改全局权限。
 
@@ -220,8 +220,12 @@ export function parsePaste(raw) {
   } catch {
     throw Error('无法解析 JSON。请复制完整的 JSON 内容，去掉额外的说明文字。');
   }
-  if (bundle?.supersleepCapture !== 1 || !Array.isArray(bundle.records) || !bundle.records.length)
-    throw Error('缺少 SuperSleep 格式标记或记录列表，请用导出提示词重新生成。');
+  if (
+    (bundle?.ownmemCapture !== 1 && bundle?.supersleepCapture !== 1) ||
+    !Array.isArray(bundle.records) ||
+    !bundle.records.length
+  )
+    throw Error('缺少 Ownmem 格式标记或记录列表，请用导出提示词重新生成。');
   const records = bundle.records.map((row, i) => {
     const fail = (msg) => {
       throw Error(`第 ${i + 1} 条记录${msg}`);
@@ -238,12 +242,12 @@ export function parsePaste(raw) {
     if (Array.from(row.title).length > 240 || Array.from(row.project).length > 60) fail('标题或项目名过长');
     return row;
   });
-  return { supersleepCapture: 1, records };
+  return { ownmemCapture: 1, records };
 }
 
 export function isMemoryPaste(text) {
   const trimmed = text.trimStart();
-  return (trimmed.startsWith('{') || trimmed.startsWith('```')) && /"supersleepCapture"\s*:/.test(trimmed);
+  return (trimmed.startsWith('{') || trimmed.startsWith('```')) && /"(?:ownmemCapture|supersleepCapture)"\s*:/.test(trimmed);
 }
 
 export function bindPaste(pastedText) {

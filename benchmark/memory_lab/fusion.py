@@ -21,7 +21,7 @@ def fused(first, second, method):
     for results in (first, second):
         for rank, sid in enumerate(dict.fromkeys(results), 1):
             votes[sid] += 1 / (60 + rank)
-    # Insertion order breaks ties in favor of SuperSleep.
+    # Insertion order breaks ties in favor of Ownmem.
     return sorted(votes, key=votes.get, reverse=True)[:5]
 
 

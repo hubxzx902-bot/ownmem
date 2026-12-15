@@ -102,7 +102,7 @@ func main() {
 		defer cancel()
 		server.Shutdown(closeCtx)
 	}()
-	log.Printf("SuperSleep  http://%s", addr)
+	log.Printf("Ownmem  http://%s", addr)
 	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func (s *Store) handler(base string) http.Handler {
 			respond(w, nil, errors.New("请选择 JSON 或 ZIP 文件"))
 			return
 		}
-		f, err := os.CreateTemp("", "supersleep-import-")
+		f, err := os.CreateTemp("", "ownmem-import-")
 		if err != nil {
 			respond(w, nil, err)
 			return
@@ -259,7 +259,7 @@ func (s *Store) handler(base string) http.Handler {
 			site = ""
 		}
 		if r.URL.Path == "/capture.html" {
-			w.Header().Set("Content-Disposition", "attachment; filename=SuperSleep-capture.html")
+			w.Header().Set("Content-Disposition", "attachment; filename=Ownmem-capture.html")
 		}
 		// The launcher can load this public icon, never an API response.
 		launcherIcon := r.Method == http.MethodGet && r.URL.Path == "/mark.svg" &&

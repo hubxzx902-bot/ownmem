@@ -42,7 +42,7 @@ async def measure(name):
     reference = json.loads((LAB / "ss-pooled/run.json").read_text())
     config = json.loads((out / "protocol.json").read_text())
     digest = model_digest(PORT)
-    binary = ROOT / "bin/supersleep"
+    binary = ROOT / "bin/ownmem"
     assert digest == reference["embedding"] == config["models"][MODEL]
     assert file_hash(binary) == reference["binary"]
     data = timl.histories(timl.DATA)

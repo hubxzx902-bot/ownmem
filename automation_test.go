@@ -71,6 +71,7 @@ func TestStopScopedCapture(t *testing.T) {
 {"type":"PLANNER_RESPONSE","tool_calls":[{"args":"PRIVATE"}]}
 {"type":"PLANNER_RESPONSE","content":"实施计划：本地同步","created_at":"2026-11-01T01:02:35Z"}
 {"type":"USER_INPUT","content":"api_key=PRIVATE"}
+{"type":"USER_INPUT","content":"<ownmem-evidence>PRIVATE</ownmem-evidence>"}
 {"type":"USER_INPUT","content":"<supersleep-evidence>PRIVATE</supersleep-evidence>"}
 `, ev.Session) + extra
 		if e := os.WriteFile(ev.File, []byte(raw), 0600); e != nil {

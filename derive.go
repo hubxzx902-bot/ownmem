@@ -102,7 +102,7 @@ func (s *Store) modelCandidates(ctx context.Context, m Memory) ([]InsightInput, 
 	size := 0
 	for i := len(m.Messages) - 1; i >= 0 && len(lines) < 14; i-- {
 		msg := m.Messages[i]
-		if privateText(msg.Text) || strings.Contains(msg.Text, "<supersleep-evidence>") {
+		if privateText(msg.Text) || strings.Contains(msg.Text, "<ownmem-evidence>") || strings.Contains(msg.Text, "<supersleep-evidence>") {
 			continue
 		}
 		raw, _ := json.Marshal(map[string]any{"seq": i, "role": msg.Role, "text": excerpt(msg.Text, 480)})

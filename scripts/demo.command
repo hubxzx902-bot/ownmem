@@ -15,7 +15,7 @@ if curl --noproxy '*' -fsS --max-time 2 "$url/api/status" >/dev/null 2>&1; then
   if [ "$(uname -s)" = Darwin ] && [ -z "${NO_OPEN:-}" ]; then open "$url"; fi
   exit 0
 fi
-if [ ! -x ./bin/supersleep ]; then make build; fi
+if [ ! -x ./bin/ownmem ]; then make build; fi
 mkdir -p "$dir"
 fresh=0
 if [ ! -e "$dir/memories.sqlite" ] && [ "$dir" != .local/experience ]; then fresh=1; fi
@@ -32,7 +32,7 @@ if command -v ollama >/dev/null && [ "$ollama_url" = "http://127.0.0.1:11478" ] 
   OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11478 ollama serve >"$dir/ollama.log" 2>&1 &
   model=$!
 fi
-./bin/supersleep -port "$port" -data "$dir" -ollama "$ollama_url" &
+./bin/ownmem -port "$port" -data "$dir" -ollama "$ollama_url" &
 service=$!
 i=0
 until curl --noproxy '*' -fsS --max-time 2 "$url/api/status" >/dev/null 2>&1; do

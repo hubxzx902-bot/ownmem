@@ -76,7 +76,7 @@ function connectors(data) {
  <div class="ports">${snippets.map(([title, config]) => `<button type="button" class="test" data-copy="${esc(config)}">复制 ${title} 配置</button>`).join('')}</div>
  <output id="copied" role="status"></output>
  <h3>浏览器和移动端</h3><p class="help">电脑可从扩展菜单保存选中文字。手机和平板可用离线采集页打包文字、图片和音频，传回本机导入。</p>
- <div class="ports"><a href="/capture.html" download="SuperSleep-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
+ <div class="ports"><a href="/capture.html" download="Ownmem-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
  </div>`;
 }
 function automation({ bindings, jobs, failed }) {

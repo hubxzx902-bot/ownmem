@@ -56,7 +56,7 @@ func under(root, child string) bool {
 	return child == root || strings.HasPrefix(child, root+string(os.PathSeparator))
 }
 func spoolDir(root string) string {
-	return filepath.Join(root, ".local", "supersleep-hooks", "pending")
+	return filepath.Join(root, ".local", "ownmem-hooks", "pending")
 }
 
 // A Stop hook queues a pointer, never the raw transcript or tokens. A new

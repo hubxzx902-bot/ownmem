@@ -1,10 +1,10 @@
 .PHONY: build start check docker
 build:
-	go build -trimpath -o bin/supersleep .
-	@if [ "$$(uname -s)" = Darwin ] && command -v swiftc >/dev/null; then swiftc -O scripts/extract.swift -o bin/supersleep-extract || echo "未启用可选的本地文字提取"; fi
+	go build -trimpath -o bin/ownmem .
+	@if [ "$$(uname -s)" = Darwin ] && command -v swiftc >/dev/null; then swiftc -O scripts/extract.swift -o bin/ownmem-extract || echo "未启用可选的本地文字提取"; fi
 
 start: build
-	./bin/supersleep
+	./bin/ownmem
 
 check:
 	go vet ./...

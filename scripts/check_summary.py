@@ -29,13 +29,13 @@ fixture = """# 多端离线记录
 ## 用户
 不采纳这个建议。我决定保留两份冲突副本，交给用户选择。第一版不做自动合并。重试的最长时间还没定。
 """
-with tempfile.TemporaryDirectory(prefix="supersleep-summary-") as d:
+with tempfile.TemporaryDirectory(prefix="ownmem-summary-") as d:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     addr = f"http://127.0.0.1:{port}/api/"
     service = subprocess.Popen(
-        [str(Path("bin/supersleep").resolve()), "-data", d, "-port", str(port), "-ollama", ollama],
+        [str(Path("bin/ownmem").resolve()), "-data", d, "-port", str(port), "-ollama", ollama],
         env={"HOME": d, "PATH": os.environ["PATH"]},
         stderr=subprocess.PIPE,
     )
@@ -46,12 +46,12 @@ with tempfile.TemporaryDirectory(prefix="supersleep-summary-") as d:
             return json.load(resp)
 
     try:
-        if service.stderr is None or b"SuperSleep" not in service.stderr.readline():
+        if service.stderr is None or b"Ownmem" not in service.stderr.readline():
             raise RuntimeError("无法启动本机临时库")
         settings = call("settings")
         assert settings["settings"]["summary"]["mode"] == "local"
         assert settings["settings"]["embedding"]["mode"] == "local"
-        boundary = "ss-test-boundary-1224"
+        boundary = "ownmem-test-boundary-1224"
         body = (
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="Codex-1.md"\r\nContent-Type: text/markdown\r\n\r\n{fixture}\r\n--{boundary}--\r\n'
         ).encode()

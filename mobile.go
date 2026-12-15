@@ -12,7 +12,7 @@ import (
 )
 
 func (b *batch) mobile(o object, name string) error {
-	if str(o["supersleepCapture"]) != "1" {
+	if str(o["ownmemCapture"]) != "1" && str(o["supersleepCapture"]) != "1" {
 		return errors.New("不支持的采集包版本")
 	}
 	for _, item := range list(o["records"]) {
@@ -79,7 +79,7 @@ func (b *batch) mobile(o object, name string) error {
 
 func extensionZIP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", "attachment; filename=supersleep-extension.zip")
+	w.Header().Set("Content-Disposition", "attachment; filename=ownmem-extension.zip")
 	archive := zip.NewWriter(w)
 	defer archive.Close()
 	for _, name := range []string{"manifest.json", "background.js", "popup.html", "popup.js"} {

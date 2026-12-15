@@ -1,4 +1,4 @@
-[mcp_servers.supersleep]
+[mcp_servers.ownmem]
 url = "http://127.0.0.1:17836/mcp"
 startup_timeout_sec = 5
 tool_timeout_sec = 30

@@ -26,7 +26,7 @@ func extractLocal(ctx context.Context, typ string, data []byte) string {
 		if err != nil {
 			return ""
 		}
-		reader := filepath.Join(filepath.Dir(exe), "supersleep-extract")
+		reader := filepath.Join(filepath.Dir(exe), "ownmem-extract")
 		if _, err = os.Stat(reader); err == nil {
 			cmd = exec.CommandContext(timed, reader, typ)
 		}

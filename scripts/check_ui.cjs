@@ -11,7 +11,7 @@ const { pathToFileURL } = require('node:url');
 
 async function testLauncher(browser, url) {
   // Point a fixture at the isolated service, never at the user's library.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'supersleep-entry-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownmem-entry-'));
   const file = path.join(dir, 'index.html');
   const original = fs.readFileSync('web/index.html', 'utf8');
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -232,7 +232,7 @@ async function test(url) {
     assert.equal(await p.evaluate(() => navigator.clipboard.readText()), template);
     await act('connect');
     const preview = p.locator('#connect-preview');
-    assert((await preview.inputValue()).includes('[mcp_servers.supersleep]'));
+    assert((await preview.inputValue()).includes('[mcp_servers.ownmem]'));
     for (const [idx, field, suffix] of [
       ['0', null, ''],
       ['1', 'httpUrl', '/gemini'],
@@ -256,12 +256,12 @@ async function test(url) {
         assert(intro.includes('信任') && intro.includes('入库待验证'));
         if (codex) assert(intro.includes('/hooks') && intro.includes('trustStatus=trusted'));
         const template = JSON.parse(intro.split('\n').find((line) => line.startsWith('{"')));
-        const hooks = codex ? template.hooks : template.supersleep;
+        const hooks = codex ? template.hooks : template.ownmem;
         assert.deepEqual(Object.keys(hooks).sort(), ['SessionStart', event, 'Stop'].sort());
         for (const handlers of Object.values(hooks)) {
           const handler = {
             type: 'command',
-            command: `SS_BIN -hook ${client} -workspace ROOT -port ${new URL(url).port}`,
+            command: `OWNMEM_BIN -hook ${client} -workspace ROOT -port ${new URL(url).port}`,
             timeout: 2,
           };
           assert.deepEqual(handlers, codex ? [{ hooks: [handler] }] : [handler]);
@@ -274,8 +274,8 @@ async function test(url) {
       await p.locator('#content').selectOption('config');
       await click('#connect-copy');
       const text = await p.evaluate(() => navigator.clipboard.readText());
-      if (field) assert.equal(JSON.parse(text).mcpServers.supersleep[field], url + '/mcp' + suffix);
-      else assert.equal(text, `[mcp_servers.supersleep]\nurl = "${url}/mcp"`);
+      if (field) assert.equal(JSON.parse(text).mcpServers.ownmem[field], url + '/mcp' + suffix);
+      else assert.equal(text, `[mcp_servers.ownmem]\nurl = "${url}/mcp"`);
       await p.locator('#content').selectOption('address');
       assert.equal(await preview.inputValue(), url + '/mcp' + suffix);
     }
@@ -285,7 +285,7 @@ async function test(url) {
     await click('#connect-copy');
     assert((await p.evaluate(() => navigator.clipboard.readText())).startsWith('仅导出'));
     await click('#connect-close');
-    const fixture = template.split('\n').find((line) => line.startsWith('{"supersleepCapture"'));
+    const fixture = template.split('\n').find((line) => line.startsWith('{"ownmemCapture"'));
     const payload = JSON.parse(fixture),
       sample = payload.records[0];
     payload.records.push({
@@ -323,7 +323,7 @@ async function test(url) {
     assert.equal(await p.locator('.prose').textContent(), sample.text);
     await act('import');
     await click('#paste-toggle');
-    await p.locator('#paste-input').fill('{"supersleepCapture": 1, "records":[{"title":"错误"}]}');
+    await p.locator('#paste-input').fill('{"ownmemCapture": 1, "records":[{"title":"错误"}]}');
     await submit();
     await visible('#failure');
     assert.equal(await p.locator('.entry').count(), 2);
@@ -620,7 +620,7 @@ async function test(url) {
     await click('[data-tab=sources]');
     await click('button:text("复制 Gemini CLI 配置")');
     const mcp = JSON.parse(await p.evaluate(() => navigator.clipboard.readText()));
-    assert.equal(mcp.mcpServers.supersleep.httpUrl, url + '/mcp/gemini');
+    assert.equal(mcp.mcpServers.ownmem.httpUrl, url + '/mcp/gemini');
     await p.keyboard.press('Escape');
     assert.deepEqual(errors, []);
     console.log('Verified rich text, source grouping, revision restoration and model/inbox settings.');
@@ -743,13 +743,13 @@ async function test(url) {
   }
 }
 (async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'supersleep-ui-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownmem-ui-'));
   const listener = net.createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const port = listener.address().port;
   listener.close();
   const app = spawn(
-    process.env.SS_UI_BINARY || './bin/supersleep',
+    process.env.OWNMEM_UI_BINARY || './bin/ownmem',
     ['-data', dir, '-port', String(port), '-ollama', ''],
     {
       stdio: ['ignore', 'ignore', 'pipe'],

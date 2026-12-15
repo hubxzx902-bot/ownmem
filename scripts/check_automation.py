@@ -9,7 +9,7 @@ import time
 import urllib.request as http
 from pathlib import Path
 
-binfile = Path(__file__).resolve().parents[1] / "bin" / "supersleep"
+binfile = Path(__file__).resolve().parents[1] / "bin" / "ownmem"
 
 
 def main(temp):
@@ -69,7 +69,7 @@ def main(temp):
         return data["result"]["structuredContent"]
 
     try:
-        assert b"SuperSleep" in app.stderr.readline()
+        assert b"Ownmem" in app.stderr.readline()
         w = request("/api/automation")["bindings"][0]
         w["extract"] = False
         request("/api/automation", w, "PUT")
@@ -207,5 +207,5 @@ def main(temp):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="supersleep-automation-") as d:
+    with tempfile.TemporaryDirectory(prefix="ownmem-automation-") as d:
         main(d)

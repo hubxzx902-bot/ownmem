@@ -176,7 +176,7 @@ func TestProjectDeletionIsAtomicAndExact(t *testing.T) {
 	main := Capture{Project: w.Project, Text: "项目内部的经验内容需要检查权限", Type: "knowledge", Topic: "文档", Status: "confirmed", Locked: true}
 	first := addExample(t, s, main)
 	old := addExample(t, s, Capture{Project: w.Project, Text: "归档材料仍算入删除范围"})
-	outside := addExample(t, s, Capture{Project: "SuperSleep 2", Text: main.Text})
+	outside := addExample(t, s, Capture{Project: "Ownmem 2", Text: main.Text})
 	yes := true
 	if err := s.edit(old, Edit{Archived: &yes}); err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestProjectDeletionIsAtomicAndExact(t *testing.T) {
 		}
 		return c
 	}
-	shared := file("SuperSleep 2")
+	shared := file("Ownmem 2")
 	deleted := file(w.Project)
 	if _, err := s.db.Exec("INSERT INTO summaries VALUES(?,?)", first, "临时摘要"); err != nil {
 		t.Fatal(err)
@@ -252,7 +252,7 @@ func TestProjectDeletionIsAtomicAndExact(t *testing.T) {
 	}
 	for _, id := range []string{shared.ID, outside} {
 		m, e := readMemory(s.db, id)
-		if e != nil || m.Project != "SuperSleep 2" || s.enrich(&m) != nil || id == shared.ID && m.Attachment == nil {
+		if e != nil || m.Project != "Ownmem 2" || s.enrich(&m) != nil || id == shared.ID && m.Attachment == nil {
 			t.Fatal(id, e)
 		}
 	}
@@ -365,7 +365,7 @@ func TestAdditionalTimeFormatsAndSourceMissing(t *testing.T) {
 		{"conversations.json", `[{"id":"numeric-string","create_time":"2023-09-02T00:01:02+08:00","mapping":{"x":{"message":{"create_time":"1693584081000","author":{"role":"user"},"content":{"content_type":"text","parts":["首条信息"]}}}}}]`, "2023-09-01T16:01:02Z", "2023-09-01T16:01:21Z"},
 		{"Antigravity.json", `{"trajectoryId":"eg","createdAt":"2025-01-01","steps":[{"metadata":{"createdAt":"2025-01-01T03:00:00Z"},"userInput":{"text":"时间保留"}}]}`, "2025-01-01", "2025-01-01T03:00:00Z"},
 		{"capture.json", `{"supersleepCapture":1,"records":[{"source":"Gemini","id":"mobile-abcdef","text":"旧移动端导出","createdAt":"2025-01-01T01:02:03Z"}]}`, "", ""},
-		{"capture2.json", `{"supersleepCapture":1,"records":[{"source":"Gemini","id":"mobile-6789","text":"新移动端导出","capturedAt":"2026-01-01T01:02:03Z","occurred_at":"2024-01-01"}]}`, "2024-01-01", ""},
+		{"capture2.json", `{"ownmemCapture":1,"records":[{"source":"Gemini","id":"mobile-6789","text":"新移动端导出","capturedAt":"2026-01-01T01:02:03Z","occurred_at":"2024-01-01"}]}`, "2024-01-01", ""},
 	} {
 		c, e := importFiles(s, "", map[string]string{tc.filename: tc.body})
 		if e != nil {

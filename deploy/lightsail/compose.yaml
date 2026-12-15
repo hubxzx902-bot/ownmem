@@ -1,5 +1,5 @@
 # Sydney 2 vCPU / 4 GB. Private staging only. No public HTTP or MCP routes.
-name: supersleep-lightsail
+name: ownmem-lightsail
 
 x-service: &service
   restart: unless-stopped
@@ -13,9 +13,9 @@ x-service: &service
       max-file: "3"
 
 services:
-  supersleep:
+  ownmem:
     <<: *service
-    image: ${SS_IMAGE:-supersleep:lightsail-4g}
+    image: ${OWNMEM_IMAGE:-ownmem:lightsail-4g}
     pull_policy: never
     user: "65532:65532"
     read_only: true
@@ -41,12 +41,12 @@ services:
       - "127.0.0.1:17836:17836"
     volumes:
       - type: bind
-        source: ${SS_ROOT:-/srv/supersleep}/data
+        source: ${OWNMEM_ROOT:-/srv/ownmem}/data
         target: /data
         bind:
           create_host_path: false
       - type: bind
-        source: ${SS_ROOT:-/srv/supersleep}/tmp
+        source: ${OWNMEM_ROOT:-/srv/ownmem}/tmp
         target: /tmp
         bind:
           create_host_path: false
@@ -56,9 +56,9 @@ services:
     # ollama/ollama:0.23.3, pinned multi-platform manifest.
     image: ollama/ollama@sha256:9b519ed11930ba9a3c6123f8546b8f553e247ea6ce58739a4878f913996e7a67
     # Keep the existing loopback-only model client. No published inference port.
-    network_mode: service:supersleep
+    network_mode: service:ownmem
     depends_on:
-      supersleep:
+      ownmem:
         condition: service_started
         restart: true
     cpus: 0.75

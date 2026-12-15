@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "SuperSleep · 收藏原文",
+  "name": "Ownmem · 收藏原文",
   "version": "0.1.0",
   "description": "只在你操作时，把选中的网页文字或粘贴的对话存入本地记忆库。",
   "permissions": [

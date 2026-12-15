@@ -1,29 +1,41 @@
-# SuperSleep · 个人记忆库
+# Ownmem · 个人记忆库
 
-本机存放跨平台对话、项目方案、NotebookLM 笔记和多媒体原件。在网页里读原文，在外部 AI 中通过 MCP 检索同一份记忆。默认使用本地模型，不提供内置问答。
+本机单文件跨平台个人记忆库。集中保存来自 ChatGPT、Codex、Antigravity、Gemini、DeepSeek、NotebookLM 与日常收集的对话、项目方案和多媒体原件。在浏览器中阅读和核对原文，在外部 AI 中通过 MCP 与 Hook 共享同一份记忆。
 
-[多平台与模型接入](docs/sources.md) · [功能范围与后续计划](docs/requirements.md) · [本地验收记录](docs/verification.md) · [合成样本](examples/conversations.json)
+**设计原则**
+- **原文为据**：所有结论、偏好和摘要都必须可追溯到原始消息片段与说话人，严格区分用户确认、AI 建议与模型候选。
+- **不做内置聊天**：不提供内置问答、联网搜索或 Agent 执行面板，分析与回答留给外部 AI。
+- **本机优先、单文件可迁移**：单 Go 二进制内嵌网页，数据存于单个 SQLite 文件，默认仅用本机 Ollama 向量模型，不依赖外部数据库、Node 运行时或公网服务。
+- **可控生命周期**：支持锁定防覆盖、显式替代关系（`supersedes`）、归档退出召回、彻底删除并阻止旧导出包回流。
 
-## 先体验一条完整路径
+**文档导航**
+- [系统架构与模块说明](docs/architecture.md) · [多平台采集与模型接入](docs/sources.md) · [需求范围与后续计划](docs/requirements.md)
+- [可选本机重排](docs/reranker.md) · [本地验收记录](docs/verification.md) · [召回评测](benchmark/README.md) · [Lightsail 私网部署](deploy/lightsail/README.md)
+- [Codex / Antigravity 开发与使用规范](AGENTS.md) · [合成样本](examples/conversations.json)
 
-日常使用时直接点首页 **复制提示词**，将[完整提示词](web/export-prompt.txt)发给 AI。普通聊天生成的 JSON 可以在首页直接粘贴预览。首次连接本机 Agent 时点提示词旁的下拉箭头复制接入配置。
+---
 
-在 Mac 上双击 [scripts/demo.command](scripts/demo.command)，或者从项目根目录运行 `make demo`。首次编译需要 Go 1.25 或更高版本。启动后打开 [本地记忆库](http://127.0.0.1:17836/)。
+## 快速体验
 
-从文件管理器打开 `web/index.html` 时，启动页会检查默认端口的本机服务，在线时自动跳转。未启动时按页面提示运行脚本。若使用自定义端口或浏览器限制本地文件跳转，请直接访问终端显示的 HTTP 地址。启动页不读取记忆数据。
+在 Mac 上双击 [scripts/demo.command](scripts/demo.command)，或在仓库根目录执行 `make demo`（需要 Go 1.25+），启动后打开 [http://127.0.0.1:17836/](http://127.0.0.1:17836/)。
 
-以下步骤使用合成样例库。已有个人体验库时直接搜你自己的原文，或使用下面的独立样例端口。
+- 从文件管理器直接打开 `web/index.html` 时，启动页会自动探测默认端口并在服务在线时跳转；该静态页不读取任何记忆数据。
+- **样例库与个人体验库隔离**：若本机尚无 `.local/experience/memories.sqlite`，脚本会自动在 `.local/demo/` 导入六段合成样例；若已存在个人体验库，则优先打开个人体验库。单独体验样例可运行：
+  ```sh
+  DEMO_DATA=.local/demo DEMO_PORT=17837 ./scripts/demo.command
+  ```
+- 脚本仅按需拉起本机 Ollama，不自动下载模型；按 `Ctrl+C` 停止。
 
-1. 在搜索框（⌘ K）输入「冲突副本」。点结果可查看当时的用户决定、前后讨论和实施计划。
-2. 换成「断网时跨端改动如何避免相互覆盖」测试语义检索。左下角可以查看向量进度。向量未完成时仍可查找关键词。
-3. 点击单条消息右侧的链接图标，复制定位地址。长消息可定位到对应片段，复制原文时保留原来的文字。
-4. 在此项目的 Codex 会话中要求它「使用 supersleep 查找冲突副本，读取用户原话并附本地链接」。工具调用是否自动发生取决于客户端和当前会话。
+**完整体验路径（使用样例库）**
+1. 在搜索框（`⌘K`）输入「冲突副本」，点击结果核对当时的用户决定、前后讨论与实施计划。
+2. 改搜「断网时跨端改动如何避免相互覆盖」验证混合语义检索（左下角可查看后台向量化进度，向量未就绪时全文检索仍可用）。
+3. 点击单条消息右侧链接图标复制定位地址（支持长消息字符偏移），复制原文时保留原始文字。
+4. 在首页点击 **复制提示词** 将[通用导出提示词](web/export-prompt.txt)发给任意聊天 AI，返回的 JSON 可直接在首页粘贴预览；点击旁侧下拉箭头可复制各客户端 MCP 接入指令。
+5. 在已配置本项目的 Codex 会话中提问「使用 ownmem 查找冲突副本，读取用户原话并附本地链接」。
 
-**本机已有个人体验库时**，启动脚本会优先使用 `.local/experience/memories.sqlite`，保留上次的真实对话和标签。此时可以直接搜索自己的内容，要单独查看六段合成示例，可运行 `DEMO_DATA=.local/demo DEMO_PORT=17837 ./scripts/demo.command`。
+---
 
-新机器首次运行时，若没有个人体验库，脚本会在 `.local/demo/` 创建样例库。脚本只按需启动本地 Ollama，不会代你下载模型。按 Ctrl+C 停止脚本启动的服务。正式库和体验库使用不同目录，默认使用同一端口，切换时先停掉当前实例，或设置不同端口。
-
-## 正式库
+## 运行方式
 
 ### 本机运行
 
@@ -31,120 +43,108 @@
 make start
 ```
 
-默认数据库为 `data/memories.sqlite`，服务地址为 [127.0.0.1:17836](http://127.0.0.1:17836/)。二进制已嵌入网页，无需 Node、外部数据库或 CDN。直接运行时可选参数如下。
+默认数据库为 `data/memories.sqlite`，监听 [http://127.0.0.1:17836/](http://127.0.0.1:17836/)。二进制已嵌入前端页面，无需 Node、外部数据库或 CDN。直接运行支持以下参数：
 
 ```sh
-./bin/supersleep -data ./data -port 17836 -ollama http://127.0.0.1:11434 -model qwen3-embedding:0.6b-q8_0
+./bin/ownmem -data ./data -port 17836 -ollama http://127.0.0.1:11434 -model qwen3-embedding:0.6b-q8_0
 ```
 
-- **全文检索** 使用 SQLite FTS5 和中日韩文本切分。设置 `-ollama ''` 只启用关键词检索。
-- **混合检索** 需要本机已有对应的 Ollama 向量模型。可用 `ollama list` 核对名称，另开终端运行 `OLLAMA_NO_CLOUD=1 ollama serve`。若已有 Ollama 服务，无需重复启动。本地模式只接受本机或容器宿主机地址，不会自动转向付费 API。设置页也可明确启用独立的外部模型。保存过的设置优先于启动参数。
-- **索引更新** 入库事务同时写入原文和全文索引。向量按批次在后台补齐。更换模型名称后会重建对应向量，旧模型的向量不参与新模型查询。相同向量输入按模型复用。手动保存的片段按项目、正文、来源和链接去重。
-- **搜索与排序** 先对关键词与向量候选分别按会话去重，再融合排名。区分原文命中、标题命中、分类命中和相关片段。纯语义匹配可能出错，应点开原文核对说话人和上下文。
-- **本地重排** 默认关闭。可在 Apple 芯片 Mac 上按需启动 Qwen3-Reranker-0.6B，为主动混合问句的前 15 条去重候选重新排序。自动召回、Hook 和纯关键词搜索不调用。参见[启动和回退](docs/reranker.md)及[公开集实测](benchmark/RERANKER.md)。
+- **全文检索**：基于 SQLite FTS5 与中日韩切分；传 `-ollama ''` 可只使用关键词检索。
+- **混合检索**：需本机已安装对应 Ollama 向量模型（可用 `ollama list` 确认，另开终端运行 `OLLAMA_NO_CLOUD=1 ollama serve`）。本地模式仅接受回环或容器宿主机地址，不会自动回退到付费 API；外部模型须在设置页明确开启。已保存设置优先于启动参数。
+- **索引与去重**：入库事务同步写入原文和全文索引，向量按批次后台补齐并按 `(输入, 模型)` 复用。更换向量模型后会重建对应向量。手动保存按项目、正文、来源和链接去重。
+- **可选本机重排**：默认关闭。Apple Silicon Mac 可按需启用 `Qwen3-Reranker-0.6B`，仅对主动模糊混合检索的前 15 条去重候选重排，自动召回、Hook 与纯关键词搜索不调用。详见 [docs/reranker.md](docs/reranker.md) 与 [benchmark/RERANKER.md](benchmark/RERANKER.md)。
 
 ### Docker Compose
 
 ```sh
 make docker
-docker compose logs supersleep
+docker compose logs ownmem
 docker compose down
 ```
 
-`make docker` 会创建数据目录，并按当前用户的 UID/GID 启动非特权容器。默认只发布到宿主机回环地址。`DATA_DIR`、`PORT`、`OLLAMA_URL`、`EMBED_MODEL` 可以覆盖默认设置。容器通过 `host.docker.internal` 访问宿主机模型。宿主机模型不可达时，全文检索仍可用。
+`make docker` 按当前用户 UID/GID 启动非特权只读容器，默认仅发布到宿主机回环地址。支持环境变量 `DATA_DIR`、`PORT`、`OLLAMA_URL`、`EMBED_MODEL`。宿主机模型不可达时自动保留全文检索能力。
 
-应用仅供受信任的单用户本机使用，**没有对公网的账户认证和 TLS**。同机进程可以访问本地接口。不要把当前容器端口直接暴露到互联网。不要让两个运行中的实例共用同一个数据库文件。
+> **安全边界**：当前服务面向受信任的单用户本机环境，**没有公网账号认证与 TLS**。请勿将 17836 端口直接暴露到公网，也不要让两个运行中的实例同时读写同一份数据库文件。
 
-## 导入与使用
+---
 
-[完整操作指南](docs/sources.md) 涵盖 ChatGPT、Codex、Gemini、DeepSeek、Antigravity、Google NotebookLM、网页选区、手机采集和 Mac 本地收件箱。
+## 核心功能
 
-- **批量导入**　可在一次提交中选择多批文件或文件夹，分别指定来源和保存场景。项目文件夹按相对路径识别资料，忽略常见构建目录和代码扩展名。
-- **阅读与核对**　标题、列表、表格、引用、链接和代码以 Markdown 显示。阅读模式隐藏冗余分隔线，把受支持的 ChatGPT 实体和图表标记转成人名、名称和数据表。切换「显示原文」可查看原始标记。复制操作保留原始文字。
-- **重复与更新**　正文相同时合并展示并保留出处。稳定 ID 的新版可更新对应来源并保存历史，版本不明确时保留待核对项。语义接近不能单独触发合并。
-- **归档与删除**　归档后退出默认召回。单条删除清除该来源、版本和失去引用的附件或向量。同内容的独立来源仍然保留。导入记录会留下散列标识，阻止同一 ID 的旧导出回流。不会影响原平台和已有备份。
-- **配置**　左下角「记忆库设置」中配置自动收件箱、模型和月预算。只有完成外部服务配置并明确启用后，才会把对应内容发给服务商。密钥以明文保存在本机数据目录的私有配置文件里，单独管理。
+### 多平台采集、阅读与整理
 
-### 项目概览
+完整入口与格式边界见 [docs/sources.md](docs/sources.md)，覆盖 ChatGPT、Codex、Antigravity、Gemini、DeepSeek、Google NotebookLM、Chrome 扩展、Mac 剪贴板、手机离线采集页和自动收件箱。
 
-点击左侧项目，右侧按主题显示已确认的决定、目标、偏好和知识。相同主题下的同一表述会合并展示，保留各条原文链接。「待核对」可以查看依据并确认或否定。「历史变更」保留已替代的结论。概览随记录更新，不需要额外模型或独立 Wiki 服务。
+- **批量导入**：单次可提交多批文件或文件夹，分别指定来源与场景；项目目录自动过滤构建产物与源码扩展名。
+- **原文阅读**：支持 Markdown 标题、表格、列表、引用、代码渲染，自动转换 ChatGPT 实体与图表标记；可随时切换「显示原文」，复制始终保留原始文本。
+- **多来源合并与版本**：相同正文合并展示并保留全部出处；带稳定 ID 的新版自动更新并留存历史，版本冲突进入「待核对」；语义相近不会单独触发合并。
+- **归档与彻底删除**：归档退出默认召回；删除同时清理关联来源、孤立附件与向量，并写入防回流散列，阻止旧导出包恢复已删条目。
+- **配置与预算**：左下角「记忆库设置」管理自动收件箱、本地/外部模型与月度预算。密钥以 `0600` 权限独立存于数据目录的 `settings.json`，不会回显也不进入数据库快照。
 
-点击中间的记忆或右侧的来源即可阅读原文，点击原文顶部的项目名可以返回概览。搜索或筛选时优先显示匹配的原文。「复制概览」只复制已确认的表述和本机出处。
+### 项目概览与结构化记忆
 
-「偏好与目标」只展示本项目已确认且原文仍有效的偏好和目标。可以沿明确的替代关系展开历史。这里的复制按钮只复制当前偏好与目标。模型提出的候选仍在「待核对」，不会因重复查看或相关对话变多而自动生效。
+- **项目概览**：按主题汇总已确认的决定、目标、偏好与知识，同表述合并并附各条原文链接；「待核对」支持查看依据后确认或否定，「历史变更」保留已替代结论。无需额外模型或独立 Wiki 服务。
+- **偏好与目标修订**：在已确认条目旁点击「更新」会写入带确认时间的新记录并建立替代关系，原记录可回溯；锁定项须先在原文中解锁，过期更新会被拒绝。
+- **相关讨论**：从项目最近 200 条未归档记忆中按共同主题、标签、标题片段或已有向量（余弦相似度 0.82）归组，仅用于找原文，不写入事实或触发模型调用。
+- **项目清理与经验保留**：「项目 → 管理」支持永久删除前逐条勾选、脱敏改写并保留通用经验到「保留的经验」。
 
-在已确认的决定、偏好或目标旁点击「更新」，填写新内容并确认后，系统会单独保存一条带确认时间的手动记忆，原记录仍可回看。锁定的记录需要先在原文中解锁。若另一端已替换、归档或删除原记录，过期更新会被拒绝。删除新记录不会自动恢复旧结论。
+---
 
-「相关讨论」从同一项目最近保存的 200 条未归档记忆中找出有共同主题、标签、标题片段或语义相近的对话。相同正文只取最近保存的一份，原文仍可查看其他来源。网页最多展示 12 组，每组最多列 8 条出处。没有已确认结论时，优先展示有关联的讨论。可以直接收藏当前分组页的浏览器地址。
+## MCP 与自动记忆（Codex / Antigravity）
 
-语义关联只读取当前向量模型已经建好的索引，用首个至少 8 个字符的用户或摘录片段作为代表，按余弦相似度 0.82 与组内第一条直接比较。该值是初始启发式设置。相近内容可能给出相反的建议，因此分组只用于查找原文，不写入事实或偏好，不会触发模型请求。没有可用向量时仍能按共同主题、标签和标题归类。
+项目内置 [.codex/config.toml](.codex/config.toml)，声明本地 Streamable HTTP 地址 `http://127.0.0.1:17836/mcp`（可用 `codex mcp get ownmem` 检查）。不同客户端可挂载 `/mcp/antigravity`、`/mcp/gemini`、`/mcp/claude`、`/mcp/chatgpt`、`/mcp/deepseek`、`/mcp/notebooklm`、`/mcp/other` 以记录默认写入来源。
 
-### 在多来源记忆中定位原话
-
-1. 点击左侧项目，再在「记忆来源」中勾选一个或多个平台。多个平台取并集，项目、标签和写入方式同时生效。点列表顶部的筛选按钮还能按写入方式过滤，例如只看通过 MCP 写入的记录。
-2. 侧栏最多列 5 个常用标签。点「全部」搜索当前范围的其他标签。再点选中项取消筛选。
-3. 原始时间正序和倒序都把时间未知的记录放到末尾。「最近保存优先」只看入库或更新内容的时间。点击原文标题下的保存详情或写入方式，可查看平台、客户端、时间依据和首次入库时间。缺少的原始日期可在编辑窗口补充。
-4. 从消息右侧的书签按钮记录决定、偏好、经验或目标。左侧「结构化记忆」可以核对原话、确认、锁定、解锁或否定。替代旧决定时显式关联，旧的依据留在原文中。
-5. 「项目 → 管理」列出包含归档在内的项目。输入项目名后才会执行永久删除，范围包含项目内全部来源，与当前筛选无关。若要保留已确认的通用知识或偏好，请逐条勾选、去掉项目细节并另写表述。只将新文字放入「保留的经验」。预览后项目内容有变动时需重新核对，删除会解除项目绑定，外部平台、磁盘原件和旧快照仍保留。
-
-## Codex 接入
-
-本项目的 [.codex/config.toml](.codex/config.toml) 声明了本地 Streamable HTTP 地址 `http://127.0.0.1:17836/mcp`。在受信任的项目中可用 `codex mcp get supersleep` 检查。新开会话加载工具。本项目没有修改全局配置。[Codex MCP 文档](https://developers.openai.com/codex/mcp/)
-
-| 工具 | 用法 |
+| MCP 工具 | 用途与边界 |
 | --- | --- |
-| `memory_overview` | 不传参数时查看项目。传 `project` 或已绑定的 `workspace` 获取常用标签、最多 6 条背景和最多 12 个已确认主题名称。可用 `memory_search` 检索主题，调用 `memory_get` 回读原文 |
-| `memory_search` | `manual` 用于明确检索，支持 512 字。`auto` 限 200 字，需要明确项目或工作区，最多 3 条，无充分证据时返回空。`source` 用英文逗号分隔多个平台，`channel` 限定写入方式 |
-| `memory_get` | 传 `id`、`seq` 和 `offset`，`before=1` 至 `4` 可单独返回前文。短会话也可以只传 `id` 从头读。若第一页没有覆盖命中点，按原位置回读。长内容按 `next` 继续 |
-| `memory_save` | 用户主动要求保存时传 `title`、`text`、`project`。可选 `kind`、`tags`、`source`、`url`、`occurred_at`、`updated_at`。使用 `type` 和 `topic` 标注决定等，默认待确认。只有用户明确的结论才能用 `status=confirmed`，支持 `locked` 和 `supersedes` |
+| `memory_overview` | 列出项目概况，或按 `project`/`workspace` 返回常用标签、最多 6 条已确认背景与 12 个主题名；传 `include_discussions=true` 可附带参考讨论组 |
+| `memory_search` | `manual` 支持 512 字主动检索；`auto` 限 200 字且须指定项目/工作区、最多返回 3 条，无充分证据返回空。支持 `source`、`channel` 过滤，命中助手提议且存在后续确认时附带 `user_reply_link` |
+| `memory_get` | 按 `id`、`seq`、`offset` 回读原文，支持 `before=1..4` 取前文与 `next` 分页 |
+| `memory_save` | 仅在用户明确要求保存时调用；支持 `type`、`topic`、`status`、`locked`、`supersedes`、`occurred_at` |
 
-用户明确要求浏览项目里的相关讨论时，给 `memory_overview` 传 `include_discussions=true` 和项目或工作区，可额外取最多 5 组讨论，每组最多 4 个原文定位。`discussions` 的状态为 `reference`，不会放进 `context`。默认关闭，Hook 行为不变。
+### 绑定工作区与 Hook
 
-手动搜索命中助手的提议时，如果该条与下一条用户答复共同构成一条已确认、有效的记忆，结果会额外附上 `user_reply_link`。原始命中仍是参考材料，可用对应的 `id`、`seq=end_seq` 和 `before=1` 回读用户选择及前文。
-
-`memory_search` 的 `at` 优先使用命中消息时间，缺失时取会话时间。`conversation_at` 表示会话开始，`saved` 表示入库。`confidence` 反映相关性，历史建议和模型要点仍须回到原文核对。参见[中文评测](benchmark/RESULTS.md)。
-
-### 绑定当前工作区
-
-在本机项目根目录编译后，按实际库目录和项目名执行。若使用已有个人体验库，将 `./data` 换为 `.local/experience`。重新绑定会打开该工作区的召回、采集和本地提炼开关。
+在目标项目根目录构建并绑定工作区（使用个人体验库时将 `./data` 换为 `.local/experience`）：
 
 ```sh
 make build
-./bin/supersleep -data ./data -workspace "$PWD" -bind-project SuperSleep -aliases "个人记忆库,个人记忆系统"
+./bin/ownmem -data ./data -workspace "$PWD" -bind-project Ownmem -aliases "个人记忆库,个人记忆系统"
 python3 scripts/configure_hooks.py --port 17836
 ```
 
-脚本仅合并本项目的 Codex 与 Antigravity Hook 文件。请在客户端核对并信任对应命令，重新加载工作区。项目移动后需更新绝对路径。可在「记忆库设置 → 自动记忆」查看最近采集状态并分别开关。
+`configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
-- 会话开始时只带入少量已核实的项目背景，后续有回顾意图时按需召回，同一条不重复注入。未绑定、服务不可达或选择不用记忆时，自动检索返回空。
-- 对话结束时先写入本机队列。只处理已绑定目录通过校验的对应会话，跳过工具调用、常见凭据和围栏代码。Antigravity 同时识别该会话的实施计划、设计和复盘文件。自动提炼仅使用已配置的本地模型，模型结果先待核对。
-- 工具接入与自动采集相互独立。`memory_save` 只处理明确的保存请求。自动采集开关可单独关闭。
+- **启动与按需召回**：`SessionStart` 注入少量已核实背景，`UserPromptSubmit` / `PreInvocation` 仅在命中回顾/决策意图时注入未展示过的已确认条目，全过程不调用模型、不访问网络。
+- **异步采集**：`Stop` 事件仅将受校验的会话路径写入本地队列，后台协程跳过工具调用、凭据与围栏代码后入库（Antigravity 同时识别实施计划与设计文档）；自动提炼仅使用已配置的本地模型，结果进入「待核对」。
 
-若显式使用外部云端 AI，工具返回的原文可能进入其上下文。部署在本机仅约束存储与检索位置。
+---
 
-## 迁移
+## 备份与迁移
 
-运行中的库可以通过 SQLite 快照导出，避免直接复制仍在写入的主文件。备份包含原文、历史版本、附件、标签、要点、索引、向量和删除记录，不包含模型密钥，请妥善保管。快照不能覆盖已有文件。
+通过 SQLite `VACUUM INTO` 导出一致性快照（包含原文、版本、附件、索引、向量与删除墓碑，不含 `settings.json` 密钥）：
 
 ```sh
-./bin/supersleep -data ./data -backup ./memory-backup.sqlite
+./bin/ownmem -data ./data -backup ./memory-backup.sqlite
 mkdir -m 700 ./restored
 cp -n ./memory-backup.sqlite ./restored/memories.sqlite
-./bin/supersleep -data ./restored -port 17837
+./bin/ownmem -data ./restored -port 17837
 ```
 
-容器内可用 `docker compose exec -T supersleep /supersleep -data /data -backup /data/memory-backup.sqlite`。然后从绑定的数据目录取走快照。迁移到新机器后，按需安装同名向量模型。先在独立目录比对记忆数和几条原文，再切换服务。
+容器内可使用：
+
+```sh
+docker compose exec -T ownmem /ownmem -data /data -backup /data/memory-backup.sqlite
+```
+
+迁移到新机器后按需安装同名向量模型，先在独立目录与端口核对条数和原文再切换。
+
+---
 
 ## 验证命令
 
 ```sh
-make check
-go test -race ./...
-python3 scripts/check_codex.py --expect 保留冲突副本
+make check                                      # go vet + go test + 前端 JS 语法检查
+go test -race ./...                             # 竞态检测
+python3 scripts/check_automation.py             # Codex & Antigravity Hook 集成检查
+python3 scripts/check_codex.py --expect 保留冲突副本  # 需已安装 Codex 且样例库运行中
+node scripts/check_ui.cjs                       # 浏览器端到端回归（需 Playwright + Chrome）
+python3 scripts/check_summary.py --ollama-port 11478  # 本地 Qwen3 4B 提炼检查
 ```
-
-前两项需要 Go 和 Node，第三项需要本机已安装 Codex 且测试服务中已导入示例。该脚本使用临时的 Codex 主目录和临时会话，直接调用 MCP 工具，不启动模型对话。`--write-test` 会在指定测试库写入一条合成记录。
-
-`python3 scripts/check_automation.py` 在临时目录模拟两个平台的 Hook 事件。`python3 scripts/check_summary.py --ollama-port 11478` 用本地 Qwen3 4B 检查合成对话的要点和异步候选。
-
-浏览器回归脚本使用 Playwright 和 Chrome，启动时自动创建隔离的临时数据库。准备好 Node 的 `playwright` 包后运行 `node scripts/check_ui.cjs`。

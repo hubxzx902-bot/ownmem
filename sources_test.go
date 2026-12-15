@@ -49,7 +49,8 @@ func TestSources(t *testing.T) {
 		{"Antigravity", "session.md", "# 测试\n\n### User Input\n这段需求\n### Planner Response\n这是计划", 2, "这是计划"},
 		{"Antigravity", "export.json", `{"trajectoryId":"tr-1","steps":[{"userInput":{"items":[{"text":"我的项目"}]}},{"toolCall":{"name":"PRIVATE"}},{"plannerResponse":{"response":"提炼设计"}}]}`, 2, "提炼设计"},
 		{"NotebookLM", "book.json", `{"notebookId":"a","title":"个人学习","notes":[{"id":"first","title":"笔记","content":"方法是什么"}]}`, 1, "方法是什么"},
-		{"移动端", "capture.json", `{"supersleepCapture":1,"records":[{"id":"m-1","source":"移动端","text":"移动端分享的片段"}]}`, 1, "分享的片段"},
+		{"移动端", "capture.json", `{"ownmemCapture":1,"records":[{"id":"m-1","source":"移动端","text":"移动端分享的片段"}]}`, 1, "分享的片段"},
+		{"移动端", "legacy-capture.json", `{"supersleepCapture":1,"records":[{"id":"m-legacy","source":"移动端","text":"旧版移动端分享的片段"}]}`, 1, "旧版移动端"},
 	}
 	for _, item := range cases {
 		t.Run(item.source+"/"+item.name, func(t *testing.T) {

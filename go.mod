@@ -1,4 +1,4 @@
-module supersleep
+module ownmem
 
 go 1.25.0
 

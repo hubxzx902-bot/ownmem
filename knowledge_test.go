@@ -13,7 +13,7 @@ const localBase = "http://127.0.0.1:17836"
 
 func workspace(t *testing.T, s *Store) Binding {
 	t.Helper()
-	w := Binding{Root: t.TempDir(), Project: "SuperSleep", Aliases: "知识库, sleep-lab", Capture: true, Recall: true, Extract: true}
+	w := Binding{Root: t.TempDir(), Project: "Ownmem", Aliases: "知识库, mem-lab", Capture: true, Recall: true, Extract: true}
 	w.Root, _ = filepath.EvalSymlinks(w.Root)
 	if err := s.bind(w); err != nil {
 		t.Fatal(err)
@@ -33,13 +33,13 @@ func TestProjectGatingAndLimits(t *testing.T) {
 	w := workspace(t, s)
 	addExample(t, s, Capture{Project: w.Project, Text: "只保留用户选择的决策和原文", Tags: []string{"取舍"}})
 	addExample(t, s, Capture{Project: "other", Text: "别的项目有重复主题，用户选择的决策和原文"})
-	for _, in := range []OverviewInput{{Project: "supersleep"}, {Project: "SuperSleep"}, {Project: "知识库"}, {Project: "SLEEP-lab"}, {Workspace: w.Root}} {
+	for _, in := range []OverviewInput{{Project: "ownmem"}, {Project: "Ownmem"}, {Project: "知识库"}, {Project: "MEM-lab"}, {Workspace: w.Root}} {
 		o, err := s.overview(localBase, in)
 		if err != nil || o.Resolved != w.Project || len(o.Projects) != 1 || len(o.Tags) != 1 {
 			t.Fatal(in, o, err)
 		}
 	}
-	if r := query(t, s, Filter{Q: "决策和原文", Project: "superSleep"}); r.Total != 1 {
+	if r := query(t, s, Filter{Q: "决策和原文", Project: "ownMem"}); r.Total != 1 {
 		t.Fatal(r)
 	}
 	if r := query(t, s, Filter{Q: "决策和原文"}); r.Total != 2 {
@@ -70,11 +70,11 @@ func TestProjectGatingAndLimits(t *testing.T) {
 	if r := recallFor(t, s, w.Project, "之前的决定", "auto"); r.Reason != "no_confirmed_evidence" {
 		t.Fatal(r)
 	}
-	second := Binding{Root: t.TempDir(), Project: "other", Aliases: "sleep-lab"}
+	second := Binding{Root: t.TempDir(), Project: "other", Aliases: "mem-lab"}
 	if err := s.bind(second); err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := s.resolve(OverviewInput{Project: "sleep-lab"}); r != "" {
+	if r, _ := s.resolve(OverviewInput{Project: "mem-lab"}); r != "" {
 		t.Fatal("ambiguous alias resolved", r)
 	}
 }
@@ -142,7 +142,7 @@ func TestStructuredUpdatesLocksAndArchive(t *testing.T) {
 }
 func TestChoiceEvidenceAndReanchor(t *testing.T) {
 	s := testStore(t, nil)
-	seed := Memory{Meta: Meta{ID: "x_abc", Title: "产品定位", Project: "SuperSleep", Source: "Codex", Kind: "研究"}, Messages: []Message{
+	seed := Memory{Meta: Meta{ID: "x_abc", Title: "产品定位", Project: "Ownmem", Source: "Codex", Kind: "研究"}, Messages: []Message{
 		{Role: "assistant", Text: "| A. 只做记忆检索 | 不需要内置聊天 |\n| B. 聊天 | 需要内置聊天 |"},
 		{Role: "user", Text: "不用，做到A就行"},
 		{Role: "assistant", Text: "我更推荐 B，应该有聊天。"},
@@ -170,7 +170,7 @@ func TestChoiceEvidenceAndReanchor(t *testing.T) {
 	if err = insert(); err != nil {
 		t.Fatal(err)
 	}
-	cur, _ := s.current("SuperSleep", "", false)
+	cur, _ := s.current("Ownmem", "", false)
 	if len(cur) != 1 || cur[0].End != 2 || !cur[0].Locked {
 		t.Fatal(cur)
 	}
@@ -179,7 +179,7 @@ func TestChoiceEvidenceAndReanchor(t *testing.T) {
 	if err = insert(); err != nil {
 		t.Fatal(err)
 	}
-	if fs, _ := s.current("SuperSleep", "", false); len(fs) != 0 {
+	if fs, _ := s.current("Ownmem", "", false); len(fs) != 0 {
 		t.Fatal(fs)
 	}
 	retained, _ := s.visibleInsights(seed.ID)

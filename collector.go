@@ -24,7 +24,7 @@ const codexReplyPrefix = "<send_user_message_question_reply>"
 
 func cleanTurn(m Message) Message {
 	t := strings.TrimSpace(m.Text)
-	if strings.Contains(t, "<supersleep-evidence>") || strings.HasPrefix(t, "<turn_aborted>") || strings.HasPrefix(t, "<system-") || strings.HasPrefix(t, "<user_instructions>") {
+	if strings.Contains(t, "<ownmem-evidence>") || strings.Contains(t, "<supersleep-evidence>") || strings.HasPrefix(t, "<turn_aborted>") || strings.HasPrefix(t, "<system-") || strings.HasPrefix(t, "<user_instructions>") {
 		return Message{}
 	}
 	if m.Role == "user" {
@@ -407,7 +407,7 @@ func sessionPlans(event SpoolEvent, transcript, project string) []Memory {
 			continue
 		}
 		text := trimContent(string(b), "开发")
-		if text == "" || !validateText(text) || privateText(text) || strings.Contains(text, "<supersleep-evidence>") {
+		if text == "" || !validateText(text) || privateText(text) || strings.Contains(text, "<ownmem-evidence>") || strings.Contains(text, "<supersleep-evidence>") {
 			continue
 		}
 		title := strings.TrimSpace(strings.TrimLeft(strings.SplitN(text, "\n", 2)[0], "#"))

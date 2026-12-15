@@ -70,7 +70,7 @@ func rankFixture(t *testing.T, n int) *Store {
 	}
 	s := testStore(t, e)
 	for i := range n {
-		addExample(t, s, Capture{Project: "SuperSleep", Title: "隐去标题", Tags: []string{"隐去标签"}, Source: "Codex", Text: fmt.Sprintf("雨天出行可以乘坐第 %02d 路公交车。", i), OccurredAt: fmt.Sprintf("2026-04-%02d", i+1)})
+		addExample(t, s, Capture{Project: "Ownmem", Title: "隐去标题", Tags: []string{"隐去标签"}, Source: "Codex", Text: fmt.Sprintf("雨天出行可以乘坐第 %02d 路公交车。", i), OccurredAt: fmt.Sprintf("2026-04-%02d", i+1)})
 	}
 	indexRankFixture(t, s)
 	return s
@@ -112,7 +112,7 @@ func rankHandler(score http.HandlerFunc) http.HandlerFunc {
 
 func TestRerankPageFilteringAndEvidence(t *testing.T) {
 	s := rankFixture(t, 19)
-	f := Filter{Project: "SuperSleep", Source: "Codex", Channel: "manual", Tag: "隐去标签", Q: fuzzy, WithInsights: true}
+	f := Filter{Project: "Ownmem", Source: "Codex", Channel: "manual", Tag: "隐去标签", Q: fuzzy, WithInsights: true}
 	// Same text from another origin must never consume a candidate slot.
 	h := query(t, s, f).Hits[0]
 	addExample(t, s, Capture{Project: f.Project, Source: "Gemini", Text: h.Preview, Tags: []string{f.Tag}})
@@ -147,7 +147,7 @@ func TestRerankPageFilteringAndEvidence(t *testing.T) {
 		scores := make([]float64, len(in.Documents))
 		seen := map[string]bool{}
 		for i, doc := range in.Documents {
-			if !strings.Contains(doc, "路公交车") || strings.Contains(doc, "隐去") || strings.Contains(doc, "SuperSleep") || seen[doc] {
+			if !strings.Contains(doc, "路公交车") || strings.Contains(doc, "隐去") || strings.Contains(doc, "Ownmem") || seen[doc] {
 				t.Errorf("unexpected candidate %d: %s", i, doc)
 			}
 			seen[doc] = true
@@ -193,27 +193,27 @@ func TestRerankBypassAndProtection(t *testing.T) {
 			t.Errorf("did not skip %#v", f)
 		}
 	}
-	auto := recallFor(t, s, "SuperSleep", fuzzy, "auto")
+	auto := recallFor(t, s, "Ownmem", fuzzy, "auto")
 	if auto.Rerank != "" {
 		t.Fatal("reranked auto recall")
 	}
 	if _, err := s.hookContext(t.Context(), localBase, HookRequest{Client: "Codex", Session: "rank-check", Event: "UserPromptSubmit", Root: binding.Root, Query: fuzzy}); err != nil {
 		t.Fatal(err)
 	}
-	addExample(t, s, Capture{Project: "SuperSleep", Text: fuzzy, Title: "原始问题"})
+	addExample(t, s, Capture{Project: "Ownmem", Text: fuzzy, Title: "原始问题"})
 	indexRankFixture(t, s)
 	if got := query(t, s, Filter{Q: fuzzy}); got.Rerank != "" {
 		t.Error("literal hit reranked")
 	}
-	old, err := s.capture(Capture{Project: "SuperSleep", Type: "decision", Topic: "同步方式", Status: "confirmed", Text: "同步方式先用云端"})
+	old, err := s.capture(Capture{Project: "Ownmem", Type: "decision", Topic: "同步方式", Status: "confirmed", Text: "同步方式先用云端"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := addExample(t, s, Capture{Project: "SuperSleep", Type: "decision", Topic: "同步方式", Status: "confirmed", Text: "同步方式只用本机", Supersedes: old.InsightID})
+	id := addExample(t, s, Capture{Project: "Ownmem", Type: "decision", Topic: "同步方式", Status: "confirmed", Text: "同步方式只用本机", Supersedes: old.InsightID})
 	indexRankFixture(t, s)
 	q := "之前的同步方式是怎么定的？"
-	web := query(t, s, Filter{Project: "SuperSleep", Q: q, WithInsights: true})
-	mcp := recallFor(t, s, "SuperSleep", q, "manual")
+	web := query(t, s, Filter{Project: "Ownmem", Q: q, WithInsights: true})
+	mcp := recallFor(t, s, "Ownmem", q, "manual")
 	if len(web.Hits) == 0 || web.Hits[0].ID != id || web.Hits[0].Field != "insight" || len(mcp.Matches) == 0 || mcp.Matches[0].ID != id || mcp.Matches[0].Status != "confirmed" || calls.Load() != 0 {
 		t.Fatal("protected search invoked ranker or moved a decision", calls.Load(), mcp)
 	}
@@ -390,7 +390,7 @@ func TestRerankKeepsRankingPriorAndWholeAnchors(t *testing.T) {
 func TestRerankSensitiveAndDisputedDocuments(t *testing.T) {
 	s := rankFixture(t, 2)
 	enableRanker(t, s, func(w http.ResponseWriter, r *http.Request) { t.Error("protected candidate sent for scoring") }, 0)
-	id := addExample(t, s, Capture{Text: "雨天出行请确认 password=synthetic-only", Project: "SuperSleep"})
+	id := addExample(t, s, Capture{Text: "雨天出行请确认 password=synthetic-only", Project: "Ownmem"})
 	indexRankFixture(t, s)
 	if got := query(t, s, Filter{Q: fuzzy}); got.Rerank != "" || got.Total != 3 {
 		t.Fatal(got)
@@ -398,7 +398,7 @@ func TestRerankSensitiveAndDisputedDocuments(t *testing.T) {
 	if err := s.remove(id); err != nil {
 		t.Fatal(err)
 	}
-	c, err := s.capture(Capture{Project: "SuperSleep", Text: "雨天出行还可以步行", Topic: "出行方案", Type: "decision", Status: "candidate"})
+	c, err := s.capture(Capture{Project: "Ownmem", Text: "雨天出行还可以步行", Topic: "出行方案", Type: "decision", Status: "candidate"})
 	if err != nil {
 		t.Fatal(err)
 	}

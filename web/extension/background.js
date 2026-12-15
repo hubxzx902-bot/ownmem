@@ -2,8 +2,8 @@ const BASE = 'http://127.0.0.1:17836';
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() =>
     chrome.contextMenus.create({
-      id: 'supersleep-save',
-      title: '保存所选文字到 SuperSleep',
+      id: 'ownmem-save',
+      title: '保存所选文字到 Ownmem',
       contexts: ['selection'],
     }),
   );
@@ -37,7 +37,7 @@ async function report(ok, text) {
   await chrome.storage.local.set({ status: text });
 }
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== 'supersleep-save' || !info.selectionText) return;
+  if (info.menuItemId !== 'ownmem-save' || !info.selectionText) return;
   try {
     const dest = new URL(info.pageUrl);
     if (!['https:', 'http:'].includes(dest.protocol)) throw Error('只支持网页文字');

@@ -85,7 +85,7 @@ export async function showDialog(type, actions) {
         <button type="button" class="test" id="paste-toggle" aria-expanded="false" aria-controls="paste-panel">${ico('TextQuote', 15)}粘贴 JSON</button>
         </div>
         <div id="paste-panel" hidden>
-        <label>AI 返回的 JSON<textarea rows="4" id="paste-input" spellcheck="false" placeholder="在这里粘贴完整的 SuperSleep JSON，支持带代码围栏的回复"></textarea></label>
+        <label>AI 返回的 JSON<textarea rows="4" id="paste-input" spellcheck="false" placeholder="在这里粘贴完整的 Ownmem JSON，支持带代码围栏的回复"></textarea></label>
         <div class="help" id="paste-review" role="status"></div>
         </div>
         <div class="import-fields"><div class="pair"><label><span id="source-caption">数据来源</span><select name="source"><option value="">自动识别</option>${options(sources.slice(1))}</select></label>
@@ -399,7 +399,7 @@ export async function showDialog(type, actions) {
           body.append('via', 'paste');
           body.append(
             'file',
-            new File([JSON.stringify(bundle)], 'supersleep.json', { type: 'application/json' }),
+            new File([JSON.stringify(bundle)], 'ownmem.json', { type: 'application/json' }),
           );
           for (const key of Object.keys(payload)) delete payload[key];
         } else {
