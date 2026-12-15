@@ -11,8 +11,10 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,13 +51,56 @@ type browserSession struct {
 // Only digests are held for bearer keys and session IDs. No authentication
 // material goes into the memory database, snapshots or the settings API.
 type accessControl struct {
-	key       [32]byte
-	ownerPath string
-	limiter   *rate.Limiter
-	mu        sync.Mutex
-	owner     *ownerRecord
-	sessions  map[[32]byte]browserSession
-	oauth     *mcpAuthorization
+	key          [32]byte
+	ownerPath    string
+	limiter      *rate.Limiter
+	mu           sync.Mutex
+	owner        *ownerRecord
+	sessions     map[[32]byte]browserSession
+	oauth        *mcpAuthorization
+	publicOrigin string
+	publicHost   string
+}
+
+func parsePublicURL(raw string) (string, string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return "", "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", "", errors.New("public-url 必须是干净的 https:// 域名地址")
+	}
+	return "https://" + u.Host, strings.ToLower(u.Hostname()), nil
+}
+
+func (a *accessControl) setPublicURL(raw string) error {
+	origin, host, err := parsePublicURL(raw)
+	if err != nil {
+		return err
+	}
+	a.publicOrigin = origin
+	a.publicHost = host
+	if a.oauth != nil {
+		a.oauth.publicOrigin = origin
+		a.oauth.publicHost = host
+	}
+	return nil
+}
+
+func requestOriginFor(r *http.Request, publicOrigin, publicHost string) string {
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	if publicOrigin != "" && strings.EqualFold(host, publicHost) {
+		return publicOrigin
+	}
+	return "http://" + r.Host
+}
+
+func (a *accessControl) requestOrigin(r *http.Request) string {
+	return requestOriginFor(r, a.publicOrigin, a.publicHost)
 }
 
 func randomSecret(n int) []byte {
@@ -243,15 +288,16 @@ func (a *accessControl) validSession(id [32]byte, host string, remove bool) bool
 	return !expired
 }
 
-func setSession(w http.ResponseWriter, r *http.Request, value string, seconds int) {
+func setSession(w http.ResponseWriter, r *http.Request, value string, seconds int, secure bool) {
 	id := sha256.Sum256([]byte(value))
+	isSecure := r.TLS != nil || secure
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: value, Path: "/api", MaxAge: seconds,
-		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: isSecure, SameSite: http.SameSiteStrictMode})
 	http.SetCookie(w, &http.Cookie{Name: staticCookie, Value: base64.RawURLEncoding.EncodeToString(id[:]), Path: "/", MaxAge: seconds,
-		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: isSecure, SameSite: http.SameSiteStrictMode})
 	// Remove the old root-scoped session when upgrading.
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: isSecure, SameSite: http.SameSiteStrictMode})
 }
 
 func (a *accessControl) grant(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +322,7 @@ func (a *accessControl) grant(w http.ResponseWriter, r *http.Request) {
 	}
 	a.sessions[sha256.Sum256([]byte(raw))] = browserSession{r.Host, now.Add(sessionLifetime)}
 	a.mu.Unlock()
-	setSession(w, r, raw, int(sessionLifetime/time.Second))
+	setSession(w, r, raw, int(sessionLifetime/time.Second), strings.HasPrefix(a.requestOrigin(r), "https://"))
 	respond(w, true, nil)
 }
 
@@ -370,18 +416,19 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 			return
 		}
 	}
+	origin := a.requestOrigin(r)
 	if r.Method == http.MethodPost {
 		switch path {
 		case "/api/auth/register", "/api/auth/login":
 			a.signIn(w, r, path == "/api/auth/register")
 			return
 		case "/api/auth/logout":
-			if r.Header.Get("Origin") != "http://"+r.Host {
+			if r.Header.Get("Origin") != origin {
 				authError(w, 403, "仅允许同源请求")
 				return
 			}
 			a.session(r, true)
-			setSession(w, r, "", -1)
+			setSession(w, r, "", -1, strings.HasPrefix(origin, "https://"))
 			respond(w, true, nil)
 			return
 		}
@@ -398,8 +445,8 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 		return
 	}
 	// Machine endpoints never inherit browser permissions.
-	if len(r.Header.Values("Authorization")) == 0 && !strings.HasPrefix(path, "/mcp") && path != "/api/hooks/context" && path != "/api/clip" && (a.session(r, false) || (read && a.staticSession(r))) {
-		if !read && r.Header.Get("Origin") != "http://"+r.Host {
+	if len(r.Header.Values("Authorization")) == 0 && !strings.HasPrefix(path, "/mcp") && path != "/api/hooks/context" && path != "/api/clip" && path != "/api/clip/search" && path != "/api/sync/session" && (a.session(r, false) || (read && a.staticSession(r))) {
+		if !read && r.Header.Get("Origin") != origin {
 			authError(w, 403, "仅允许同源请求")
 			return
 		}
@@ -412,7 +459,7 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 		return
 	}
 	if mcpResource(path) {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="Ownmem", resource_metadata="http://`+r.Host+`/.well-known/oauth-protected-resource`+path+`", scope="mcp"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="Ownmem", resource_metadata="`+origin+`/.well-known/oauth-protected-resource`+path+`", scope="mcp"`)
 	} else {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="Ownmem"`)
 	}

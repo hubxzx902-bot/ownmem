@@ -315,22 +315,28 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 		}
 	}
 	if len(qvec) > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT p.memory,p.seq,p.id,p.passage,v.vec,m.title FROM parts p JOIN memories m ON m.id=p.memory JOIN vectors v ON v.key=p.vector_key
-   WHERE v.model=? AND `+cond, append([]any{e.model}, args...)...)
+		snap, err := s.vcache.snapshot(ctx, tx, e.model, s.cacheRev())
+		if err != nil {
+			return result, err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT p.memory,p.seq,p.id,p.passage,p.vector_key,m.title FROM parts p JOIN memories m ON m.id=p.memory
+   WHERE `+cond, args...)
 		if err != nil {
 			return result, err
 		}
 		for rows.Next() {
-			var id, text string
+			var id, text, vkey, title string
 			var seq int
 			var part int64
-			var title string
-			var data sql.RawBytes
-			if err := rows.Scan(&id, &seq, &part, &text, &data, &title); err != nil {
+			if err := rows.Scan(&id, &seq, &part, &text, &vkey, &title); err != nil {
 				rows.Close()
 				return result, err
 			}
-			sim := cosine(qvec, data)
+			qv, ok := snap[vkey]
+			if !ok {
+				continue
+			}
+			sim := dotQuantized(qvec, qv)
 			if sim > 0.52 {
 				similarities[part] = sim
 			}
@@ -374,20 +380,29 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 			delete(semantic, id)
 		}
 	}
+	nowDay := time.Now().UTC().Truncate(24 * time.Hour)
 	for _, h := range fuse(lexical, semantic) {
 		h.similarity = similarities[h.part]
 		if err := h.scan(tx.QueryRowContext(ctx, "SELECT "+fields+" FROM memories WHERE id=?", h.ID)); err != nil {
 			return result, err
 		}
+		var superseded bool
+		_ = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM insights WHERE memory=? AND status='superseded')
+ AND NOT EXISTS(SELECT 1 FROM insights WHERE memory=? AND valid=1 AND status IN ('confirmed','inferred'))`, h.ID, h.ID).Scan(&superseded)
+		h.score += lifecycleScoreModifier(*h, superseded, nowDay)
 		result.Hits = append(result.Hits, *h)
 	}
 	if f.WithInsights && !f.Lexical && f.View != "archive" {
-		fs, e := insights(tx, "i.valid AND i.status='confirmed' AND "+cond+" ORDER BY i.locked DESC,i.saved DESC LIMIT 500", args...)
+		fs, e := insights(tx, "i.valid AND i.stale=0 AND i.status IN ('confirmed','inferred') AND "+cond+" ORDER BY (i.status='confirmed') DESC,i.locked DESC,i.support_count DESC,i.saved DESC LIMIT 2000", args...)
 		if e != nil {
 			return result, e
 		}
 		for _, fact := range matchesFor(f.Q, fs, false) {
-			h := Hit{Seq: fact.End, MessageAt: fact.MessageAt, Role: fact.Role, Match: "structured", Field: "insight", Preview: excerpt(fact.Statement, 175), score: 1.7 + 0.05*topicScore(f.Q, fact)}
+			baseScore := 1.7
+			if fact.Status == "inferred" {
+				baseScore = 1.55
+			}
+			h := Hit{Seq: fact.End, MessageAt: fact.MessageAt, Role: fact.Role, Match: "structured", Field: "insight", Preview: excerpt(fact.Statement, 175), score: baseScore + 0.05*topicScore(f.Q, fact)}
 			if err = h.scan(tx.QueryRowContext(ctx, "SELECT "+fields+" FROM memories WHERE id=?", fact.Memory)); err != nil {
 				return result, err
 			}

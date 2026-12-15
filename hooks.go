@@ -93,6 +93,10 @@ func spoolAt(event SpoolEvent, pending string) error {
 }
 
 func localHook(input HookInput, kind, workspace string, port int) any {
+	return remoteHook(input, kind, workspace, "", port)
+}
+
+func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	empty := struct{}{}
 	root, err := filepath.EvalSymlinks(workspace)
 	if err != nil || !filepath.IsAbs(root) || root == "/" {
@@ -134,22 +138,30 @@ func localHook(input HookInput, kind, workspace string, port int) any {
 		if input.Event != "UserPromptSubmit" && input.Event != "PreInvocation" {
 			return empty
 		}
-		if !recallIntent(input.Prompt) || len(input.Prompt) > 4096 || privateText(input.Prompt) {
+		if len(input.Prompt) > 4096 || privateText(input.Prompt) || (!recallIntent(input.Prompt) && utf8RuneLen(strings.TrimSpace(input.Prompt)) < 8) {
 			return empty
 		}
 	} else {
 		input.Prompt = ""
 	}
-	req := HookRequest{Session: input.Session, Root: root, Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
-	raw, _ := json.Marshal(req)
-	httpClient := http.Client{Timeout: 360 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	ctx, cancel := context.WithTimeout(context.Background(), 360*time.Millisecond)
-	defer cancel()
-	token, err := clientKey(ctx, root, kind, port)
+	origin, _, err := normalizeServerOrigin(server, port)
 	if err != nil {
 		return empty
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/hooks/context", port), bytes.NewReader(raw))
+	req := HookRequest{Session: input.Session, Root: root, Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
+	raw, _ := json.Marshal(req)
+	timeout := 360 * time.Millisecond
+	if server != "" {
+		timeout = 900 * time.Millisecond
+	}
+	httpClient := http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	token, err := clientKeyForServer(ctx, root, kind, server, port)
+	if err != nil {
+		return empty
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/hooks/context", bytes.NewReader(raw))
 	if err != nil {
 		return empty
 	}
@@ -161,7 +173,7 @@ func localHook(input HookInput, kind, workspace string, port int) any {
 	}
 	defer response.Body.Close()
 	var out HookOutput
-	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&out) != nil || out.Context == "" || len(out.Context) > 500 {
+	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&out) != nil || out.Context == "" || len(out.Context) > 1600 {
 		return empty
 	}
 	if client == "Antigravity" {
@@ -202,7 +214,7 @@ func globalStop(in HookInput, kind, data string) {
 	_ = spoolAt(ev, filepath.Join(data, "pending-stops"))
 }
 
-func hookMain(kind, root, data string, port int) {
+func hookMain(kind, root, data, server string, port int) {
 	var in HookInput
 	if json.NewDecoder(io.LimitReader(os.Stdin, 2<<20)).Decode(&in) != nil {
 		fmt.Println("{}")
@@ -213,27 +225,51 @@ func hookMain(kind, root, data string, port int) {
 		fmt.Println("{}")
 		return
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(localHook(in, kind, root, port))
+	_ = json.NewEncoder(os.Stdout).Encode(remoteHook(in, kind, root, server, port))
 }
 
 func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (HookOutput, error) {
 	var empty HookOutput
+	if s.metrics != nil {
+		s.metrics.hookCalls.Add(1)
+	}
 	w, ok := s.bindingFor(in.Root)
-	if !ok || !w.Recall || w.Root != in.Root || !safeSession.MatchString(in.Session) || in.Client != "Codex" && in.Client != "Antigravity" {
+	normRoot, _ := canonicalWorkspace(in.Root)
+	if !ok || !w.Recall || !pathUnder(w.Root, normRoot) || !safeSession.MatchString(in.Session) || in.Client != "Codex" && in.Client != "Antigravity" {
 		return empty, nil
 	}
 	startup := in.Event == "SessionStart"
-	if !startup && (in.Event != "UserPromptSubmit" && in.Event != "PreInvocation" || !recallIntent(in.Query) || privateText(in.Query)) {
-		return empty, nil
+	hasIntent := recallIntent(in.Query)
+	if !startup {
+		if in.Event != "UserPromptSubmit" && in.Event != "PreInvocation" || skipWords.MatchString(in.Query) || privateText(in.Query) {
+			return empty, nil
+		}
+		if !hasIntent && (s.embedder() == nil || utf8RuneLen(strings.TrimSpace(in.Query)) < 8) {
+			return empty, nil
+		}
 	}
-	// No embeddings, full-text data, untrusted summaries or network access
-	// during a client hook. Only reviewed/user-confirmed structured evidence.
-	fs, err := s.current(w.Project, "", true)
+	// Read active structured insights (confirmed + autonomous inferred).
+	// Full-text raw scans are never run during a hook; optional fast semantic
+	// matching only scans the tiny per-project insight vector cache.
+	fs, err := s.activeInsights(w.Project, Filter{}, true)
 	if err != nil {
 		return empty, err
 	}
+	semanticHit := false
 	if !startup {
-		fs = matchesFor(in.Query, fs, true)
+		literal := matchesFor(in.Query, fs, true)
+		if len(literal) > 0 {
+			fs = literal
+		} else if s.embedder() != nil {
+			minSim := 0.62
+			if !hasIntent {
+				minSim = 0.72
+			}
+			fs = s.semanticInsightMatches(ctx, in.Query, fs, true, 220*time.Millisecond, minSim)
+			semanticHit = len(fs) > 0
+		} else {
+			fs = nil
+		}
 	}
 	scope := digest(w.Root + "\x00" + in.Client + "\x00" + in.Session)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -275,6 +311,7 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	if text == "" {
 		return empty, nil
 	}
+	injectedIDs := append([]string(nil), ids...)
 	if startup {
 		ids = append(ids, "startup")
 	}
@@ -288,6 +325,13 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
+	}
+	s.recordInsightAccess(injectedIDs)
+	if s.metrics != nil {
+		s.metrics.hookHits.Add(1)
+		if semanticHit {
+			s.metrics.hookSemanticHits.Add(1)
+		}
 	}
 	return HookOutput{Context: text}, nil
 }

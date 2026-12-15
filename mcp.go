@@ -127,6 +127,7 @@ func (s *Store) mcpHandler(base, client string) http.Handler {
 			if err := s.enrich(&m); err != nil {
 				return nil, Original{}, err
 			}
+			s.recordMemoryAccess(m.ID)
 			out := Original{At: m.At, UpdatedAt: m.UpdatedAt, Saved: m.Saved, FirstSaved: m.FirstSaved, TimeSource: m.TimeSource, Channel: m.Channel, Writer: m.Writer, Insights: m.Insights, Summary: m.Summary, Origins: m.Origins, Versions: m.Versions, Title: m.Title, Source: m.Source, URL: m.URL, File: m.File, Link: link(base, in.ID, in.Seq, in.Offset)}
 			if in.Before > 0 {
 				for _, m := range m.Messages[max(0, in.Seq-in.Before):in.Seq] {

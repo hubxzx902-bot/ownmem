@@ -330,7 +330,7 @@ func TestRerankReleasesConnectionAndSkipsBusy(t *testing.T) {
 
 func TestRerankSettings(t *testing.T) {
 	s := rankFixture(t, 2)
-	for _, cfg := range []RerankSettings{{true, 0, 0}, {true, 65536, 500}, {true, 80, 500}, {true, 17838, 50}, {true, 17838, 60000}} {
+	for _, cfg := range []RerankSettings{{Enabled: true, Port: 0, TimeoutMS: 0}, {Enabled: true, Port: 65536, TimeoutMS: 500}, {Enabled: true, Port: 80, TimeoutMS: 500}, {Enabled: true, Port: 17838, TimeoutMS: 50}, {Enabled: true, Port: 17838, TimeoutMS: 60000}} {
 		c := s.cfg.active.Load().Settings
 		c.Reranker = cfg
 		if s.apply(c, true) == nil {

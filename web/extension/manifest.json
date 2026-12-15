@@ -1,21 +1,27 @@
 {
   "manifest_version": 3,
-  "name": "Ownmem · 收藏原文",
-  "version": "0.1.0",
-  "description": "只在你操作时，把选中的网页文字或粘贴的对话存入本地记忆库。",
+  "name": "Ownmem · 记忆助手",
+  "version": "0.2.0",
+  "description": "一键抓取网页 AI 对话存入 Ownmem，并可快捷检索记忆注入当前输入框（支持本地与云端 HTTPS）。",
   "permissions": [
     "contextMenus",
-    "storage"
+    "storage",
+    "activeTab",
+    "scripting"
   ],
   "host_permissions": [
-    "http://127.0.0.1/*"
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn9k38RIS5gVYdRznKlc2qyA2f0TCwgFgmRGpofDeOT9SyC53uPxx5bWEJLtv+JJFsbJKkoE8IbDdIo+CifVhMmB997ZZZ5FBoO9yxlF0NWLMD91+pyMKQna78EavjcnXfumnIO+SDNfz3I1NKMgUyG4VNQtusRcPG2DL4/UK6eyMfcEo+fBzBmsgjAPWNPvqVV1T1PQ2C8dCLx7z42znx6FBr93OcsbuTwoLx8yz0ZEhZGcTV0p9iKTD6Mxat6ftZbrjdQlcTRc78v3SKVD28geUbgLZZ+eMxHtflvoW3ExY54rSi1GGkZFiGBaLMnGxo8csp0KmNBlJtnYVbYp2iQIDAQAB",
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "保存到本地记忆库",
+    "default_title": "Ownmem 记忆助手",
     "default_popup": "popup.html"
   }
 }

@@ -29,9 +29,13 @@ func recallIntent(q string) bool {
 }
 
 func factEvidence(base string, f Insight) Evidence {
+	conf := "high"
+	if f.Status == "inferred" {
+		conf = "medium"
+	}
 	item := Evidence{Count: f.Count, ID: f.Memory, Title: f.Title, Source: f.Source, Project: f.Project, Seq: f.End, StartSeq: f.Start, EndSeq: f.End,
 		Passage: f.Statement, Role: f.Role, Field: "insight", Match: "structured", Link: link(base, f.Memory, f.End, 0),
-		Type: f.Type, Topic: f.Topic, Status: f.Status, Locked: f.Locked, Confidence: "high", InsightID: f.ID, Origin: f.Origin, Supersedes: f.Supersedes, At: f.ConversationAt, ConversationAt: f.ConversationAt, Saved: f.RawSaved, TimeSource: f.TimeSource, Channel: f.Channel, Writer: f.Writer}
+		Type: f.Type, Topic: f.Topic, Status: f.Status, Locked: f.Locked, Confidence: conf, InsightID: f.ID, Origin: f.Origin, Supersedes: f.Supersedes, At: f.ConversationAt, ConversationAt: f.ConversationAt, Saved: f.RawSaved, TimeSource: f.TimeSource, Channel: f.Channel, Writer: f.Writer}
 	if f.MessageAt != "" {
 		item.At, item.TimeSource = f.MessageAt, "message"
 	}
@@ -133,7 +137,172 @@ func topicScore(q string, f Insight) float64 {
 }
 
 var asksOwner = regexp.MustCompile(`(?i)谁|哪(?:个人|一位|位)|负责人|责任人|经办人|\bwho\b`)
+var asksOwnerStrict = regexp.MustCompile(`(?i)谁负责|谁来|负责人|责任人|经办人|是谁|由谁|哪(?:个人|一位|位)|\bwho\s+(?:owns|is responsible|handles|leads)\b`)
 var ownerEvidence = regexp.MustCompile(`(?i)(?:负责|经办|指派|责任人|审批人|执行人|值班人|接手|对接人|由[\p{Han}A-Za-z0-9@]{1,12}(?:审批|审核|跟进|维护|执行|完成|签字)|\b(?:assigned to|owned by|owner|responsible)\b)`)
+
+type contrastivePair struct {
+	a, b *regexp.Regexp
+}
+
+var contrastivePairs = []contrastivePair{
+	{regexp.MustCompile(`(?i)成功|通过`), regexp.MustCompile(`(?i)失败|报错|异常`)},
+	{regexp.MustCompile(`(?i)在线|联网`), regexp.MustCompile(`(?i)离线|断网`)},
+	{regexp.MustCompile(`(?i)生产|线上|正式环境|\bprod\b`), regexp.MustCompile(`(?i)测试|开发|预发|本地|\bdev\b|\bqa\b`)},
+	{regexp.MustCompile(`东区|东边|东部`), regexp.MustCompile(`西区|西边|西部`)},
+	{regexp.MustCompile(`南区|南边|南部`), regexp.MustCompile(`北区|北边|北部`)},
+	{regexp.MustCompile(`晨会|早会|上午`), regexp.MustCompile(`晚会|晚间|晚上`)},
+	{regexp.MustCompile(`午间|中午|白天`), regexp.MustCompile(`夜间|晚上|凌晨`)},
+	{regexp.MustCompile(`(?i)安卓|\bandroid\b`), regexp.MustCompile(`(?i)\bios\b|苹果|iphone`)},
+	{regexp.MustCompile(`(?i)服务端|后端|服务器|\bserver\b`), regexp.MustCompile(`(?i)客户端|前端|终端|\bclient\b`)},
+	{regexp.MustCompile(`(?i)视频|录像|\bvideo\b`), regexp.MustCompile(`(?i)图片|图像|照片|一张图|\bimage\b`)},
+	{regexp.MustCompile(`(?i)音频|语音|录音|\baudio\b`), regexp.MustCompile(`(?i)视频|图片|图像`)},
+	{regexp.MustCompile(`退款|退费|退货`), regexp.MustCompile(`试用|体验`)},
+	{regexp.MustCompile(`发票|账单|收据`), regexp.MustCompile(`文档|文件|合同`)},
+	{regexp.MustCompile(`投稿|投递`), regexp.MustCompile(`审阅|审核|评审`)},
+	{regexp.MustCompile(`全量|完整备份`), regexp.MustCompile(`增量|差异备份`)},
+	{regexp.MustCompile(`原图|原始图片`), regexp.MustCompile(`缩略图|预览图`)},
+	{regexp.MustCompile(`访问日志|请求日志`), regexp.MustCompile(`错误日志|审计日志|告警日志|运行日志`)},
+	{regexp.MustCompile(`数据库`), regexp.MustCompile(`日志|文件|图片|缓存|笔记`)},
+}
+
+type facetGuard struct {
+	ask      *regexp.Regexp
+	evidence *regexp.Regexp
+}
+
+var facetGuards = []facetGuard{
+	{regexp.MustCompile(`颜色|配色|色值|什么色`), regexp.MustCompile(`(?i)色|红|绿|蓝|黑|白|灰|黄|紫|橙|#[0-9a-f]{3,6}`)},
+	{regexp.MustCompile(`字体|字号|几号`), regexp.MustCompile(`(?i)字体|字号|px|pt|号|宋体|黑体|sans|mono`)},
+	{regexp.MustCompile(`尺寸|分辨率|宽高|像素`), regexp.MustCompile(`(?i)尺寸|分辨率|像素|px|×|\*|x\d|宽|高`)},
+	{regexp.MustCompile(`分片|数量|多少个|几个`), regexp.MustCompile(`数量|分片|个|份|条|\d|[一二三四五六七八九十两]`)},
+	{regexp.MustCompile(`命中率|成功率|准确率|错误率`), regexp.MustCompile(`命中率|成功率|准确率|错误率|%|百分`)},
+	{regexp.MustCompile(`什么格式|格式是什么|格式为`), regexp.MustCompile(`(?i)格式|json|markdown|md|csv|pdf|png|jpg|jpeg|webp|svg|yaml|xml|sqlite|html|txt`)},
+	{regexp.MustCompile(`发送时间|发布时间`), regexp.MustCompile(`点|分|周[一二三四五六日天]|星期|每[天周月]|上午|下午|晚上|\d{1,2}:\d{2}`)},
+	{regexp.MustCompile(`频率|采样率`), regexp.MustCompile(`(?i)频率|hz|赫兹|每隔|每次|每天|每周|每月|每小时`)},
+	{regexp.MustCompile(`周期|间隔`), regexp.MustCompile(`周期|间隔|每隔|每[一二三四五六七八九十两\d]|小时|分钟|秒|天|周|月`)},
+	{regexp.MustCompile(`时长|耗时`), regexp.MustCompile(`时长|耗时|(?:\d+|[一二三四五六七八九十两半]+)\s*(?:毫秒|秒|分钟|小时|天|个月)`)},
+	{regexp.MustCompile(`次数|几回|几次`), regexp.MustCompile(`次|回|遍|重试`)},
+	{regexp.MustCompile(`比例|百分比|百分之`), regexp.MustCompile(`比例|%|百分|灰度`)},
+	{regexp.MustCompile(`费用|运费|价格|多少钱|收多少`), regexp.MustCompile(`费|元|块|美元|¥|\$|价格|免费|收费`)},
+	{regexp.MustCompile(`版本`), regexp.MustCompile(`(?i)版|v\d|\d+`)},
+	{regexp.MustCompile(`日期|哪一天`), regexp.MustCompile(`日|号|月|年|周[一二三四五六日天]|星期|\d{4}-\d{2}`)},
+}
+
+// semanticInsightGuard prevents high-similarity cross-entity or missing-facet
+// false positives (e.g. "production region" matching "test region", or
+// "retry interval" matching "retry count") while allowing true paraphrases.
+func semanticInsightGuard(q string, f Insight) bool {
+	body := f.Topic + " " + f.Statement
+	if asksOwnerStrict.MatchString(q) && !ownerEvidence.MatchString(f.Statement) {
+		return false
+	}
+	for _, pair := range contrastivePairs {
+		qa, qb := pair.a.MatchString(q), pair.b.MatchString(q)
+		ba, bb := pair.a.MatchString(body), pair.b.MatchString(body)
+		if qa && !qb && bb && !ba {
+			return false
+		}
+		if qb && !qa && ba && !bb {
+			return false
+		}
+	}
+	for _, g := range facetGuards {
+		if g.ask.MatchString(q) && !g.evidence.MatchString(body) {
+			return false
+		}
+	}
+	return true
+}
+
+// semanticInsightMatches scores only active structured insights (typically tens
+// to a few hundred per project) via the in-memory Int8 vector cache.
+func (s *Store) semanticInsightMatches(ctx context.Context, q string, fs []Insight, auto bool, timeout time.Duration, minSim float64) []Insight {
+	e := s.embedder()
+	if e == nil || len(fs) == 0 {
+		return nil
+	}
+	var ready bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vectors WHERE model=?)", e.model).Scan(&ready); err != nil || !ready {
+		return nil
+	}
+	timed, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	vecs, err := e.encode(timed, []string{q})
+	e.online.Store(err == nil)
+	if err != nil || len(vecs) == 0 {
+		return nil
+	}
+	qvec := vecs[0]
+	snap, err := s.vcache.snapshot(timed, s.db, e.model, s.cacheRev())
+	if err != nil || len(snap) == 0 {
+		return nil
+	}
+	type scored struct {
+		f   Insight
+		sim float64
+		adj float64
+	}
+	var ranked []scored
+	for _, f := range fs {
+		if f.vectorKey == "" {
+			continue
+		}
+		qv, ok := snap[f.vectorKey]
+		if !ok {
+			continue
+		}
+		sim := dotQuantized(qvec, qv)
+		floor := minSim
+		if f.Status == "inferred" {
+			floor += 0.05
+		}
+		if sim < floor || !semanticInsightGuard(q, f) {
+			continue
+		}
+		adj := sim
+		if f.Locked {
+			adj += 0.03
+		}
+		if f.Status == "inferred" {
+			adj -= 0.04
+		}
+		if f.SupportCount > 1 {
+			adj += min(0.03, 0.01*float64(f.SupportCount-1))
+		}
+		ranked = append(ranked, scored{f, sim, adj})
+	}
+	if len(ranked) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(ranked, func(a, b scored) int {
+		if a.adj > b.adj {
+			return -1
+		}
+		if a.adj < b.adj {
+			return 1
+		}
+		return 0
+	})
+	// Require a clean signal gap when multiple insights compete in auto mode.
+	out := []Insight{}
+	seen := map[string]bool{}
+	top := ranked[0]
+	for i, item := range ranked {
+		if i > 0 && item.sim < top.sim-0.06 {
+			break
+		}
+		key := item.f.Type + ":" + normalizedTopic(item.f.Topic)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, item.f)
+		if auto && len(out) >= 2 {
+			break
+		}
+	}
+	return out
+}
 
 func matchesFor(q string, fs []Insight, auto bool) []Insight {
 	type ranked struct {
@@ -151,6 +320,9 @@ func matchesFor(q string, fs []Insight, auto bool) []Insight {
 		}
 		if decisionWords.MatchString(q) && (f.Type == "preference" || f.Type == "decision") {
 			score += 0.6
+		}
+		if f.Status == "inferred" {
+			score -= 0.12
 		}
 		rankedItems = append(rankedItems, ranked{f, score})
 	}
@@ -198,6 +370,9 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 	if auto {
 		limit = min(limit, 3)
 	}
+	if auto && s.metrics != nil {
+		s.metrics.autoRecallCalls.Add(1)
+	}
 	if auto && skipWords.MatchString(in.Query) {
 		out.Reason = "no_history_intent"
 		return out, nil
@@ -231,24 +406,43 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 		out.Reason = "query_budget"
 		return out, nil
 	}
-	if auto && !recallIntent(in.Query) {
+	hasIntent := recallIntent(in.Query)
+	if auto && !hasIntent && (s.embedder() == nil || utf8.RuneCountInString(in.Query) < 8) {
 		out.Reason = "no_history_intent"
 		return out, nil
 	}
 	seen := map[string]bool{}
+	var matchedInsightIDs []string
 	if project != "" || !auto {
 		var fs []Insight
 		if project != "" {
-			fs, err = s.currentFrom(project, Filter{Source: in.Source, Channel: in.Channel}, true)
+			fs, err = s.activeInsights(project, Filter{Source: in.Source, Channel: in.Channel}, true)
 		} else {
 			cond, args := Filter{Source: in.Source, Channel: in.Channel}.where()
-			fs, err = insights(s.db, "i.status='confirmed' AND i.valid AND "+cond+" ORDER BY i.locked DESC,i.saved DESC LIMIT 500", args...)
+			fs, err = insights(s.db, "i.status IN ('confirmed','inferred') AND i.valid AND i.stale=0 AND "+cond+" ORDER BY (i.status='confirmed') DESC,i.locked DESC,i.support_count DESC,i.saved DESC LIMIT 2000", args...)
 		}
 		if err != nil {
 			return out, err
 		}
-		for _, f := range matchesFor(in.Query, fs, auto) {
+		matched := matchesFor(in.Query, fs, auto)
+		semanticUsed := false
+		if len(matched) == 0 && len(fs) > 0 && s.embedder() != nil {
+			minSim := 0.62
+			if auto && !hasIntent {
+				minSim = 0.72
+			}
+			budget := 800 * time.Millisecond
+			if auto {
+				budget = 450 * time.Millisecond
+			}
+			matched = s.semanticInsightMatches(ctx, in.Query, fs, auto, budget, minSim)
+			semanticUsed = len(matched) > 0
+		}
+		for _, f := range matched {
 			item := factEvidence(base, f)
+			if semanticUsed {
+				item.Match = "semantic_structured"
+			}
 			if auto {
 				item.Passage = excerpt(item.Passage, 130)
 				item.Title = excerpt(item.Title, 50)
@@ -256,12 +450,26 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 			out.Matches = append(out.Matches, item)
 			out.Mode = "structured"
 			seen[f.Memory] = true
+			matchedInsightIDs = append(matchedInsightIDs, f.ID)
 			if len(out.Matches) >= limit {
 				break
 			}
 		}
+		if len(matchedInsightIDs) > 0 {
+			s.recordInsightAccess(matchedInsightIDs)
+			if auto && s.metrics != nil {
+				s.metrics.autoRecallHits.Add(1)
+				if semanticUsed {
+					s.metrics.autoSemanticHits.Add(1)
+				}
+			}
+		}
 	}
 	if len(out.Matches) >= limit || auto && len(out.Matches) > 0 {
+		return out, nil
+	}
+	if auto && !hasIntent {
+		out.Reason = "no_history_intent"
 		return out, nil
 	}
 	if auto && (decisionWords.MatchString(in.Query) || asksOwner.MatchString(in.Query)) {
@@ -359,10 +567,14 @@ func contextBlock(items []Evidence, budget int) (string, []string) {
 	text := head
 	ids := []string{}
 	for _, e := range items {
-		if e.Status != "confirmed" || e.Field != "insight" || e.Origin == "model" {
+		if (e.Status != "confirmed" && e.Status != "inferred") || e.Field != "insight" || e.Origin == "model" {
 			continue
 		}
-		value := strings.NewReplacer("<", "《", ">", "》").Replace(strings.Join(strings.Fields(e.Topic+" · "+e.Passage), " "))
+		prefix := ""
+		if e.Status == "inferred" {
+			prefix = "[自动整理] "
+		}
+		value := strings.NewReplacer("<", "《", ">", "》").Replace(strings.Join(strings.Fields(prefix+e.Topic+" · "+e.Passage), " "))
 		line := value + " " + e.Link + "\n"
 		if len(text)+len(line)+len(end) > budget {
 			continue

@@ -13,9 +13,17 @@ const origins = {
   explicit: '明确保存',
   reviewed: '人工确认',
   rule: '原话规则',
-  model: '本地模型',
+  model: '模型候选',
+  auto: '自动整理',
+  auto_confirmed: '多次印证',
 };
-const states = { confirmed: '已确认', candidate: '待确认', superseded: '已被替代', rejected: '已否定' };
+const states = {
+  confirmed: '已确认',
+  inferred: '自动整理',
+  candidate: '待确认',
+  superseded: '已被替代',
+  rejected: '已否定',
+};
 
 function controls(list) {
   return list.map(([name, label]) => `<button type="button" data-do="${name}">${label}</button>`).join('');
@@ -24,24 +32,25 @@ export function cards(facts, compact = false) {
   if (!facts?.length) return '';
   return facts
     .map((x) => {
-      const state = !x.valid ? '依据已变化' : x.locked ? '已锁定' : states[x.status];
-      const active = x.status === 'confirmed' && x.valid;
+      const state = !x.valid ? '依据已变化' : x.locked ? '已锁定' : x.stale ? '可能过时' : states[x.status];
+      const active = (x.status === 'confirmed' || x.status === 'inferred') && x.valid;
       const actions = [];
       if (x.valid) actions.push(['source', '查看原文']);
-      if (x.status === 'candidate' && x.valid) actions.push(['confirm', '确认']);
+      if ((x.status === 'candidate' || x.status === 'inferred') && x.valid) actions.push(['confirm', '确认']);
       if (x.locked) actions.push(['unlock', '解锁']);
       else {
-        if (active) actions.push(['lock', '锁定']);
+        if (x.status === 'confirmed' && x.valid) actions.push(['lock', '锁定']);
         if (x.status !== 'superseded') actions.push(['reject', '否定']);
       }
       const location =
         x.start_seq === x.end_seq
           ? '第 ' + (x.end_seq + 1) + ' 条消息'
           : '第 ' + (x.start_seq + 1) + '–' + (x.end_seq + 1) + ' 条消息';
+      const support = x.support_count > 1 ? ` · ${x.support_count} 次印证` : '';
       return `<section class="fact ${active ? 'active-fact' : ''}" data-fact="${esc(x.id)}">
     <div class="fact-heading"><span>${titles[x.type]}</span><strong>${esc(x.topic)}</strong><small>${state}</small></div>
     <p>${esc(x.statement)}</p>
-    <div class="fact-note">${x.scope === 'global' ? '跨项目偏好 · ' : ''}${origins[x.origin] || '已记录'} · ${esc(x.project)} · ${x.valid ? location : '请重新核实原文'}</div>
+    <div class="fact-note">${x.scope === 'global' ? '跨项目偏好 · ' : ''}${origins[x.origin] || '已记录'}${support} · ${esc(x.project)} · ${x.valid ? location : '请重新核实原文'}</div>
     <div class="fact-actions">${controls(actions)}</div>
     ${compact ? '' : `<small class="clip">${esc(x.title)}</small>`}
    </section>`;
@@ -198,9 +207,9 @@ export async function library(done) {
   const list = await api('insights');
   const form = panel(
     '结构化记忆',
-    `<p class="help">只有依据有效、已经确认的记忆才能进入自动召回。点击原文核对上下文。</p>
+    `<p class="help">已确认和自动整理的记忆均可参与召回（已锁定优先，可在设置中一键撤销自动变更）。点击原文核对上下文。</p>
  <div class="pair"><label>项目<select id="fact-project"><option value="">全部项目</option>${[...new Set(list.map((x) => x.project))].map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>
- <label>状态<select id="fact-state"><option value="">全部状态</option><option value="candidate">待确认</option><option value="confirmed">已确认</option><option value="locked">已锁定</option><option value="superseded">历史</option></select></label></div>
+ <label>状态<select id="fact-state"><option value="">全部状态</option><option value="candidate">待确认</option><option value="inferred">自动整理</option><option value="confirmed">已确认</option><option value="locked">已锁定</option><option value="superseded">历史</option></select></label></div>
  <div class="fact-list"></div>`,
   );
   const render = () => {

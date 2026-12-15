@@ -27,7 +27,14 @@ var files embed.FS
 func main() {
 	inbox := flag.String("inbox", "", "专用收件箱目录。须在设置页另行启用")
 	port := flag.Int("port", 17836, "本地端口")
-	docker := flag.Bool("container", false, "只在已限制为回环发布的容器内使用")
+	docker := flag.Bool("container", false, "只在已限制为回环或可信反代发布的容器内使用")
+	publicURL := flag.String("public-url", "", "可选，云端 HTTPS 对外访问根地址（如 https://mem.example.com），用于远程 OAuth MCP 与多端接入")
+	serverURL := flag.String("server", "", "可选，客户端连接远端 Ownmem 的 HTTPS 地址（供 -mcp-login / -mcp-stdio / -hook / -sync 使用）")
+	remoteBind := flag.Bool("remote", false, "与 -bind-project 搭配，允许绑定未存在于当前服务器磁盘上的远端工作区路径")
+	syncMode := flag.Bool("sync", false, "作为本机跨设备采集同步器运行，扫描 Codex / Antigravity / Claude Code 会话并增量推送到 Ownmem")
+	syncOnlyOnce := flag.Bool("sync-once", false, "与 -sync 搭配，执行一轮同步后退出")
+	syncInterval := flag.Duration("sync-interval", 30*time.Second, "与 -sync 搭配的轮询间隔")
+	syncStatePath := flag.String("sync-state", "", "可选，同步游标状态文件路径")
 	dir := flag.String("data", "data", "数据库目录")
 	repair := flag.String("repair-times", "", "从本地核验清单补齐缺失的对话时间后退出")
 	backup := flag.String("backup", "", "导出完整 SQLite 快照后退出")
@@ -48,7 +55,7 @@ func main() {
 		log.Fatal("请单独运行 -mcp-login，需要时可加 -no-browser")
 	}
 	if *login {
-		adapter, err := adapterFor(*mcpClient, *port)
+		adapter, err := adapterForServer(*mcpClient, *serverURL, *port)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -57,17 +64,25 @@ func main() {
 		if err := adapter.login(ctx, func(link string) { launchAuthorization(link, *noBrowser) }); err != nil {
 			log.Fatal(err)
 		}
-		log.Printf("已授权本机 %s，可在「记忆库设置 → MCP 授权」中撤销。", *mcpClient)
+		log.Printf("已授权 %s（%s），可在「记忆库设置 → MCP 授权」中撤销。", *mcpClient, adapter.origin)
 		return
 	}
 	if *stdio {
-		if err := localMCP(*workspace, *mcpClient, *port, os.Stdin, os.Stdout); err != nil {
+		if err := remoteMCP(*workspace, *mcpClient, *serverURL, *port, os.Stdin, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
 	if *hook != "" {
-		hookMain(*hook, *workspace, *autoCapture, *port)
+		hookMain(*hook, *workspace, *autoCapture, *serverURL, *port)
+		return
+	}
+	if *syncMode {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runSyncCLI(ctx, *serverURL, *mcpClient, *syncStatePath, *port, *syncOnlyOnce, *syncInterval); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	engine, err := newEngine(*base, *model)
@@ -97,7 +112,7 @@ func main() {
 		return
 	}
 	if *project != "" {
-		if err := store.bindWorkspace(Binding{Root: *workspace, Project: *project, Aliases: *aliases, Recall: true, Capture: true, Extract: true}, *keepBinding); err != nil {
+		if err := store.bindWorkspaceMode(Binding{Root: *workspace, Project: *project, Aliases: *aliases, Recall: true, Capture: true, Extract: true}, *keepBinding, *remoteBind); err != nil {
 			log.Fatal(err)
 		}
 		if *keepBinding {
@@ -128,7 +143,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	server := &http.Server{Addr: addr, Handler: store.serverHandler("http://"+addr, auth), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, IdleTimeout: time.Minute}
+	if err = auth.setPublicURL(*publicURL); err != nil {
+		log.Fatal(err)
+	}
+	baseURL := "http://" + addr
+	if auth.publicOrigin != "" {
+		baseURL = auth.publicOrigin
+	}
+	server := &http.Server{Addr: addr, Handler: store.serverHandler(baseURL, auth), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, IdleTimeout: time.Minute}
 	if *docker {
 		server.Addr = "0.0.0.0:" + strconv.Itoa(*port)
 	}
@@ -138,6 +160,7 @@ func main() {
 	go store.inboxLoop(ctx)
 	go store.automationLoop(ctx)
 	go store.knowledgeLoop(ctx)
+	go store.lifecycleLoop(ctx)
 	go func() {
 		<-ctx.Done()
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -201,6 +224,28 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		result, err := s.capture(in)
 		respond(w, result, err)
 	})
+	mux.HandleFunc("POST /api/clip/search", func(w http.ResponseWriter, r *http.Request) {
+		var in SearchInput
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		in.Mode = "manual"
+		if in.Limit <= 0 || in.Limit > 8 {
+			in.Limit = 5
+		}
+		result, err := s.evidence(r.Context(), base, in)
+		respond(w, result, err)
+	})
+	mux.HandleFunc("POST /api/sync/session", func(w http.ResponseWriter, r *http.Request) {
+		var in SyncSessionRequest
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		rec, err := s.syncSession(r.Context(), in)
+		respond(w, rec, err)
+	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		f, err := s.facets()
 		respond(w, f, err)
@@ -216,6 +261,9 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		m, err := readMemory(s.db, r.PathValue("id"))
 		if err == nil {
 			err = s.enrich(&m)
+			if err == nil {
+				s.recordMemoryAccess(m.ID)
+			}
 		}
 		respond(w, m, err)
 	})
@@ -287,7 +335,12 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		}
 		origin := r.Header.Get("Origin")
 		site := r.Header.Get("Sec-Fetch-Site")
-		if origin == "chrome-extension://afjolnojhgibafgadcmdmiikfepcdcdf" && r.Host == strings.TrimPrefix(base, "http://") && r.URL.Path == "/api/clip" && (r.Method == "OPTIONS" || r.Method == "POST") {
+		allowedHost := host == "127.0.0.1" || host == "localhost" || host == "::1" ||
+			(auth.publicHost != "" && strings.EqualFold(host, auth.publicHost))
+		extTarget := r.Host == strings.TrimPrefix(base, "http://") || r.Host == strings.TrimPrefix(base, "https://") ||
+			(auth.publicHost != "" && strings.EqualFold(host, auth.publicHost))
+		extPath := r.URL.Path == "/api/clip" || r.URL.Path == "/api/clip/search"
+		if origin == "chrome-extension://afjolnojhgibafgadcmdmiikfepcdcdf" && extTarget && extPath && (r.Method == "OPTIONS" || r.Method == "POST") {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "POST")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
@@ -304,11 +357,11 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		// The launcher can load this public icon, never an API response.
 		launcherIcon := r.Method == http.MethodGet && r.URL.Path == "/mark.svg" &&
 			(origin == "" || origin == "null") && r.Header.Get("Sec-Fetch-Dest") == "image"
-		localHost := host == "127.0.0.1" || host == "localhost" || host == "::1"
-		foreignOrigin := origin != "" && origin != "http://"+r.Host
+		expectedOrigin := auth.requestOrigin(r)
+		foreignOrigin := origin != "" && origin != expectedOrigin
 		foreignRequest := site != "" && site != "none" && site != "same-origin" && r.Header.Get("Sec-Fetch-Mode") != "navigate"
-		if !localHost || (!launcherIcon && (foreignOrigin || foreignRequest)) {
-			http.Error(w, "仅允许本机同源访问", http.StatusForbidden)
+		if !allowedHost || (!launcherIcon && (foreignOrigin || foreignRequest)) {
+			http.Error(w, "仅允许受信地址同源访问", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:")

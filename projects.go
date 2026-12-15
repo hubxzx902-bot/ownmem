@@ -47,6 +47,7 @@ type OverviewInput struct {
 }
 type Overview struct {
 	Resolved    string        `json:"resolved_project,omitempty"`
+	Brief       string        `json:"brief,omitempty"`
 	Projects    []ProjectInfo `json:"projects"`
 	Tags        []string      `json:"tags"`
 	Context     []Evidence    `json:"context"`
@@ -56,10 +57,11 @@ type Overview struct {
 
 // Group references at read time. A topic name alone never supersedes a decision.
 type ProjectTopic struct {
-	Name    string    `json:"name"`
-	Current []Insight `json:"current,omitempty"`
-	Pending []Insight `json:"pending,omitempty"`
-	History []Insight `json:"history,omitempty"`
+	Name     string    `json:"name"`
+	Current  []Insight `json:"current,omitempty"`
+	Inferred []Insight `json:"inferred,omitempty"`
+	Pending  []Insight `json:"pending,omitempty"`
+	History  []Insight `json:"history,omitempty"`
 }
 
 func projectTopics(facts []Insight) []ProjectTopic {
@@ -80,6 +82,8 @@ func projectTopics(facts []Insight) []ProjectTopic {
 		switch fact.Status {
 		case "confirmed":
 			t.Current = append(t.Current, fact)
+		case "inferred":
+			t.Inferred = append(t.Inferred, fact)
 		case "candidate":
 			t.Pending = append(t.Pending, fact)
 		case "superseded":
@@ -96,8 +100,8 @@ func (s *Store) projectOverview(project string) ([]ProjectTopic, error) {
 		return nil, errors.New("请选择项目")
 	}
 	facts, err := insights(s.db, `m.project=? AND m.archived=0 AND i.valid=1
- AND i.status IN ('confirmed','candidate','superseded')
- ORDER BY (i.status='confirmed') DESC,i.locked DESC,i.saved DESC,i.id`, project)
+ AND i.status IN ('confirmed','inferred','candidate','superseded')
+ ORDER BY (i.status='confirmed') DESC,(i.status='inferred') DESC,i.locked DESC,i.support_count DESC,i.saved DESC,i.id`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -124,23 +128,103 @@ func (s *Store) bind(w Binding) error {
 	return s.bindWorkspace(w, false)
 }
 
+// canonicalWorkspace resolves symlinks when the path exists locally, and
+// safely normalizes remote client paths when the server runs on another host.
+func canonicalWorkspace(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsRune(raw, 0) {
+		return "", false
+	}
+	if filepath.IsAbs(raw) {
+		if real, err := filepath.EvalSymlinks(raw); err == nil {
+			return real, true
+		}
+	}
+	// Accept remote POSIX or Windows absolute paths cleanly without trusting "..".
+	s := strings.ReplaceAll(raw, "\\", "/")
+	isPOSIX := strings.HasPrefix(s, "/")
+	isWin := len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && s[2] == '/'
+	if !isPOSIX && !isWin {
+		return "", false
+	}
+	parts := strings.Split(s, "/")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || p == "." {
+			continue
+		}
+		if p == ".." {
+			return "", false
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return "", false
+	}
+	if isPOSIX {
+		return "/" + strings.Join(out, "/"), false
+	}
+	return strings.Join(out, "/"), false
+}
+
+func pathUnder(root, child string) bool {
+	if child == root {
+		return true
+	}
+	r := strings.ReplaceAll(root, "\\", "/")
+	c := strings.ReplaceAll(child, "\\", "/")
+	return c == r || strings.HasPrefix(c, r+"/")
+}
+
+func isRootOrHomePath(p string) bool {
+	s := strings.TrimRight(strings.ReplaceAll(p, "\\", "/"), "/")
+	if s == "" || s == "/" {
+		return true
+	}
+	segs := strings.Split(strings.TrimPrefix(s, "/"), "/")
+	if len(segs) <= 1 {
+		return true
+	}
+	// Reject obvious home directories like /Users/<name> or /home/<name> or C:/Users/<name>.
+	if len(segs) == 2 && (segs[0] == "Users" || segs[0] == "home") {
+		return true
+	}
+	if len(segs) == 3 && len(segs[0]) == 2 && segs[0][1] == ':' && strings.EqualFold(segs[1], "Users") {
+		return true
+	}
+	return false
+}
+
 // Re-running the Agent setup must not require access to the administrative
 // API just to look up and preserve a project's existing name and aliases.
 func (s *Store) bindWorkspace(w Binding, keepBinding bool) error {
-	if !filepath.IsAbs(w.Root) || strings.TrimSpace(w.Project) == "" || len([]rune(w.Project)) > 60 || len(w.Aliases) > 400 {
+	return s.bindWorkspaceMode(w, keepBinding, false)
+}
+
+func (s *Store) bindWorkspaceMode(w Binding, keepBinding, allowRemote bool) error {
+	if strings.TrimSpace(w.Project) == "" || len([]rune(w.Project)) > 60 || len(w.Aliases) > 400 {
 		return errors.New("请指定绝对工作区路径和有效项目")
 	}
-	root, err := filepath.EvalSymlinks(w.Root)
-	if err != nil {
-		return errors.New("工作区不存在")
+	root, localExists := canonicalWorkspace(w.Root)
+	if root == "" {
+		return errors.New("请指定绝对工作区路径和有效项目")
 	}
-	home, _ := os.UserHomeDir()
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() || root == home || filepath.Dir(root) == root {
-		return errors.New("请指定单一项目，不能绑定主目录或磁盘根目录")
+	if localExists {
+		home, _ := os.UserHomeDir()
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() || root == home || filepath.Dir(root) == root {
+			return errors.New("请指定单一项目，不能绑定主目录或磁盘根目录")
+		}
+	} else {
+		if !allowRemote {
+			return errors.New("工作区不存在")
+		}
+		if isRootOrHomePath(root) {
+			return errors.New("请指定单一项目，不能绑定主目录或磁盘根目录")
+		}
 	}
 	w.Project = strings.TrimSpace(w.Project)
-	_, err = s.db.Exec(`INSERT INTO bindings(root,project,recall,capture,extract,aliases) VALUES(?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO bindings(root,project,recall,capture,extract,aliases) VALUES(?,?,?,?,?,?)
  ON CONFLICT(root) DO UPDATE SET
  project=CASE WHEN ? THEN bindings.project ELSE excluded.project END,
  aliases=CASE WHEN ? THEN bindings.aliases ELSE excluded.aliases END,
@@ -148,16 +232,13 @@ func (s *Store) bindWorkspace(w Binding, keepBinding bool) error {
 	return err
 }
 func (s *Store) bindingFor(workspace string) (Binding, bool) {
-	if !filepath.IsAbs(workspace) {
-		return Binding{}, false
-	}
-	real, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
+	real, _ := canonicalWorkspace(workspace)
+	if real == "" {
 		return Binding{}, false
 	}
 	ws, _ := s.bindings()
 	for _, w := range ws {
-		if real == w.Root || strings.HasPrefix(real, w.Root+string(os.PathSeparator)) {
+		if pathUnder(w.Root, real) {
 			return w, true
 		}
 	}
@@ -277,15 +358,17 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 	if rows.Err() != nil {
 		return out, rows.Err()
 	}
-	facts, err := s.current(name, "", true)
+	facts, err := s.activeInsights(name, Filter{}, true)
 	if err != nil {
 		return out, err
 	}
 	seen := map[string]bool{}
+	var briefFacts []Insight
 	for _, fact := range facts {
 		if fact.Origin == "rule" && !fact.Locked {
 			continue
 		}
+		briefFacts = append(briefFacts, fact)
 		// A short directory lets the client ask for more evidence without
 		// injecting entire conversations or unconfirmed material at startup.
 		if key := normalizedTopic(fact.Topic); fact.Project == name && !seen[key] && len(out.Topics) < 12 {
@@ -295,9 +378,9 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 		if len(out.Context) < 6 && slices.Contains([]string{"decision", "preference", "goal", "fact"}, fact.Type) {
 			out.Context = append(out.Context, factEvidence(base, fact))
 		}
-		if len(out.Context) == 6 && len(out.Topics) == 12 {
-			break
-		}
+	}
+	if bErr := s.db.QueryRowContext(ctx, "SELECT content FROM project_briefs WHERE project=?", name).Scan(&out.Brief); bErr != nil || out.Brief == "" {
+		out.Brief = formatBrief(name, briefFacts, 950)
 	}
 	if in.IncludeDiscussions {
 		out.Discussions, err = s.discussions(ctx, base, name, 5, 4)
@@ -311,7 +394,13 @@ func (s *Store) currentFrom(project string, filter Filter, global bool) ([]Insig
 	cond, args := filter.where()
 	cond += " AND i.valid=1 AND i.status='confirmed' AND (m.project=? OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
 	args = append(args, project, global)
-	return insights(s.db, cond+" ORDER BY i.locked DESC,i.saved DESC,i.id LIMIT 500", args...)
+	return insights(s.db, cond+" ORDER BY i.locked DESC,i.support_count DESC,i.saved DESC,i.id LIMIT 2000", args...)
+}
+func (s *Store) activeInsights(project string, filter Filter, global bool) ([]Insight, error) {
+	cond, args := filter.where()
+	cond += " AND i.valid=1 AND i.stale=0 AND i.status IN ('confirmed','inferred') AND (m.project=? OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
+	args = append(args, project, global)
+	return insights(s.db, cond+" ORDER BY i.locked DESC,(i.status='confirmed') DESC,i.support_count DESC,i.access_count DESC,i.saved DESC,i.id LIMIT 2000", args...)
 }
 func (s *Store) updateBinding(w Binding) error {
 	r, err := s.db.Exec("UPDATE bindings SET recall=?,capture=?,extract=?,aliases=? WHERE root=? AND project=?", w.Recall, w.Capture, w.Extract, w.Aliases, w.Root, w.Project)

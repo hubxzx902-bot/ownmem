@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -64,6 +65,39 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 		}
 		respond(w, true, s.updateBinding(in))
 	})
+	mux.HandleFunc("POST /api/bindings", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Binding
+			Remote      bool `json:"remote"`
+			KeepBinding bool `json:"keep_binding"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, true, s.bindWorkspaceMode(in.Binding, in.KeepBinding, in.Remote))
+	})
+	mux.HandleFunc("GET /api/insights/events", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		rows, err := s.recentInsightEvents(limit)
+		respond(w, rows, err)
+	})
+	mux.HandleFunc("POST /api/insights/events/{id}/revert", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id <= 0 {
+			respond(w, nil, errors.New("无效的变更 ID"))
+			return
+		}
+		respond(w, true, s.revertInsightEvent(id))
+	})
+	mux.HandleFunc("GET /api/health/memory", func(w http.ResponseWriter, r *http.Request) {
+		h, err := s.memoryHealth(r.Context())
+		respond(w, h, err)
+	})
+	mux.HandleFunc("POST /api/maintenance/compact", func(w http.ResponseWriter, r *http.Request) {
+		rep, err := s.compact(r.Context())
+		respond(w, rep, err)
+	})
 	mux.HandleFunc("GET /api/insights", func(w http.ResponseWriter, r *http.Request) {
 		project := strings.TrimSpace(r.URL.Query().Get("project"))
 		cond := "m.archived=0 AND i.status<>'rejected'"
@@ -109,8 +143,10 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 			respond(w, nil, err)
 			return
 		}
-		if in.LocalModel && s.cfg.active.Load().Summary.Mode != "local" {
-			respond(w, nil, errors.New("自动提炼仅支持本地模型"))
+		cfg := s.cfg.active.Load()
+		canModel := cfg.Summary.Mode == "local" || (cfg.Summary.Mode == "external" && cfg.AutoConsolidate)
+		if in.LocalModel && !canModel {
+			respond(w, nil, errors.New("自动提炼需要启用本地模型或在设置中开启外部自动整理"))
 			return
 		}
 		err := s.transact(func(tx *sql.Tx) error {

@@ -24,11 +24,19 @@ const (
 	defaultRerankTimeout = 2000
 )
 
-// A port, never a URL: no DNS, proxy, Docker gateway, credentials or cloud provider.
+// Supports either a loopback Qwen3 sidecar (Mode="local" / legacy Enabled=true)
+// or a budgeted OpenAI/Jina/Cohere/SiliconFlow-compatible /rerank API (Mode="external").
 type RerankSettings struct {
-	Enabled   bool `json:"enabled"`
-	Port      int  `json:"port"`
-	TimeoutMS int  `json:"timeout_ms"`
+	Enabled       bool    `json:"enabled"`
+	Port          int     `json:"port"`
+	TimeoutMS     int     `json:"timeout_ms"`
+	Mode          string  `json:"mode,omitempty"`
+	ExternalBase  string  `json:"externalBase,omitempty"`
+	ExternalModel string  `json:"externalModel,omitempty"`
+	Key           string  `json:"key,omitempty"`
+	HasKey        bool    `json:"hasKey,omitempty"`
+	ClearKey      bool    `json:"clearKey,omitempty"`
+	InputRate     float64 `json:"inputRate,omitempty"`
 }
 
 type rerankStatus struct {
@@ -38,23 +46,102 @@ type rerankStatus struct {
 }
 
 type reranker struct {
-	base    string
-	timeout time.Duration
-	last    atomic.Pointer[rerankStatus]
+	base     string
+	timeout  time.Duration
+	external *providerCall
+	last     atomic.Pointer[rerankStatus]
 }
 
-func (c *RerankSettings) configure() (*reranker, error) {
-	if !c.Enabled && c.Port == 0 {
+func resolveReranker(c *RerankSettings, prev RerankSettings) error {
+	c.ExternalBase = strings.TrimRight(strings.TrimSpace(c.ExternalBase), "/")
+	c.ExternalModel = strings.TrimSpace(c.ExternalModel)
+	c.Key = strings.TrimSpace(c.Key)
+	if c.ClearKey {
+		c.Key = ""
+	} else if c.Key == "" && prev.ExternalBase == c.ExternalBase {
+		c.Key = prev.Key
+	}
+	c.HasKey = false
+	c.ClearKey = false
+	if len(c.Key) > 4096 || strings.ContainsAny(c.Key, "\n\r") || len(c.ExternalModel) > 240 || len(c.ExternalBase) > 2048 {
+		return errors.New("重排配置字段无效")
+	}
+	if c.ExternalBase != "" && !validBase(c.ExternalBase) {
+		return errors.New("外部重排接口须为 HTTPS 地址，不接受带参数或密钥的 URL。本机兼容服务可用 HTTP")
+	}
+	if c.InputRate < 0 || c.InputRate > 1000000 {
+		return errors.New("请检查重排计费单价")
+	}
+	if c.Mode == "" {
+		if c.Enabled {
+			c.Mode = "local"
+		} else {
+			c.Mode = "off"
+		}
+	} else if c.Mode == prev.Mode {
+		if prev.Enabled && !c.Enabled {
+			c.Mode = "off"
+		} else if !prev.Enabled && c.Enabled {
+			c.Mode = "local"
+		}
+	}
+	if c.Port == 0 && c.Mode != "local" {
 		c.Port = defaultRerankPort
 	}
 	if c.TimeoutMS == 0 {
-		c.TimeoutMS = defaultRerankTimeout
+		if c.Mode == "external" {
+			c.TimeoutMS = 4000
+		} else {
+			c.TimeoutMS = defaultRerankTimeout
+		}
 	}
-	if c.Port < 1024 || c.Port > 65535 || c.TimeoutMS < 100 || c.TimeoutMS > 5000 {
-		return nil, errors.New("本地重排端口需为 1024 到 65535，超时需为 100 到 5000 毫秒")
+	switch c.Mode {
+	case "off":
+		c.Enabled = false
+		if c.Port < 1024 || c.Port > 65535 || c.TimeoutMS < 100 || c.TimeoutMS > 10000 {
+			return errors.New("重排端口需为 1024 到 65535，超时需为 100 到 10000 毫秒")
+		}
+	case "local":
+		c.Enabled = true
+		if c.Port < 1024 || c.Port > 65535 || c.TimeoutMS < 100 || c.TimeoutMS > 5000 {
+			return errors.New("本地重排端口需为 1024 到 65535，超时需为 100 到 5000 毫秒")
+		}
+	case "external":
+		c.Enabled = true
+		if c.ExternalBase == "" || c.ExternalModel == "" {
+			return errors.New("请填写外部重排服务的 Base URL 和模型名")
+		}
+		if c.InputRate <= 0 {
+			return errors.New("启用外部重排前请填写每百万 Token 的人民币单价，用于控制预算")
+		}
+		if c.Key == "" && !strings.HasPrefix(c.ExternalBase, "http://") {
+			return errors.New("请填写外部重排 API Key。更改服务地址后需要重新输入")
+		}
+		if c.TimeoutMS < 100 || c.TimeoutMS > 10000 {
+			return errors.New("外部重排超时需为 100 到 10000 毫秒")
+		}
+	default:
+		return errors.New("重排模式必须为 off、local 或 external")
 	}
-	if !c.Enabled {
+	return nil
+}
+
+func (c *RerankSettings) configure(s *Store, cfg *activeSettings) (*reranker, error) {
+	if c.Mode == "off" || !c.Enabled {
 		return nil, nil
+	}
+	if c.Mode == "external" {
+		p := Provider{
+			Mode:          "external",
+			ExternalBase:  c.ExternalBase,
+			ExternalModel: c.ExternalModel,
+			Key:           c.Key,
+			InputRate:     c.InputRate,
+		}
+		return &reranker{
+			timeout:  time.Duration(c.TimeoutMS) * time.Millisecond,
+			external: &providerCall{store: s, config: cfg, provider: p},
+		}, nil
 	}
 	return &reranker{base: "http://127.0.0.1:" + strconv.Itoa(c.Port), timeout: time.Duration(c.TimeoutMS) * time.Millisecond}, nil
 }
@@ -124,6 +211,9 @@ func (s *Store) rankScores(ctx context.Context, r *reranker, q string, documents
 		}
 		r.last.Store(&rerankStatus{State: state, Candidates: len(documents), Millis: time.Since(start).Milliseconds()})
 	}()
+	if r.external != nil {
+		return s.rankScoresExternal(ctx, r, q, documents, probe)
+	}
 	health, problem := r.request(ctx, http.MethodGet, "/health", nil)
 	if problem != "" {
 		return nil, problem
@@ -155,22 +245,93 @@ func (s *Store) rankScores(ctx context.Context, r *reranker, q string, documents
 	return scores, "applied"
 }
 
+func (s *Store) rankScoresExternal(ctx context.Context, r *reranker, q string, documents []string, probe bool) ([]float64, string) {
+	var raw struct {
+		Results []struct {
+			Index          int      `json:"index"`
+			RelevanceScore *float64 `json:"relevance_score"`
+			Score          *float64 `json:"score"`
+		} `json:"results"`
+		Scores []*float64 `json:"scores"`
+	}
+	payload := map[string]any{
+		"model":            r.external.provider.ExternalModel,
+		"query":            q,
+		"documents":        documents,
+		"return_documents": false,
+	}
+	err := r.external.request(ctx, "/rerank", payload, 0, &raw)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "timeout"
+		}
+		if strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "503") {
+			return nil, "busy"
+		}
+		if strings.Contains(err.Error(), "预算") {
+			return nil, "budget"
+		}
+		return nil, "offline"
+	}
+	if s.cfg.active.Load().ranker != r {
+		return nil, "invalid"
+	}
+	scores := make([]float64, len(documents))
+	filled := make([]bool, len(documents))
+	if len(raw.Results) > 0 {
+		for _, item := range raw.Results {
+			val := item.RelevanceScore
+			if val == nil {
+				val = item.Score
+			}
+			if item.Index < 0 || item.Index >= len(documents) || filled[item.Index] || val == nil || math.IsNaN(*val) || math.IsInf(*val, 0) || *val < 0 || *val > 1 {
+				return nil, "invalid"
+			}
+			scores[item.Index] = *val
+			filled[item.Index] = true
+		}
+		for _, ok := range filled {
+			if !ok {
+				return nil, "invalid"
+			}
+		}
+	} else if len(raw.Scores) == len(documents) {
+		for i, v := range raw.Scores {
+			if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 || *v > 1 {
+				return nil, "invalid"
+			}
+			scores[i] = *v
+		}
+	} else {
+		return nil, "invalid"
+	}
+	if probe {
+		if scores[0] <= scores[1] {
+			return nil, "invalid"
+		}
+		return scores, "ready"
+	}
+	return scores, "applied"
+}
+
 func (s *Store) testReranker(ctx context.Context, r *reranker) error {
 	if r == nil {
-		return errors.New("请先启用并保存本地重排")
+		return errors.New("请先启用并保存重排服务")
 	}
 	_, state := s.rankScores(ctx, r, "中国的首都是哪里？", []string{"中国的首都是北京。", "苹果是一种水果。"}, true)
 	switch state {
 	case "ready":
 		return nil
 	case "busy":
-		return errors.New("本地重排正在处理其他请求")
+		return errors.New("重排服务正在处理其他请求")
+	case "budget":
+		return errors.New("外部模型月预算不足，已暂停重排调用")
 	case "timeout":
-		return errors.New("本地重排测试超时")
+		return errors.New("重排测试超时")
 	case "invalid":
-		return errors.New("本地重排模型或评分不符合预期")
+		return errors.New("重排模型或评分不符合预期")
 	default:
-		return errors.New("本地重排未连接，请检查服务和端口")
+		return errors.New("重排服务未连接，请检查地址、密钥或端口")
 	}
 }
 

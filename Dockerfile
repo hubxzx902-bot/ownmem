@@ -6,8 +6,8 @@ COPY *.go ./
 COPY web ./web
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ownmem .
 
-FROM scratch
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates poppler-utils tzdata
 COPY --from=build /out/ownmem /ownmem
 USER 65532:65532
 ENTRYPOINT ["/ownmem"]

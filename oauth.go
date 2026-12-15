@@ -77,7 +77,7 @@ func (a *mcpAuthorization) prune(now time.Time) {
 // accepting any Bearer key. Only a signed-in browser can grant or revoke access.
 func (a *accessControl) serveAuthorization(w http.ResponseWriter, r *http.Request) bool {
 	path := r.URL.Path
-	origin := "http://" + r.Host
+	origin := a.requestOrigin(r)
 	read := r.Method == http.MethodGet
 	const resourcePrefix = "/.well-known/oauth-protected-resource"
 	switch {
@@ -166,6 +166,25 @@ func loopbackRedirect(raw string) bool {
 		(u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost")
 }
 
+// validRedirectURI allows HTTPS OAuth callbacks (such as ChatGPT/Claude Remote
+// MCP) only when Ownmem is explicitly launched in -public-url cloud HTTPS mode.
+func validRedirectURI(raw string, allowHTTPS bool) bool {
+	if loopbackRedirect(raw) {
+		return true
+	}
+	if !allowHTTPS {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 512 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || strings.ContainsAny(raw, "#%\\") ||
+		u.Path == "/api" || strings.HasPrefix(u.Path, "/api/") ||
+		!strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "/.") || strings.Contains(u.Path, "//") || strings.Contains(u.Path, "..") {
+		return false
+	}
+	return true
+}
+
 func validClientName(s string) bool {
 	return s != "" && utf8.RuneCountInString(s) <= 64 && strings.IndexFunc(s, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
@@ -192,7 +211,7 @@ func (a *mcpAuthorization) register(w http.ResponseWriter, r *http.Request, orig
 		return
 	}
 	for _, redirect := range in.Redirects {
-		if !loopbackRedirect(redirect) || strings.HasPrefix(redirect, origin+"/") {
+		if !validRedirectURI(redirect, a.publicOrigin != "") || strings.HasPrefix(redirect, origin+"/") {
 			authError(w, 400, "invalid_redirect_uri")
 			return
 		}
@@ -257,7 +276,7 @@ func (a *mcpAuthorization) prepare(v url.Values, origin, session string, owner *
 		Session: session, Account: digest(string(owner.Salt)), Expires: time.Now().Add(5 * time.Minute),
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(p.Challenge)
-	if err != nil || len(decoded) != sha256.Size || len(p.Challenge) != 43 || !loopbackRedirect(p.Redirect) ||
+	if err != nil || len(decoded) != sha256.Size || len(p.Challenge) != 43 || !validRedirectURI(p.Redirect, a.publicOrigin != "") ||
 		!strings.HasPrefix(p.Resource, origin+"/") || !mcpResource(strings.TrimPrefix(p.Resource, origin)) {
 		return "", empty
 	}

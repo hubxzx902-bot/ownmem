@@ -18,7 +18,11 @@ import (
 // Pairing takes precedence even if a project still supplies a legacy key.
 // A revoked or stale grant must not fall back to administrative access.
 func clientKey(ctx context.Context, workspace, platform string, port int) (string, error) {
-	if a, err := adapterFor(platform, port); err == nil {
+	return clientKeyForServer(ctx, workspace, platform, "", port)
+}
+
+func clientKeyForServer(ctx context.Context, workspace, platform, server string, port int) (string, error) {
+	if a, err := adapterForServer(platform, server, port); err == nil {
 		key, err := a.access(ctx)
 		if !os.IsNotExist(err) {
 			return key, err
@@ -27,15 +31,26 @@ func clientKey(ctx context.Context, workspace, platform string, port int) (strin
 	if path := os.Getenv("OWNMEM_ACCESS_FILE"); path != "" {
 		return readAccessKey(path)
 	}
+	if server != "" {
+		return "", errors.New("远程服务请先运行 -mcp-login 完成授权或设置 OWNMEM_ACCESS_FILE")
+	}
 	return readAccessKey(filepath.Join(workspace, ".local", "ownmem-client", strconv.Itoa(port), "settings.json"))
 }
 
 // The server uses stateless JSON responses. This adapter lets desktop clients
 // use the private key file without storing credentials in their MCP config.
 func localMCP(workspace, platform string, port int, input io.Reader, output io.Writer) error {
+	return remoteMCP(workspace, platform, "", port, input, output)
+}
+
+func remoteMCP(workspace, platform, server string, port int, input io.Reader, output io.Writer) error {
 	client := loopbackClient(30 * time.Second)
 	defer client.CloseIdleConnections()
-	url := fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
+	origin, _, err := normalizeServerOrigin(server, port)
+	if err != nil {
+		return err
+	}
+	url := origin + "/mcp"
 	switch platform {
 	case "antigravity":
 		url += "/antigravity"
@@ -56,10 +71,10 @@ func localMCP(workspace, platform string, port int, input io.Reader, output io.W
 		}
 		line = withWorkspace(line, cwd)
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		key, err := clientKey(ctx, workspace, platform, port)
+		key, err := clientKeyForServer(ctx, workspace, platform, server, port)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("无法读取 MCP 凭据，请运行 ownmem -mcp-login -mcp-client %s -port %d 或检查 OWNMEM_ACCESS_FILE", platform, port)
+			return fmt.Errorf("无法读取 MCP 凭据，请运行 ownmem -mcp-login -mcp-client %s 或检查 OWNMEM_ACCESS_FILE", platform)
 		}
 		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(line))
 		if err != nil {
@@ -70,7 +85,7 @@ func localMCP(workspace, platform string, port int, input io.Reader, output io.W
 		req.Header.Set("Authorization", "Bearer "+key)
 		resp, err := client.Do(req)
 		if err != nil {
-			return errors.New("无法连接本机 Ownmem")
+			return errors.New("无法连接 Ownmem 服务")
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		resp.Body.Close()
@@ -78,7 +93,7 @@ func localMCP(workspace, platform string, port int, input io.Reader, output io.W
 			return errReauthorize
 		}
 		if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("本机 MCP 请求失败 (HTTP %d)", resp.StatusCode)
+			return fmt.Errorf("MCP 请求失败 (HTTP %d)", resp.StatusCode)
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue

@@ -1,0 +1,72 @@
+# Lightweight Cloud Deployment (1-2 vCPU / 1-2 GB RAM + Automatic HTTPS + Budgeted External APIs).
+# Ownmem Go + SQLite + Int8 vector cache stays under ~150 MiB RAM; no local GPU/Ollama required.
+name: ownmem-cloud
+
+services:
+  ownmem:
+    image: ${OWNMEM_IMAGE:-ownmem:cloud}
+    build:
+      context: ../..
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cpus: 1.0
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 128
+    stop_grace_period: 20s
+    environment:
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 320MiB
+    command:
+      - -container
+      - -port
+      - "17836"
+      - -data
+      - /data
+      - -ollama
+      - ""
+      - -public-url
+      - https://${OWNMEM_DOMAIN:?Set OWNMEM_DOMAIN, e.g. mem.example.com}
+    volumes:
+      - type: bind
+        source: ${OWNMEM_ROOT:-/srv/ownmem}/data
+        target: /data
+      - type: bind
+        source: ${OWNMEM_ROOT:-/srv/ownmem}/tmp
+        target: /tmp
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - ownmem
+    cpus: 0.5
+    mem_limit: 128m
+    memswap_limit: 128m
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      OWNMEM_DOMAIN: ${OWNMEM_DOMAIN:?Set OWNMEM_DOMAIN, e.g. mem.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -38,29 +38,43 @@ function provider(key, p) {
  <button type="button" class="test" data-probe="${key}">测试已保存的连接</button></section>`;
 }
 function reranker(config, status) {
+  const mode = config.mode || (config.enabled ? 'local' : 'off');
   const label = {
     off: '已关闭', idle: '已开启，尚未测试', running: '正在打分', ready: '上次连接测试通过',
-    applied: '上次重排成功', busy: '服务繁忙', offline: '未连接', invalid: '评分无效', timeout: '上次请求超时',
-  }[status.state];
+    applied: '上次重排成功', busy: '服务繁忙', budget: '月预算不足', offline: '未连接', invalid: '评分无效', timeout: '上次请求超时',
+  }[status.state] || status.state;
+  const input = (field, text, hint, type = 'text') =>
+    `<label>${text}<input autocomplete="off" name="reranker-${field}" placeholder="${esc(hint)}" type="${type}" ${type === 'number' ? 'min="0" step="any"' : ''} value="${esc(config[field] || '')}"></label>`;
   return `<section class="model-set" data-feature="reranker">
- <div class="set-title"><strong>${ico('Layers')}本地重排</strong>
+ <div class="set-title"><strong>${ico('Layers')}重排服务</strong>
  <select name="reranker-mode" aria-label="本地重排">
- <option value="off">关闭</option><option value="local" ${config.enabled ? 'selected' : ''}>本机 Qwen3</option>
+ <option value="off" ${mode === 'off' ? 'selected' : ''}>关闭</option>
+ <option value="local" ${mode === 'local' ? 'selected' : ''}>本机 Qwen3</option>
+ <option value="external" ${mode === 'external' ? 'selected' : ''}>外部 API（云端推荐）</option>
  </select></div>
- <p class="help">仅为主动混合检索的模糊问句重排。最多将 15 段短对话或命中片段与问题交给本机服务。自动召回和 Hook 不调用。</p>
+ <p class="help">为主动混合检索的模糊问句重排前 15 条候选。Mac 可用本机 MLX，Linux 云服务器推荐外部重排 API（0 本地内存，计入月预算）。</p>
  <div class="fields" data-mode="local">
  <details class="help rank-setup"><summary>在 Mac 上启动 Qwen3-Reranker-0.6B</summary>
  <p>在项目目录首次准备模型</p><code>sh scripts/reranker/prepare.sh</code>
  <p>需要重排时启动，按 Ctrl+C 停止</p>
  <code>.local/reranker/venv/bin/python scripts/reranker/serve.py --port <span id="rank-port"></span></code></details>
- <p id="rank-vector-off" class="help">向量检索已关闭。可单独测试连接，搜索时不会重排。</p>
  <div class="pair">
  <label>127.0.0.1 端口<input name="reranker-port" type="number" min="1024" max="65535" required value="${config.port}"></label>
- <label>超时（毫秒）<input name="reranker-timeout" type="number" min="100" max="5000" required value="${config.timeout_ms}"></label>
+ <label>超时（毫秒）<input name="reranker-timeout" type="number" min="100" max="10000" required value="${config.timeout_ms}"></label>
  </div>
+ </div>
+ <div class="fields" data-mode="external">
+ <div class="pair">${input('externalBase', 'Base URL', 'https://api.siliconflow.cn/v1')}
+ ${input('externalModel', '模型 ID', 'Qwen/Qwen3-Reranker-0.6B')}</div>
+ <p class="help">兼容标准 /rerank 接口（SiliconFlow / Jina / Cohere / DashScope 等）。</p>
+ ${input('key', 'API Key', config.hasKey ? '已保存，留空不变。更换地址请重新输入' : '密钥保存在本机配置文件', 'password')}
+ ${config.hasKey ? '<label class="check"><input name="reranker-clearKey" type="checkbox">清除已保存的密钥</label>' : ''}
+ <div class="pair">${input('inputRate', '输入单价（元 / 百万 Token）', '按实际费率填写', 'number')}
+ <label>超时（毫秒）<input name="reranker-ext-timeout" type="number" min="100" max="10000" value="${config.timeout_ms || 4000}"></label></div>
+ </div>
+ <p id="rank-vector-off" class="help">向量检索已关闭。可单独测试连接，搜索时不会重排。</p>
  <small id="rerank-status" class="help" role="status">已保存的配置 · ${label}${status.ms ? ' · ' + status.ms + ' 毫秒' : ''}${status.state === 'applied' ? ' · ' + status.candidates + ' 条' : ''}</small>
  <p class="help">服务繁忙、超时或不可用时沿用原排序。</p>
- </div>
  <button type="button" class="test" data-probe="reranker">测试已保存的连接</button></section>`;
 }
 function connectors(data) {
@@ -119,10 +133,26 @@ function grantRows(items) {
   }).join('');
 }
 
-function automation({ bindings, jobs, failed }) {
+function automation({ bindings, jobs, failed }, health, events) {
   const toggle = (i, k, label, on) =>
     `<label class="check"><input type="checkbox" name="w${i}-${k}" ${on ? 'checked' : ''}>${label}</label>`;
-  return `<div class="fields"><p class="help">仅绑定工作区会处理 Hook，不扫描其他项目。客户端还需要信任并加载 Hook。自动提炼只用本地模型。</p>
+  const eventLabels = {
+    auto_add: '自动新增', auto_reinforce: '证据印证', auto_promote: '自动升为已确认',
+    auto_supersede: '自动替换旧结论', conflict: '与锁定项冲突', auto_dedupe: '重复合并',
+  };
+  const eventList = (events || []).slice(0, 12).map((ev) => `<div class="recent">
+    <div><b>${esc(eventLabels[ev.action] || ev.action)}${ev.topic ? ' · ' + esc(ev.topic) : ''}</b>
+    <small>${esc(ev.project)}${ev.statement ? ' · ' + esc(ev.statement.slice(0, 60)) : ''}${ev.reason ? '（' + esc(ev.reason) + '）' : ''}</small></div>
+    ${ev.reverted ? '<small>已撤销</small>' : `<button type="button" class="test" data-revert="${ev.id}">撤销</button>`}
+  </div>`).join('');
+  return `<div class="fields"><p class="help">支持本地 Hook 与跨设备增量同步（<code>ownmem -sync</code>）。开启「自动整理与乐观合并」后，新记忆可自动生效并支持下方一键撤销。</p>
+ ${health ? `<section class="model-set"><h3>记忆健康度与长期维护</h3>
+  <p class="help">热记忆 ${health.memories_hot} · 冷层 ${health.memories_cold} · 已归档 ${health.memories_archived}；已确认 ${health.insights_confirmed}（锁定 ${health.insights_locked}）· 自动整理 ${health.insights_inferred} · 待核对 ${health.insights_candidate} · 过时 ${health.insights_stale}</p>
+  <p class="help">语义索引：${health.insights_embedded} / ${health.insights_active} 条活跃结论已向量化 · Int8 内存缓存 ${health.vector_cache_items} 条（${health.vector_cache_kb} KB）</p>
+  <p class="help">本次运行：Hook 命中 ${health.hook_hits}/${health.hook_calls}（语义 ${health.hook_semantic_hits}）· 自动召回 ${health.auto_recall_hits}/${health.auto_recall_calls}（语义 ${health.auto_semantic_hits}）· 自动整理 ${health.consolidate_runs} 次</p>
+  <button type="button" class="test" id="run-compact">立即运行冷热归档与简报刷新</button>
+  <small id="compact-status" class="help" role="status"></small></section>` : ''}
+ ${eventList ? `<section class="model-set"><h3>近期自动变更（支持一键回滚）</h3><div id="event-list">${eventList}</div></section>` : ''}
  ${
    bindings
      .map(
@@ -130,7 +160,7 @@ function automation({ bindings, jobs, failed }) {
  <label>别名<input name="w${i}-aliases" maxlength="400" value="${esc(w.aliases)}" placeholder="用逗号分隔"></label>
  ${toggle(i, 'recall', '按项目自动召回', w.recall)}
  ${toggle(i, 'capture', '对话结束后采集', w.capture)}
- ${toggle(i, 'extract', '异步生成候选记忆', w.extract)}
+ ${toggle(i, 'extract', '异步整理结构化记忆', w.extract)}
  <small class="help">${esc(w.result || '尚未收到采集事件')} ${w.event_at ? new Date(w.event_at).toLocaleString('zh-CN') : ''}</small></section>`,
      )
      .join('') || '<p>没有绑定的工作区。请先运行项目安装命令。</p>'
@@ -138,8 +168,12 @@ function automation({ bindings, jobs, failed }) {
  <p class="help">待处理 ${jobs - failed} · 失败 ${failed}。锁定和核对请打开左侧「结构化记忆」。</p></div>`;
 }
 export async function settings() {
-  const auto = await api('automation');
-  const data = await api('settings');
+  const [auto, data, health, events] = await Promise.all([
+    api('automation'),
+    api('settings'),
+    api('health/memory').catch(() => null),
+    api('insights/events?limit=12').catch(() => []),
+  ]);
   const config = data.settings;
   modal.className = 'preferences';
   modal.innerHTML = `<form autocomplete="off">
@@ -149,13 +183,14 @@ export async function settings() {
  <div data-pane="models" class="fields">
  <p class="help">${st.facets.all} 条未归档记忆 · ${st.facets.ready} / ${st.facets.parts} 个片段已向量化</p>
  ${actions.map((key) => provider(key, config[key])).join('')}
+ <label class="check"><input type="checkbox" name="autoConsolidate" ${config.autoConsolidate ? 'checked' : ''}>启用自动整理与乐观合并（允许后台使用已配置的本地或外部内容整理模型自动写入生效记忆、印证升级与替换未锁定旧结论，所有变更可一键撤销）</label>
  ${reranker(config.reranker, data.rerank_status)}
  <div class="pair"><label>每月外部预算（元）<input type="number" name="monthly" min="0" max="100000" step="0.01" value="${config.monthly}"></label>
  <label>本月估算费用（元）<output>${Number(data.spent).toFixed(4)}</output></label></div>
  <p class="help">按设置的单价预留费用，超出预算不再发起请求。外部连接测试也会产生用量。密钥单独存放在本机 settings.json，备份不包含密钥。</p>
  </div>
  <div data-pane="sources" hidden>${connectors(data)}</div>
- <div data-pane="auto" hidden>${automation(auto)}</div>
+ <div data-pane="auto" hidden>${automation(auto, health, events)}</div>
  <div data-pane="grants" hidden>${grantPanel()}</div>
  </div>
  <p role="alert" id="failure"></p>
@@ -193,13 +228,23 @@ export async function settings() {
       el.querySelectorAll('[data-mode]').forEach((t) => (t.hidden = t.dataset.mode !== mode));
       el.querySelector('[data-probe]').hidden = mode === 'off';
     });
-    const disabled = field('reranker-mode').value === 'off';
-    field('reranker-port').disabled = field('reranker-timeout').disabled = disabled;
-    $('#rank-vector-off').hidden = field('embedding-mode').value !== 'off';
+    const rMode = field('reranker-mode').value;
+    const savedMode = config.reranker.mode || (config.reranker.enabled ? 'local' : 'off');
+    field('reranker-port').disabled = field('reranker-timeout').disabled = rMode !== 'local';
+    $('#rank-vector-off').hidden = field('embedding-mode').value !== 'off' || rMode === 'off';
     $('#rank-port').textContent = field('reranker-port').value;
     const probe = form.querySelector('[data-probe=reranker]');
-    probe.disabled = !config.reranker.enabled || Number(field('reranker-port').value) !== config.reranker.port ||
-      Number(field('reranker-timeout').value) !== config.reranker.timeout_ms;
+    const changed =
+      rMode !== savedMode ||
+      (rMode === 'local' &&
+        (Number(field('reranker-port').value) !== config.reranker.port ||
+          Number(field('reranker-timeout').value) !== config.reranker.timeout_ms)) ||
+      (rMode === 'external' &&
+        ((field('reranker-externalBase')?.value || '') !== (config.reranker.externalBase || '') ||
+          (field('reranker-externalModel')?.value || '') !== (config.reranker.externalModel || '') ||
+          Boolean(field('reranker-key')?.value) ||
+          Number(field('reranker-ext-timeout')?.value) !== config.reranker.timeout_ms));
+    probe.disabled = !config.reranker.enabled || changed;
     probe.textContent = probe.disabled ? '保存设置后可测试连接' : '测试已保存的连接';
   };
   let busy = false;
@@ -266,6 +311,33 @@ export async function settings() {
       }
       return;
     }
+    if (b.id === 'run-compact') {
+      busy = b.disabled = true;
+      const out = $('#compact-status');
+      out.textContent = '整理中…';
+      try {
+        const rep = await api('maintenance/compact', 'POST', {});
+        out.textContent = `完成：冷归档 ${rep.cold_demoted} · 去重合并 ${rep.deduplicated} · 标记过时 ${rep.stale_marked} · 更新简报 ${rep.briefs_updated}`;
+      } catch (err) {
+        out.textContent = err.message;
+      } finally {
+        busy = b.disabled = false;
+      }
+      return;
+    }
+    if (b.dataset.revert) {
+      busy = b.disabled = true;
+      try {
+        await api('insights/events/' + encodeURIComponent(b.dataset.revert) + '/revert', 'POST', {});
+        b.replaceWith(Object.assign(document.createElement('small'), { textContent: '已撤销' }));
+        notify('已撤销该自动变更');
+      } catch (err) {
+        $('#failure').textContent = err.message;
+      } finally {
+        busy = false;
+      }
+      return;
+    }
     if (b.dataset.copy) {
       await copyText(b.dataset.copy);
       b.setAttribute('title', '已复制');
@@ -294,10 +366,36 @@ export async function settings() {
     if (busy || !form.querySelector('[data-pane=grants]').hidden) return;
     busy = true;
     const values = Object.fromEntries(new FormData(form));
-    const payload = { monthly: Number(values.monthly), inbox: !!values.inbox, confirm: !!values.confirm };
-    payload.reranker = values['reranker-mode'] === 'local'
-      ? { enabled: true, port: Number(values['reranker-port']), timeout_ms: Number(values['reranker-timeout']) }
-      : { ...config.reranker, enabled: false };
+    const payload = {
+      monthly: Number(values.monthly),
+      inbox: !!values.inbox,
+      autoConsolidate: !!values.autoConsolidate,
+      confirm: !!values.confirm,
+    };
+    const rMode = values['reranker-mode'];
+    if (rMode === 'local') {
+      payload.reranker = {
+        ...config.reranker,
+        mode: 'local',
+        enabled: true,
+        port: Number(values['reranker-port']),
+        timeout_ms: Number(values['reranker-timeout']),
+      };
+    } else if (rMode === 'external') {
+      payload.reranker = {
+        ...config.reranker,
+        mode: 'external',
+        enabled: true,
+        timeout_ms: Number(values['reranker-ext-timeout'] || 4000),
+        externalBase: values['reranker-externalBase'] || '',
+        externalModel: values['reranker-externalModel'] || '',
+        key: values['reranker-key'] || '',
+        clearKey: !!values['reranker-clearKey'],
+        inputRate: Number(values['reranker-inputRate'] || 0),
+      };
+    } else {
+      payload.reranker = { ...config.reranker, mode: 'off', enabled: false };
+    }
     for (const key of actions) {
       const v = (attr) => values[key + '-' + attr] || '';
       payload[key] = {

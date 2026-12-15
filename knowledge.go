@@ -34,31 +34,39 @@ END;
 `
 
 type Insight struct {
-	Count          int    `json:"count"`
-	MessageAt      string `json:"message_at,omitempty"`
-	ConversationAt string `json:"conversation_at,omitempty"`
-	TimeSource     string `json:"time_source,omitempty"`
-	RawSaved       string `json:"source_saved,omitempty"`
-	Channel        string `json:"channel,omitempty"`
-	Writer         string `json:"writer,omitempty"`
-	ID             string `json:"id"`
-	Memory         string `json:"memory"`
-	Type           string `json:"type"`
-	Topic          string `json:"topic"`
-	Statement      string `json:"statement"`
-	Status         string `json:"status"`
-	Locked         bool   `json:"locked"`
-	Supersedes     string `json:"supersedes,omitempty"`
-	Start          int    `json:"start_seq"`
-	End            int    `json:"end_seq"`
-	Valid          bool   `json:"valid"`
-	Origin         string `json:"origin"`
-	Saved          string `json:"saved"`
-	Scope          string `json:"scope"`
-	Project        string `json:"project"`
-	Source         string `json:"source"`
-	Role           string `json:"role"`
-	Title          string `json:"title"`
+	Count          int     `json:"count"`
+	MessageAt      string  `json:"message_at,omitempty"`
+	ConversationAt string  `json:"conversation_at,omitempty"`
+	TimeSource     string  `json:"time_source,omitempty"`
+	RawSaved       string  `json:"source_saved,omitempty"`
+	Channel        string  `json:"channel,omitempty"`
+	Writer         string  `json:"writer,omitempty"`
+	ID             string  `json:"id"`
+	Memory         string  `json:"memory"`
+	Type           string  `json:"type"`
+	Topic          string  `json:"topic"`
+	Statement      string  `json:"statement"`
+	Status         string  `json:"status"`
+	Locked         bool    `json:"locked"`
+	Supersedes     string  `json:"supersedes,omitempty"`
+	Start          int     `json:"start_seq"`
+	End            int     `json:"end_seq"`
+	Valid          bool    `json:"valid"`
+	Origin         string  `json:"origin"`
+	Saved          string  `json:"saved"`
+	Scope          string  `json:"scope"`
+	Project        string  `json:"project"`
+	Source         string  `json:"source"`
+	Role           string  `json:"role"`
+	Title          string  `json:"title"`
+	Confidence     float64 `json:"confidence,omitempty"`
+	SupportCount   int     `json:"support_count,omitempty"`
+	LastVerifiedAt string  `json:"last_verified_at,omitempty"`
+	AccessCount    int     `json:"access_count,omitempty"`
+	LastAccessedAt string  `json:"last_accessed_at,omitempty"`
+	AutoAction     string  `json:"auto_action,omitempty"`
+	Stale          bool    `json:"stale,omitempty"`
+	vectorKey      string
 }
 type InsightInput struct {
 	Type       string `json:"type"`
@@ -74,7 +82,9 @@ type InsightInput struct {
 
 const selectInsight = `SELECT i.id,i.memory,i.kind,i.topic,i.statement,i.status,i.locked,coalesce(i.supersedes,''),i.start_seq,i.end_seq,i.valid,i.origin,i.saved,i.scope,m.project,m.source,coalesce(json_extract(CAST(m.body AS TEXT),'$['||i.end_seq||'].role'),''),m.title,
 coalesce(json_extract(CAST(m.body AS TEXT),'$['||i.end_seq||'].at'),(SELECT r.at FROM restored_times r WHERE r.memory=m.id AND r.digest=m.digest AND r.seq=i.end_seq),''),
-m.at,m.time_source,m.saved,m.channel,m.writer,m.count FROM insights i JOIN memories m ON i.memory=m.id WHERE `
+m.at,m.time_source,m.saved,m.channel,m.writer,m.count,
+i.confidence,i.support_count,i.last_verified_at,i.access_count,i.last_accessed_at,i.auto_action,i.stale,i.vector_key
+FROM insights i JOIN memories m ON i.memory=m.id WHERE `
 
 type queryer interface {
 	Query(string, ...any) (*sql.Rows, error)
@@ -89,7 +99,8 @@ func insights(q queryer, where string, args ...any) ([]Insight, error) {
 	out := []Insight{}
 	for rows.Next() {
 		var x Insight
-		if err = rows.Scan(&x.ID, &x.Memory, &x.Type, &x.Topic, &x.Statement, &x.Status, &x.Locked, &x.Supersedes, &x.Start, &x.End, &x.Valid, &x.Origin, &x.Saved, &x.Scope, &x.Project, &x.Source, &x.Role, &x.Title, &x.MessageAt, &x.ConversationAt, &x.TimeSource, &x.RawSaved, &x.Channel, &x.Writer, &x.Count); err != nil {
+		if err = rows.Scan(&x.ID, &x.Memory, &x.Type, &x.Topic, &x.Statement, &x.Status, &x.Locked, &x.Supersedes, &x.Start, &x.End, &x.Valid, &x.Origin, &x.Saved, &x.Scope, &x.Project, &x.Source, &x.Role, &x.Title, &x.MessageAt, &x.ConversationAt, &x.TimeSource, &x.RawSaved, &x.Channel, &x.Writer, &x.Count,
+			&x.Confidence, &x.SupportCount, &x.LastVerifiedAt, &x.AccessCount, &x.LastAccessedAt, &x.AutoAction, &x.Stale, &x.vectorKey); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -174,8 +185,8 @@ func checkInsight(in *InsightInput, m Memory) error {
 	if in.Status == "" {
 		in.Status = "candidate"
 	}
-	if in.Status != "confirmed" && in.Status != "candidate" {
-		return errors.New("状态必须为 confirmed 或 candidate")
+	if in.Status != "confirmed" && in.Status != "inferred" && in.Status != "candidate" {
+		return errors.New("状态必须为 confirmed、inferred 或 candidate")
 	}
 	if in.Locked && in.Status != "confirmed" {
 		return errors.New("请先确认再锁定")
@@ -218,11 +229,19 @@ func putInsight(tx *sql.Tx, m Memory, in InsightInput, origin string) (string, e
 		if err != nil {
 			return "", err
 		}
-	} else if in.Supersedes != "" {
+	} else if in.Supersedes != "" && in.Status != "inferred" {
 		return "", errors.New("候选记忆不能覆盖已有结论")
 	}
-	_, err = tx.Exec(`INSERT INTO insights(id,memory,kind,topic,statement,status,locked,supersedes,start_seq,end_seq,anchor,origin,saved,scope)
- VALUES(?,?,?,?,?,?,?,nullif(?,''),?,?,?,?,?,?)`, id, m.ID, in.Type, in.Topic, in.Statement, in.Status, in.Locked, in.Supersedes, in.Start, in.End, anchor, origin, stamp(), in.Scope)
+	now := stamp()
+	conf := 1.0
+	if in.Status == "inferred" {
+		conf = 0.72
+	} else if in.Status == "candidate" {
+		conf = 0.55
+	}
+	vkey := insightVectorKey(in.Topic, in.Statement)
+	_, err = tx.Exec(`INSERT INTO insights(id,memory,kind,topic,statement,status,locked,supersedes,start_seq,end_seq,anchor,origin,saved,scope,confidence,support_count,last_verified_at,vector_key)
+ VALUES(?,?,?,?,?,?,?,nullif(?,''),?,?,?,?,?,?,?,1,?,?)`, id, m.ID, in.Type, in.Topic, in.Statement, in.Status, in.Locked, in.Supersedes, in.Start, in.End, anchor, origin, now, in.Scope, conf, now, vkey)
 	return id, err
 }
 
@@ -359,8 +378,8 @@ func (s *Store) review(id string, r Review) error {
 		}
 		switch r.Action {
 		case "confirm":
-			if x.Status != "candidate" || !x.Valid {
-				return errors.New("只能确认依据仍有效的候选记忆")
+			if (x.Status != "candidate" && x.Status != "inferred") || !x.Valid {
+				return errors.New("只能确认依据仍有效的候选或自动整理记忆")
 			}
 			in := InsightInput{Type: x.Type, Topic: x.Topic, Statement: x.Statement, Start: x.Start, End: x.End, Supersedes: r.Supersedes, Status: "confirmed", Scope: x.Scope}
 			m, e := readMemory(tx, x.Memory)
@@ -373,7 +392,8 @@ func (s *Store) review(id string, r Review) error {
 			if e = settleTopic(tx, m.Project, id, &in, "manual"); e != nil {
 				return e
 			}
-			_, err = tx.Exec("UPDATE insights SET status='confirmed',supersedes=nullif(?,''),saved=?,origin='reviewed' WHERE id=?", r.Supersedes, stamp(), id)
+			now := stamp()
+			_, err = tx.Exec("UPDATE insights SET status='confirmed',supersedes=nullif(?,''),saved=?,last_verified_at=?,confidence=1.0,stale=0,origin='reviewed' WHERE id=?", r.Supersedes, now, now, id)
 		case "reject":
 			_, err = tx.Exec("UPDATE insights SET status='rejected' WHERE id=?", id)
 		case "lock", "unlock":

@@ -42,9 +42,11 @@ type Meta struct {
 	Writer     string   `json:"writer,omitempty"`
 	URL        string   `json:"url"`
 	File       string   `json:"file,omitempty"`
-	Favorite   bool     `json:"favorite"`
-	Archived   bool     `json:"archived"`
-	Count      int      `json:"count"`
+	Favorite    bool     `json:"favorite"`
+	Archived    bool     `json:"archived"`
+	Count       int      `json:"count"`
+	Tier        string   `json:"tier,omitempty"`
+	AccessCount int      `json:"access_count,omitempty"`
 }
 
 type Memory struct {
@@ -60,10 +62,17 @@ type Memory struct {
 }
 
 type Store struct {
-	db  *sql.DB
-	cfg controls
+	db      *sql.DB
+	cfg     controls
+	vcache  *vectorCache
+	metrics *runtimeMetrics
 	// Review, reassignment and lock changes can leave counts and saved times unchanged.
 	libraryRevision atomic.Uint64
+	vectorRevision  atomic.Uint64
+}
+
+func (s *Store) cacheRev() uint64 {
+	return s.libraryRevision.Load() ^ (s.vectorRevision.Load() << 17)
 }
 
 const schema = `
@@ -127,7 +136,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	// A single connection keeps sqlite pragmas and write order deterministic.
 	db.SetMaxOpenConns(1)
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 5 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 6 {
 		err = errors.New("数据库版本较新，请升级应用后再打开")
 	}
 	if err == nil {
@@ -145,11 +154,14 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	if err == nil && v < 5 {
 		err = initTimeline(db)
 	}
+	if err == nil && v < 6 {
+		err = initV6(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, vcache: newVectorCache(), metrics: &runtimeMetrics{}}
 	if err = s.loadSettings(path, engine); err != nil {
 		db.Close()
 		return nil, err
@@ -394,11 +406,11 @@ func reindex(tx *sql.Tx, m *Memory) error {
 	return err
 }
 
-const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer"
+const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer,tier,access_count"
 
 func (m *Meta) scan(row interface{ Scan(...any) error }, more ...any) error {
 	var tags string
-	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer}
+	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer, &m.Tier, &m.AccessCount}
 	if err := row.Scan(append(cols, more...)...); err != nil {
 		return err
 	}
@@ -484,7 +496,7 @@ func (s *Store) edit(id string, e Edit) error {
 }
 
 func (s *Store) remove(id string) error {
-	return s.transact(func(tx *sql.Tx) error {
+	err := s.transact(func(tx *sql.Tx) error {
 		var source string
 		if err := tx.QueryRow("SELECT source FROM memories WHERE id=?", id).Scan(&source); err != nil {
 			return err
@@ -497,6 +509,10 @@ func (s *Store) remove(id string) error {
 		_, err := tx.Exec("DELETE FROM memories WHERE id=?", id)
 		return err
 	})
+	if err == nil {
+		s.vcache.invalidate()
+	}
+	return err
 }
 
 func (s *Store) backup(path string) error {

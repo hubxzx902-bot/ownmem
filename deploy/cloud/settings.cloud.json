@@ -1,0 +1,32 @@
+{
+  "embedding": {
+    "mode": "off",
+    "base": "http://127.0.0.1:11434",
+    "model": "qwen3-embedding:0.6b-q8_0",
+    "externalBase": "https://api.siliconflow.cn/v1",
+    "externalModel": "Qwen/Qwen3-Embedding-0.6B",
+    "inputRate": 0.07,
+    "outputRate": 0
+  },
+  "reranker": {
+    "enabled": false,
+    "mode": "off",
+    "port": 17838,
+    "timeout_ms": 4000,
+    "externalBase": "https://api.siliconflow.cn/v1",
+    "externalModel": "Qwen/Qwen3-Reranker-0.6B",
+    "inputRate": 0.07
+  },
+  "summary": {
+    "mode": "off",
+    "base": "http://127.0.0.1:11434",
+    "model": "qwen3:4b",
+    "externalBase": "https://api.deepseek.com/v1",
+    "externalModel": "deepseek-chat",
+    "inputRate": 2,
+    "outputRate": 8
+  },
+  "monthly": 10,
+  "inbox": false,
+  "autoConsolidate": true
+}

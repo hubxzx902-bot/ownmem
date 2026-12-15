@@ -34,20 +34,51 @@ type adapterCredentials struct {
 	Expires  int64  `json:"expires_at"`
 }
 
+func normalizeServerOrigin(server string, port int) (origin, bucket string, err error) {
+	server = strings.TrimRight(strings.TrimSpace(server), "/")
+	if server == "" {
+		if port < 1 || port > 65535 {
+			return "", "", errors.New("无效的本机端口")
+		}
+		p := strconv.Itoa(port)
+		return "http://127.0.0.1:" + p, p, nil
+	}
+	u, err := url.Parse(server)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", "", errors.New("无效的 Ownmem 服务地址")
+	}
+	isLocal := u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1"
+	if u.Scheme != "https" && !(u.Scheme == "http" && isLocal) {
+		return "", "", errors.New("远程服务地址必须使用 https://")
+	}
+	origin = u.Scheme + "://" + u.Host
+	if u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" {
+		return origin, u.Port(), nil
+	}
+	return origin, "remote-" + digest(origin)[:12], nil
+}
+
 func adapterFor(platform string, port int) (adapterAuth, error) {
-	if port < 1 || port > 65535 || (platform != "codex" && platform != "antigravity") {
+	return adapterForServer(platform, "", port)
+}
+
+func adapterForServer(platform, server string, port int) (adapterAuth, error) {
+	if platform != "codex" && platform != "antigravity" {
+		return adapterAuth{}, errors.New("无效的本机端口或 MCP 客户端")
+	}
+	origin, bucket, err := normalizeServerOrigin(server, port)
+	if err != nil {
 		return adapterAuth{}, errors.New("无效的本机端口或 MCP 客户端")
 	}
 	root, err := os.UserConfigDir()
 	if err != nil || !filepath.IsAbs(root) {
 		return adapterAuth{}, errors.New("无法确定 Ownmem 客户端凭据目录")
 	}
-	origin := "http://127.0.0.1:" + strconv.Itoa(port)
 	resource := origin + "/mcp"
 	if platform == "antigravity" {
 		resource += "/antigravity"
 	}
-	path := filepath.Join(root, "Ownmem", "mcp", strconv.Itoa(port), platform, "settings.json")
+	path := filepath.Join(root, "Ownmem", "mcp", bucket, platform, "settings.json")
 	return adapterAuth{origin, resource, path}, nil
 }
 

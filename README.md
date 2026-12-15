@@ -9,9 +9,9 @@
 - **可控生命周期**：支持锁定防覆盖、显式替代关系（`supersedes`）、归档退出召回、彻底删除并阻止旧导出包回流。
 
 **文档导航**
-- [系统架构与模块说明](docs/architecture.md) · [多平台采集与模型接入](docs/sources.md) · [需求范围与后续计划](docs/requirements.md)
-- [可选本机重排](docs/reranker.md) · [本地验收记录](docs/verification.md) · [召回评测](benchmark/README.md) · [Lightsail 私网部署](deploy/lightsail/README.md)
-- [Codex / Antigravity 开发与使用规范](AGENTS.md) · [合成样本](examples/conversations.json)
+- [系统架构与模块说明](docs/architecture.md) · [组件选型与分平台方案](docs/platforms.md) · [多平台采集与模型接入](docs/sources.md) · [需求范围与后续计划](docs/requirements.md)
+- [可选重排（本机 MLX / 云端 API）](docs/reranker.md) · [云端轻核心部署（1–2 GB RAM）](deploy/cloud/README.md) · [Lightsail 私网部署](deploy/lightsail/README.md)
+- [本地验收记录](docs/verification.md) · [召回评测](benchmark/README.md) · [Codex / Antigravity 开发与使用规范](AGENTS.md) · [合成样本](examples/conversations.json)
 
 ---
 

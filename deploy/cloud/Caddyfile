@@ -1,0 +1,6 @@
+{$OWNMEM_DOMAIN} {
+	encode gzip
+	reverse_proxy ownmem:17836 {
+		header_up Host {host}
+	}
+}

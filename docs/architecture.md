@@ -11,8 +11,8 @@
 3. **原文与衍生严格分层**：
    - 原始消息存于 `memories.body`（JSON 数组），结构化结论存于 `insights` 并锚定到 `(memory, start_seq, end_seq, anchor)`。
    - 触发器 `recheck_evidence` 在 `memories.body` 更新时自动将关联 `insights.valid` 置 0；`invalidate_summary` 自动清除过期摘要。
-   - 用户显式 `confirmed` 与 `locked` 项优先级最高，模型提炼结果只能写入 `candidate`，绝不静默升级为当前结论。
-4. **不做内置聊天，默认本机闭环**：所有 HTTP 接口限定回环 Host/Origin（仅放行固定扩展 ID 对 `/api/clip` 的 CORS）；Hook 调用禁止访问外部网络或模型推理，且所有异常均 fail-open 返回空 JSON `{}`。
+   - 用户显式 `confirmed` 与 `locked` 项优先级最高；开启 `autoConsolidate` 时，后台上下文感知整理可写入 `inferred`、跨会话二次印证晋升 `confirmed` 或替换未锁定旧项，遇 `locked` 转为 `candidate` 冲突，并全程记入 `insight_events` 支持一键回滚。
+4. **不做内置聊天，默认本机闭环，支持显式云端 HTTPS**：默认限定回环 Host/Origin；显式启动 `-public-url https://<域名>` 时放行该唯一可信域名与远程 OAuth 回调。Hook 路径仅查活跃结构化条目及其轻量内存向量缓存，所有异常均 fail-open 返回 `{}`。
 5. **删除防回流**：删除记录写入 `removed(id)` 墓碑表，旧导出包重复导入同一 ID 时自动跳过；孤立二进制附件通过 `asset_links` 的 `clear_blob` 触发器自动回收。
 
 ---
@@ -51,17 +51,19 @@
 | [index.go](../index.go) | 片段切分与缓存向量复用（`vectors` 表） |
 | [query.go](../query.go) | 中文短语切分、FTS5 查询构建与关键词规范化 |
 | [embedding.go](../embedding.go) | 本地 Ollama 与外部 OpenAI 兼容 `/embeddings` 客户端、后台批量补齐协程（`indexLoop`） |
-| [search.go](../search.go) | FTS5 关键词检索 + 向量余弦检索 + 按会话去重与 RRF 融合排序、结构化结论直出与原文锚点定位 |
-| [reranker.go](../reranker.go) | 可选本机 `Qwen3-Reranker-0.6B` 客户端（固定 `127.0.0.1:<port>`、单并发、严格触发条件与静默回退原排序） |
-| [recall.go](../recall.go) | MCP `memory_search` 证据装配（`manual` / `auto` 模式分级门槛、敏感过滤、`user_reply_link` 关联、`<ownmem-evidence>` 块生成与意图门控） |
+| [search.go](../search.go)、[vector_cache.go](../vector_cache.go) | FTS5 关键词检索 + Int8 量化内存向量缓存余弦检索 + RRF 融合 + 生命周期衰减/替代惩罚排序 + 原文锚点定位 |
+| [reranker.go](../reranker.go) | 可选重排客户端：支持本机 `Qwen3-Reranker-0.6B`（`127.0.0.1:<port>`）与预算受控的外部 `/rerank` API，单并发、失败静默回退原排序 |
+| [recall.go](../recall.go) | MCP `memory_search` 证据装配（`manual` / `auto` 分级门槛、`insights` 小表语义召回 + 对比词/属性防误触护栏、`user_reply_link` 关联、`<ownmem-evidence>` 块生成） |
 
-### 2.4 结构化记忆、项目概览与自动化接入
+### 2.4 结构化记忆、生命周期与自动化接入
 | 文件 | 职责 |
 | --- | --- |
 | [knowledge.go](../knowledge.go) | 结构化结论（`insights` 表）创建、核对（confirm/reject/lock/unlock）、带替代关系的显式修订、证据锚点校验与 `knowledge_jobs` 队列 |
-| [derive.go](../derive.go) | 后台本地模型异步提炼协程（`knowledgeLoop`），仅允许本地模型运行，产出 `candidate` 留待人工核对 |
+| [derive.go](../derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），支持本地 Ollama 或授权的外部 `/chat/completions` API，对照已有记忆执行 `ADD/REINFORCE/SUPERSEDE/NOOP`，严格保护 `locked` |
+| [lifecycle.go](../lifecycle.go) | Schema v6 迁移、长期维护协程（`lifecycleLoop`：冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、健康度指标与 `insight_events` 一键回滚 |
+| [sync.go](../sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`）与本机多端扫描器（`-sync`，覆盖 Codex、Antigravity、Claude Code） |
 | [library.go](../library.go) | 侧栏筛选维度（`facets` / `filters`）、项目列表、永久删除预览与保留通用经验的事务执行 |
-| [projects.go](../projects.go) | 工作区绑定（`bindings` 表）、别名解析、项目概览聚合与状态追踪（`hook_seen`、`sync_sources`） |
+| [projects.go](../projects.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名解析、项目概览聚合与项目简报（`project_briefs`） |
 | [discussions.go](../discussions.go) | 项目内「相关讨论」分组（按共同主题/标签/标题片段及已有向量余弦相似度 0.82 聚类，不触发推理） |
 | [mcp.go](../mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_save` |
 | [hooks.go](../hooks.go) | `-hook codex|antigravity` 子进程入口、`SessionStart`/`UserPromptSubmit`/`PreInvocation` 零推理快速召回与 `Stop` 事件本地队列落盘 |
@@ -80,22 +82,24 @@
 | `web/capture.html`、`web/extension/*` | 移动端离线采集单页 HTML、Chrome 右键与弹窗收藏扩展 |
 | `scripts/` | 端到端验收脚本（`check_ui.cjs`、`check_codex.py`、`check_automation.py`、`check_summary.py`、`check_reranker.cjs`）、Hook 合并脚本（`configure_hooks.py`）、本地重排服务（`scripts/reranker/`）与 Mac 辅助脚本 |
 | `benchmark/` | 中文合成与 TimlMemBench 公开集离线评测、重排消融与回放工具 |
-| `deploy/lightsail/` | 2 vCPU / 4 GB 私网单机 Compose 模板与架构说明 |
+| `deploy/cloud/`、`deploy/lightsail/` | 1–2C / 1–2 GB 云端轻核心 + Caddy HTTPS + 外部 API 模板，以及 2C4G 私网单机 Compose 模板 |
 
 ---
 
 ## 3. 数据库模型与迁移
 
-当前数据库版本为 `PRAGMA user_version = 5`（见 [store.go](../store.go) `openStore`）。所有升级均为幂等向前迁移，打开更高版本数据库时拒绝降级运行。
+当前数据库版本为 `PRAGMA user_version = 6`（见 [store.go](../store.go) `openStore` 与 [lifecycle.go](../lifecycle.go) `initV6`）。所有升级均为幂等向前迁移，打开更高版本数据库时拒绝降级运行。
 
 | 表名 | 作用 |
 | --- | --- |
-| `memories` | 元数据、消息体 `body`、内容摘要 `digest`、修订戳 `revision`。[`saveMemory`](../store.go) 将消息数组编码成 UTF-8 JSON 后存入 BLOB，未压缩、未做应用层加密。可按[只读查询示例](../README.md#备份与迁移)直接读取原文。 |
-| `parts` + `terms` (FTS5) | 消息切分片段、对应向量与 `unicode61` 全文索引；删除 `parts` 时通过 `drop_terms` 触发器同步清理 FTS |
-| `vectors` | 按 `(key, model)` 缓存的向量复用表，避免重复导入或同文本重复计算 |
+| `memories` | 元数据、消息体 `body`、内容摘要 `digest`、修订戳 `revision`、冷热分层 `tier` 与访问统计（`access_count`/`last_accessed_at`）。[`saveMemory`](../store.go) 将消息数组编码成 UTF-8 JSON 后存入 BLOB，未压缩、未做应用层加密。 |
+| `parts` + `terms` (FTS5) | 消息切分片段、对应向量键与 `unicode61` 全文索引；删除 `parts` 时通过 `drop_terms` 触发器同步清理 FTS |
+| `vectors` | 按 `(key, model)` 缓存的片段与结构化结论向量复用表，查询时加载入 Int8 量化内存缓存（[vector_cache.go](../vector_cache.go)） |
 | `versions` | 同一稳定 ID 历史版本与冲突副本 |
 | `blobs` + `asset_links` | 附件字节内容寻址存储与记忆引用关联；最后引用删除时由 `clear_blob` 自动回收 |
-| `insights` + `knowledge_jobs` | 结构化结论（决定/偏好/目标/经验）、状态（`candidate`/`confirmed`/`rejected`）、`locked`、`supersedes` 替代链、原文锚点与异步提炼队列 |
+| `insights` + `knowledge_jobs` + `insight_events` | 结构化结论（`confirmed`/`inferred`/`candidate`/`superseded`/`rejected`）、`locked`、`supersedes` 替代链、置信度/印证次数/过时状态/向量键、异步整理队列与可一键回滚的自动变更审计日志 |
+| `project_briefs` | 按项目缓存的 L0 工作记忆简报 |
+| `sync_receipts` | 跨设备增量会话同步幂等回执表 |
 | `summaries` | 记忆摘要缓存；正文修改时由 `invalidate_summary` 触发器自动失效 |
 | `removed` | 已彻底删除的稳定 ID 墓碑，防止旧导出包回流 |
 | `bindings` / `hook_seen` / `sync_sources` | 工作区到项目的绑定与开关、单会话 Hook 注入去重记录、自动采集源游标与状态 |
@@ -152,9 +156,9 @@ Codex / Antigravity
 
 ### 业务接口
 
-- **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`GET /api/attachments/{id}`、`GET /api/status`
-- **项目与知识**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/preview`、`POST /api/projects/delete`、`GET /api/insights`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/review`、`POST /api/insights/{id}/revision`、`POST /api/memories/{id}/extract`
-- **自动化与设置**：`GET /api/overview`、`POST /api/recall`、`POST /api/hooks/context`、`GET/PUT /api/automation`、`GET/PUT /api/settings`、`POST /api/settings/test`、`POST/DELETE /api/memories/{id}/summary`
+- **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`GET /api/attachments/{id}`、`GET /api/status`
+- **项目、知识与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/preview`、`POST /api/projects/delete`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/review`、`POST /api/insights/{id}/revision`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`
+- **自动化、同步与设置**：`GET /api/overview`、`POST /api/recall`、`POST /api/hooks/context`、`POST /api/sync/session`、`GET/PUT /api/automation`、`POST /api/bindings`、`GET/PUT /api/settings`、`POST /api/settings/test`、`POST/DELETE /api/memories/{id}/summary`
 - **MCP 端点**：`POST /mcp`（默认归类 Codex）及 `/mcp/{codex,claude,gemini,antigravity,deepseek,chatgpt,notebooklm,other}`
 
 **安全约束**（修改 [main.go](../main.go) 或 [settings.go](../settings.go) 时不可削弱）：

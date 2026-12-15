@@ -49,37 +49,40 @@ const hookClients = {
 function localSetup(name) {
   const client = hookClients[name];
   const platform = name.toLowerCase();
-  const port = location.port || '80';
-  const args = ['-mcp-stdio', '-mcp-client', platform, '-port', port];
+  const isRemote = location.protocol === 'https:';
+  const port = location.port || (isRemote ? '443' : '80');
+  const targetFlags = isRemote ? ['-server', location.origin] : ['-port', port];
+  const targetFlagStr = isRemote ? `-server ${location.origin}` : `-port ${port}`;
+  const args = ['-mcp-stdio', '-mcp-client', platform, ...targetFlags];
   const config = name === 'Codex'
     ? `[mcp_servers.ownmem]
 command = "OWNMEM_BIN"
 args = ${JSON.stringify(args)}`
     : JSON.stringify({ mcpServers: { ownmem: { command: 'OWNMEM_BIN', args } } }, null, 2);
-  const command = `OWNMEM_BIN -hook ${platform} -workspace ROOT -port ${port}`;
+  const command = `OWNMEM_BIN -hook ${platform} -workspace ROOT ${targetFlagStr}`;
   const handler = { type: 'command', command, timeout: 2 };
   const events = ['SessionStart', client.promptEvent, 'Stop'];
   const entry = name === 'Codex' ? { hooks: [handler] } : handler;
   const hooks = Object.fromEntries(events.map((event) => [event, [entry]]));
   const template = name === 'Codex' ? { hooks } : { ownmem: hooks };
+  const syncCmd = `"$OWNMEM_BIN" -sync -mcp-client ${platform} ${targetFlagStr}`;
 
-  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实监听本机 ${port} 端口的 Ownmem 进程、可执行文件 OWNMEM_BIN 和当前 memories.sqlite 所在目录 DATA。不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
+  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实目标 Ownmem 服务（${location.origin}）和本机可执行文件 OWNMEM_BIN。不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
 
 2. 在本机终端运行以下命令。它会复用有效授权，首次连接时打开浏览器，由我在 Ownmem 登录并点「允许访问」。等待命令完成，不代替我点击，不转发授权链接。若旧配置显式指定了 OWNMEM_ACCESS_FILE，先说明冲突并在本项目接入时移除旧引用。不要读取、复制或打印任何凭证。
-"$OWNMEM_BIN" -mcp-login -mcp-client ${platform} -port ${port}
+"$OWNMEM_BIN" -mcp-login -mcp-client ${platform} ${targetFlagStr}
 
-3. 授权成功后，向当前项目合并以下 stdio 配置。将 OWNMEM_BIN 替换为实际绝对路径，按配置格式转义。若已有可用的相同本机转发器，请复用它。不要同时启用两套连接。
+3. 授权成功后，向当前项目合并以下 stdio 配置。将 OWNMEM_BIN 替换为实际绝对路径，按配置格式转义。若已有可用的相同转发器，请复用它。不要同时启用两套连接。
 ${config}
 
-4. 开启当前工作区的自动记忆。PROJECT 首次绑定时使用我指定的项目名，未指定时用项目目录名。下列命令保留原有项目名和别名，并回读 recall、capture、extract 三个开关。项目归属冲突时先确认。
-"$OWNMEM_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT" -keep-binding
+4. 开启当前工作区的自动记忆。PROJECT 首次绑定时使用我指定的项目名，未指定时用项目目录名。${isRemote ? '云端服务请在网页或调用 POST /api/bindings（remote: true）绑定当前工作区路径，并在本机按需运行跨设备增量同步器：\n' + syncCmd : '下列命令保留原有项目名和别名，并回读 recall、capture、extract 三个开关。项目归属冲突时先确认。\n"$OWNMEM_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT" -keep-binding'}
 
 5. 只向当前项目的 ${client.file} 合并以下 JSON。将命令中的 OWNMEM_BIN 和 ROOT 替换为经过 shell 安全转义的实际绝对路径。保留其他 Hook，相同项不重复添加，同名命令冲突时先确认。
 ${JSON.stringify(template)}
 
 6. 只信任并启用本项目这三条 Ownmem Hook，重新加载工作区。${client.review}不要全部信任或绕过审核。若需我在界面操作，请给出具体入口和待确认命令。
 
-7. 验收。核实 SessionStart 启动召回、${client.promptEvent} 按需召回、Stop 每轮结束后自动采集。采集由 Hook 触发，无需调用 memory_save。检查「记忆库设置 → 自动记忆」中的事件时间和新增或更新条数。没有新事件或只显示跳过时，标记入库待验证。候选记忆仅由本地模型异步提炼，留待核对。分别报告 MCP 连接、Hook 生效、采集入库和本地提炼的验证结果。
+7. 验收。核实 SessionStart 启动召回、${client.promptEvent} 按需语义召回、Stop 每轮结束后自动采集（跨设备场景另可运行 ${syncCmd} 覆盖 Codex / Antigravity / Claude Code）。检查「记忆库设置 → 自动记忆」中的健康度、事件时间与新增或更新条数。没有新事件或只显示跳过时，标记入库待验证。分别报告 MCP 连接、Hook 生效、采集入库和自动整理的验证结果。
 
 仅在无法使用本机转发器时使用以下 HTTP 配置。此方式只授权 MCP，不会启用 Hook。`;
 }

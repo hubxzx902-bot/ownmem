@@ -4,6 +4,7 @@ import { $, copyText, esc, ico, shortDate, sourceIcon, st } from './view.js';
 
 const sections = {
   current: '已确认',
+  inferred: '自动整理',
   profile: '偏好与目标',
   discussions: '相关讨论',
   pending: '待核对',
@@ -71,7 +72,11 @@ function statement(items, pending) {
     ${locked ? '<small>已锁定</small>' : ''}
     ${entry.status === 'superseded' ? '<small>已被替代</small>' : ''}
     ${entry.origin === 'rule' ? '<small>从用户原话识别</small>' : ''}
-    ${entry.origin === 'model' ? '<small>本地模型提取</small>' : ''}
+    ${entry.origin === 'model' ? '<small>模型候选提取</small>' : ''}
+    ${entry.origin === 'auto' ? '<small>自动整理生效</small>' : ''}
+    ${entry.origin === 'auto_confirmed' ? '<small>多次独立印证</small>' : ''}
+    ${entry.support_count > 1 ? `<small>${entry.support_count} 次印证</small>` : ''}
+    ${entry.stale ? '<small>可能过时</small>' : ''}
     ${entry.scope === 'global' ? '<small>跨项目偏好</small>' : ''}
     <div class="topic-links">
       <div>${items.map(evidence).join('')}</div>
@@ -112,7 +117,7 @@ function topicBlock(topic, tab) {
       : '';
   const groups = tab === 'current' ? statements(items) : items.map((item) => [item]);
   return `<section class="topic-block"><h3>${esc(topic.name)}</h3>
-    ${Array.from(groups, (g) => statement(g, tab === 'pending')).join('')}${changes}</section>`;
+    ${Array.from(groups, (g) => statement(g, tab === 'pending' || tab === 'inferred')).join('')}${changes}</section>`;
 }
 
 function materials() {
@@ -145,16 +150,18 @@ export function drawOverview(tab = st.projectTab) {
   $('#reader').setAttribute('aria-label', '项目概览');
   const profile = profileTopics();
   const counts = { profile: profile.length, discussions: st.discussions.length };
-  for (const key of ['current', 'pending', 'history'])
+  for (const key of ['current', 'inferred', 'pending', 'history'])
     counts[key] = st.topics.filter((t) => t[key]?.length).length;
   if (!Object.hasOwn(counts, tab) || !counts[tab]) {
     tab = counts.current
       ? 'current'
-      : counts.discussions
-        ? 'discussions'
-        : counts.pending
-          ? 'pending'
-          : 'current';
+      : counts.inferred
+        ? 'inferred'
+        : counts.discussions
+          ? 'discussions'
+          : counts.pending
+            ? 'pending'
+            : 'current';
   }
   st.projectTab = tab;
   const tabs = Object.entries(sections)
@@ -179,8 +186,9 @@ export function drawOverview(tab = st.projectTab) {
           .map((t) => topicBlock(t, tab === 'profile' ? 'current' : tab))
           .join('');
   const hint = {
+    inferred: '由后台自动整理并已参与软召回，可一键确认为正式结论、否定或在设置中撤销。',
     discussions: `根据${st.total > 200 ? '最近保存的 200 条' : '项目内的'}记忆自动归类，仅供查找原文。`,
-    pending: '这些内容尚未确认，请先核对原文。',
+    pending: '这些内容尚未确认（或与已锁定结论冲突），请先核对原文。',
     history: '以下记录已被替代，仅供回顾。',
     profile: '这里只显示本项目已确认的偏好与目标。展开历史变更，可回看每次更新的依据。',
   }[tab];

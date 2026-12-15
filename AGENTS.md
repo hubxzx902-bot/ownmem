@@ -12,10 +12,10 @@
 
 - **不做内置聊天或生成式问答**：Ownmem 只负责原文保存、检索、结构化溯源和 MCP/Hook 输出，不引入聊天对话界面、联网搜索或 Agent 执行面板。
 - **原文与衍生严格分离**：`insights`、`summaries` 和「相关讨论」都只能作为衍生层存在，必须锚定或回链原始消息，不得改写或覆盖原文。
-- **确认态与锁优先**：模型提炼只能产出 `candidate`，不得自动升级为 `confirmed`；用户 `locked` 或已手动确认的结论不得被自动流程覆写。
-- **删除彻底且防回流**：删除操作必须维持 `removed` 墓碑与孤立附件/索引清理语义，确保旧导出包重复导入不会复活已删除条目。
-- **默认本机闭环，零静默外发**：未经用户在设置页显式配置并开启，禁止向任何外部 API 发送原文、查询或元数据；不得放宽本地模式对回环/宿主机地址的限制。
-- **Hook 零推理与 fail-open**：`hooks.go` 与 `/api/hooks/context` 只读取已确认的非模型结构化条目，禁止在 Hook 路径调用向量模型、重排模型、外部网络或全文扫描；任何超时或服务离线都必须快速返回 `{}`，不得阻塞宿主客户端。
+- **确认态与锁优先**：用户 `locked` 或已手动确认的结论不得被自动流程覆写。未开启自动整理时模型仅产出 `candidate`；开启 `autoConsolidate` 后允许上下文感知的增量整理产出 `inferred`（自动生效、带显式标注）、跨会话二次印证晋升 `confirmed` 或替换未锁定旧结论，但撞上 `locked` 必须挂起为 `candidate` 冲突，且所有自动变更必须记录 `insight_events` 支持一键撤销。
+- **删除彻底且防回流**：删除操作必须维持 `removed` 墓碑与孤立附件/索引清理语义，确保旧导出包重复导入或跨设备重放不会复活已删除条目。
+- **默认本机闭环，零静默外发**：未经用户在设置页显式配置并开启，禁止向任何外部 API 发送原文、查询或元数据；默认仅监听回环地址，仅在显式配置 `-public-url https://...` 时放行该唯一可信 HTTPS 域名与远程 OAuth 回调。
+- **Hook 快速失败与 fail-open**：`hooks.go` 与 `/api/hooks/context` 只读取活跃结构化条目（`confirmed` 与 `inferred`）及其小规模内存向量索引（禁止全文扫描或阻塞生成模型），任何超时或服务离线都必须快速返回 `{}`，不得阻塞宿主客户端。
 
 ### 2. 技术栈与代码组织约束
 
@@ -58,7 +58,7 @@
 | Hook / 自动采集 / 工作区绑定 | `make build && python3 scripts/check_automation.py` |
 | MCP 工具契约 / Codex 接入 | 在独立样例库上运行 `python3 scripts/check_codex.py --port <隔离端口> --expect 保留冲突副本` |
 | 检索排序 / 召回逻辑 / 重排器 | `python3 -m unittest discover -s benchmark -v`、`make benchmark`（及按需 `scripts/check_reranker.cjs`） |
-| Docker / 部署模板 | `docker compose config --quiet` 与 `docker compose -f deploy/lightsail/compose.yaml config --quiet` |
+| Docker / 部署模板 | `docker compose config --quiet`、`docker compose -f deploy/lightsail/compose.yaml config --quiet` 与 `OWNMEM_DOMAIN=mem.example.com docker compose -f deploy/cloud/compose.yaml config --quiet` |
 
 ---
 

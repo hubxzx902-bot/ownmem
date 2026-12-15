@@ -55,6 +55,8 @@ type mcpAuthorization struct {
 	pending       map[string]consentRequest
 	codes         map[string]consentRequest
 	limiter       *rate.Limiter
+	publicOrigin  string
+	publicHost    string
 }
 
 func openMCPAuthorization(dir string, owner *ownerRecord) (*mcpAuthorization, error) {
@@ -151,7 +153,7 @@ func matchesDigest(hash, want string) bool {
 
 func (a *mcpAuthorization) authorized(r *http.Request) bool {
 	path := r.URL.Path
-	if r.Method != http.MethodPost || (!mcpResource(path) && path != "/api/hooks/context") {
+	if r.Method != http.MethodPost || (!mcpResource(path) && path != "/api/hooks/context" && path != "/api/sync/session") {
 		return false
 	}
 	raw := bearerToken(r)
@@ -166,8 +168,8 @@ func (a *mcpAuthorization) authorized(r *http.Request) bool {
 		if !matchesDigest(hash, g.AccessHash) || now >= g.AccessUntil || now >= g.Expires {
 			continue
 		}
-		origin := "http://" + r.Host
-		if path == "/api/hooks/context" {
+		origin := requestOriginFor(r, a.publicOrigin, a.publicHost)
+		if path == "/api/hooks/context" || path == "/api/sync/session" {
 			if !hasScope(g.Scope, "hooks") || (g.Resource != origin+"/mcp" && g.Resource != origin+"/mcp/antigravity") {
 				return false
 			}

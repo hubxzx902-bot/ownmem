@@ -33,12 +33,13 @@ type Provider struct {
 	OutputRate    float64 `json:"outputRate"`
 }
 type Settings struct {
-	Embedding Provider       `json:"embedding"`
-	Reranker  RerankSettings `json:"reranker"`
-	Summary   Provider       `json:"summary"`
-	Monthly   float64        `json:"monthly"`
-	Inbox     bool           `json:"inbox"`
-	Confirm   bool           `json:"confirm,omitempty"`
+	Embedding       Provider       `json:"embedding"`
+	Reranker        RerankSettings `json:"reranker"`
+	Summary         Provider       `json:"summary"`
+	Monthly         float64        `json:"monthly"`
+	Inbox           bool           `json:"inbox"`
+	AutoConsolidate bool           `json:"autoConsolidate"`
+	Confirm         bool           `json:"confirm,omitempty"`
 }
 type activeSettings struct {
 	Settings
@@ -73,7 +74,7 @@ func (s *Store) loadSettings(path string, e *Engine) error {
 		local.Mode = "off"
 	}
 	c := Settings{Embedding: local, Summary: Provider{Mode: "local", Base: local.Base, Model: "qwen3:4b"}, Monthly: 10}
-	c.Reranker = RerankSettings{Port: defaultRerankPort, TimeoutMS: defaultRerankTimeout}
+	c.Reranker = RerankSettings{Mode: "off", Port: defaultRerankPort, TimeoutMS: defaultRerankTimeout}
 	data, err := os.ReadFile(filepath.Join(s.cfg.dir, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		s.cfg.active.Store(&activeSettings{Settings: c, vector: e})
@@ -155,19 +156,23 @@ func (s *Store) apply(c Settings, save bool) error {
 	if err := resolveProvider(&c.Summary, old.Summary, true); err != nil {
 		return fmt.Errorf("内容整理 · %w", err)
 	}
+	if err := resolveReranker(&c.Reranker, old.Reranker); err != nil {
+		return fmt.Errorf("重排服务 · %w", err)
+	}
 	p := c.Embedding
 	if save && p.Mode == "external" && p != old.Embedding && !c.Confirm {
 		return errors.New("请确认向外部向量服务发送未归档的文本和搜索词")
 	}
 	c.Confirm = false
-	ranker, err := c.Reranker.configure()
+	next := &activeSettings{Settings: c}
+	ranker, err := c.Reranker.configure(s, next)
 	if err != nil {
 		return err
 	}
-	if prior := s.cfg.active.Load(); prior != nil && prior.Reranker == c.Reranker {
+	if prior := s.cfg.active.Load(); prior != nil && prior.Reranker == c.Reranker && c.Reranker.Mode != "external" {
 		ranker = prior.ranker
 	}
-	next := &activeSettings{Settings: c, ranker: ranker}
+	next.ranker = ranker
 	if p.Mode == "local" {
 		next.vector, err = newEngine(p.Base, p.Model)
 		if err != nil {
@@ -204,6 +209,8 @@ func masked(c Settings) Settings {
 		p.HasKey = p.Key != ""
 		p.Key = ""
 	}
+	c.Reranker.HasKey = c.Reranker.Key != ""
+	c.Reranker.Key = ""
 	return c
 }
 func month() string { return time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01") }

@@ -112,16 +112,17 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 	var keys []string
 	present := map[string]bool{}
 	var texts []string
-	rows, err := s.db.QueryContext(ctx, `SELECT p.vector_key,CASE WHEN p.seq=0 THEN m.title ELSE '' END,p.passage FROM parts p JOIN memories m ON m.id=p.memory
- WHERE m.archived=0 AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=p.vector_key AND v.model=?) ORDER BY p.id DESC LIMIT 64`, e.model)
+	// Prioritize compact active insights first so semantic Hook & auto-recall work immediately.
+	irows, err := s.db.QueryContext(ctx, `SELECT i.vector_key,i.topic,i.statement FROM insights i JOIN memories m ON m.id=i.memory
+ WHERE m.archived=0 AND i.valid=1 AND i.status IN ('confirmed','inferred') AND i.vector_key<>''
+ AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=i.vector_key AND v.model=?) ORDER BY i.rowid DESC LIMIT 16`, e.model)
 	if err != nil {
 		return 0, err
 	}
-	for rows.Next() {
-		var key string
-		var title, p string
-		if err = rows.Scan(&key, &title, &p); err != nil {
-			rows.Close()
+	for irows.Next() {
+		var key, topic, stmt string
+		if err = irows.Scan(&key, &topic, &stmt); err != nil {
+			irows.Close()
 			return 0, err
 		}
 		if present[key] {
@@ -129,17 +130,49 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 		}
 		present[key] = true
 		keys = append(keys, key)
-		if digest(p) != key {
-			p = title + "\n" + p
-		}
-		texts = append(texts, p)
+		texts = append(texts, insightEmbedText(topic, stmt))
 		if len(texts) >= 8 {
 			break
 		}
 	}
-	rows.Close()
-	if len(keys) == 0 || rows.Err() != nil {
-		return 0, rows.Err()
+	irows.Close()
+	if err = irows.Err(); err != nil {
+		return 0, err
+	}
+
+	if len(texts) < 8 {
+		rows, err := s.db.QueryContext(ctx, `SELECT p.vector_key,CASE WHEN p.seq=0 THEN m.title ELSE '' END,p.passage FROM parts p JOIN memories m ON m.id=p.memory
+ WHERE m.archived=0 AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=p.vector_key AND v.model=?) ORDER BY p.id DESC LIMIT 64`, e.model)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var key string
+			var title, p string
+			if err = rows.Scan(&key, &title, &p); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			if present[key] {
+				continue
+			}
+			present[key] = true
+			keys = append(keys, key)
+			if digest(p) != key {
+				p = title + "\n" + p
+			}
+			texts = append(texts, p)
+			if len(texts) >= 8 {
+				break
+			}
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return 0, err
+		}
+	}
+	if len(keys) == 0 {
+		return 0, nil
 	}
 	// Model work must happen outside transactions. Only persist results that still have at least one reference.
 	vecs, err := e.encode(ctx, texts)
@@ -152,11 +185,19 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 	}
 	defer tx.Rollback()
 	for i, key := range keys {
-		if _, err = tx.Exec("INSERT OR IGNORE INTO vectors(key,model,vec) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM parts WHERE vector_key=?)", key, e.model, floats(vecs[i]), key); err != nil {
+		if _, err = tx.Exec(`INSERT OR IGNORE INTO vectors(key,model,vec) SELECT ?,?,?
+ WHERE EXISTS(SELECT 1 FROM parts WHERE vector_key=?) OR EXISTS(SELECT 1 FROM insights WHERE vector_key=?)`, key, e.model, floats(vecs[i]), key, key); err != nil {
 			return 0, err
 		}
 	}
-	return len(keys), tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	for i, key := range keys {
+		s.vcache.put(e.model, key, vecs[i])
+	}
+	s.vectorRevision.Add(1)
+	return len(keys), nil
 }
 func (s *Store) indexLoop(ctx context.Context) {
 	timer := time.NewTicker(45 * time.Second)
