@@ -34,7 +34,7 @@ def frozen_binary(path=None):
     with tempfile.TemporaryDirectory(prefix="ss-zh-bin-") as directory:
         target = Path(directory) / "ownmem"
         if path is None:
-            subprocess.run(["go", "build", "-trimpath", "-o", target, "."], check=True, cwd=ROOT)
+            subprocess.run(["go", "build", "-trimpath", "-o", target, "./cmd/ownmem"], check=True, cwd=ROOT)
         else:
             shutil.copy(path, target)
         yield target

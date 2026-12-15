@@ -3,15 +3,30 @@
 本机单文件跨平台个人记忆库。集中保存来自 ChatGPT、Codex、Antigravity、Gemini、DeepSeek、NotebookLM 与日常收集的对话、项目方案和多媒体原件。在浏览器中阅读和核对原文，在外部 AI 中通过 MCP 与 Hook 共享同一份记忆。
 
 **设计原则**
-- **原文为据**：所有结论、偏好和摘要都必须可追溯到原始消息片段与说话人，严格区分用户确认、AI 建议与模型候选。
+- **原文为据**：所有结论、偏好和摘要都必须可追溯到原始消息片段与说话人，严格区分用户确认、自动整理、AI 建议与候选记忆。
 - **不做内置聊天**：不提供内置问答、联网搜索或 Agent 执行面板，分析与回答留给外部 AI。
-- **本机优先、单文件可迁移**：单 Go 二进制内嵌网页，数据存于单个 SQLite 文件，默认仅用本机 Ollama 向量模型，不依赖外部数据库、Node 运行时或公网服务。
-- **可控生命周期**：支持锁定防覆盖、显式替代关系（`supersedes`）、归档退出召回、彻底删除并阻止旧导出包回流。
+- **单文件轻核心、算力可插拔**：单 Go 二进制内嵌原生网页 + 纯 Go SQLite + Int8 量化内存向量缓存（常驻 < 150 MiB）；本机可用 Ollama/MLX 零外发，云端 1–2 GB 低配主机可配受月预算硬控的外部 API 与自动 HTTPS。
+- **可控生命周期与自动演化**：支持上下文感知自动整理（`inferred` 即时生效、二次印证自动晋升 `confirmed`、替换未锁定旧结论、一键回滚），`locked` 绝对防覆盖、冷热分层压缩与删除防回流。
 
 **文档导航**
-- [系统架构与模块说明](docs/architecture.md) · [组件选型与分平台方案](docs/platforms.md) · [多平台采集与模型接入](docs/sources.md) · [需求范围与后续计划](docs/requirements.md)
-- [可选重排（本机 MLX / 云端 API）](docs/reranker.md) · [云端轻核心部署（1–2 GB RAM）](deploy/cloud/README.md) · [Lightsail 私网部署](deploy/lightsail/README.md)
-- [本地验收记录](docs/verification.md) · [召回评测](benchmark/README.md) · [Codex / Antigravity 开发与使用规范](AGENTS.md) · [合成样本](examples/conversations.json)
+- [文档中心索引](docs/README.md) · [系统架构与模块说明](docs/architecture.md) · [组件选型与分平台方案](docs/platforms.md) · [多平台采集与模型接入](docs/sources.md)
+- [部署方案总览](deploy/README.md) · [云端轻核心部署（1–2 GB RAM）](deploy/cloud/README.md) · [Lightsail 私网部署](deploy/lightsail/README.md)
+- [可选重排（本机 MLX / 云端 API）](docs/reranker.md) · [验收与评测记录](docs/verification.md) · [召回评测](benchmark/README.md) · [脚本清单](scripts/README.md)
+- [需求范围与后续计划](docs/requirements.md) · [Codex / Antigravity 开发与使用规范](AGENTS.md) · [合成样本](examples/conversations.json)
+
+## 项目结构
+
+```text
+ownmem/
+├── cmd/ownmem/           # CLI 入口（main.go -> ownmem.Run()）
+├── internal/ownmem/      # Go 后端核心（按 server_/auth_/store_/ingest_/recall_/knowledge_/agent_ 分组）
+├── web/                  # 内嵌原生前端（embed.go + 页面/样式 + 双向 Chrome 扩展）
+├── deploy/               # 部署模板（cloud 轻核心 HTTPS 方案 / lightsail 私网方案）
+├── docs/                 # 架构、分平台方案、采集接入、重排、需求与验收文档
+├── scripts/              # 自动化验收脚本、本地 MLX 重排边车与 Mac 快捷工具
+├── benchmark/            # 中文召回与 Hook 评测套件
+└── examples/             # 合成示例对话
+```
 
 ---
 
@@ -60,7 +75,8 @@ make start
 - **全文检索**：基于 SQLite FTS5 与中日韩切分；传 `-ollama ''` 可只使用关键词检索。
 - **混合检索**：需本机已安装对应 Ollama 向量模型（可用 `ollama list` 确认，另开终端运行 `OLLAMA_NO_CLOUD=1 ollama serve`）。本地模式仅接受回环或容器宿主机地址，不会自动回退到付费 API；外部模型须在设置页明确开启。已保存设置优先于启动参数。
 - **索引与去重**：入库事务同步写入原文和全文索引，向量按批次后台补齐并按 `(输入, 模型)` 复用。更换向量模型后会重建对应向量。手动保存按项目、正文、来源和链接去重。
-- **可选本机重排**：默认关闭。Apple Silicon Mac 可按需启用 `Qwen3-Reranker-0.6B`，仅对主动模糊混合检索的前 15 条去重候选重排，自动召回、Hook 与纯关键词搜索不调用。详见 [docs/reranker.md](docs/reranker.md) 与 [benchmark/RERANKER.md](benchmark/RERANKER.md)。
+- **可选重排**：默认关闭。Mac 可启用本机 MLX `Qwen3-Reranker-0.6B`，Linux 云服务器可在设置页选择外部 `/rerank` API（0 本地内存，纳入月度预算）。详见 [docs/reranker.md](docs/reranker.md) 与 [benchmark/RERANKER.md](benchmark/RERANKER.md)。
+- **云端轻核心部署**：支持显式 `-public-url https://<域名>` 模式与跨设备客户端参数 `-server https://<域名>`，详见 [deploy/cloud/README.md](deploy/cloud/README.md)。
 
 ### Docker Compose
 
@@ -132,8 +148,8 @@ python3 scripts/configure_hooks.py --port 17836
 
 `configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
-- **启动与按需召回**　`SessionStart` 注入少量已核实背景，`UserPromptSubmit` / `PreInvocation` 仅在命中回顾/决策意图时注入未展示过的已确认条目。只连接本机回环服务，不调用模型。
-- **异步采集**：`Stop` 事件仅将受校验的会话路径写入本地队列，后台协程跳过工具调用、凭据与围栏代码后入库（Antigravity 同时识别实施计划与设计文档）；自动提炼仅使用已配置的本地模型，结果进入「待核对」。
+- **启动与按需语义召回**：`SessionStart` 注入项目核心记忆；`UserPromptSubmit` / `PreInvocation` 先做字面匹配，未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入），超时或离线自动 fail-open 返回 `{}`。
+- **异步采集与跨设备同步**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；多设备或云端场景可运行 `./bin/ownmem -sync -mcp-client codex -server https://<域名>` 自动增量同步本机 Codex、Antigravity 与 Claude Code 会话。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
 
 ---
 

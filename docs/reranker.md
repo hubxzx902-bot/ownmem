@@ -24,7 +24,7 @@ curl --noproxy '*' -fsS http://127.0.0.1:17838/health
 另开终端启动含重排功能的 Go 版本。下面使用全新的库路径和单独的应用端口，保留原有程序与个人库。若本机向量服务使用默认端口，把 11478 换成 11434。
 
 ```sh
-go build -trimpath -o bin/ownmem-rerank .
+go build -trimpath -o bin/ownmem-rerank ./cmd/ownmem
 ./bin/ownmem-rerank -data .local/reranker/demo -port 17839 -ollama http://127.0.0.1:11478
 ```
 

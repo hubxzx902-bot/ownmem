@@ -1,0 +1,371 @@
+package ownmem
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"ownmem/web"
+)
+
+var webFiles = web.Files
+
+func Run() {
+	inbox := flag.String("inbox", "", "专用收件箱目录。须在设置页另行启用")
+	port := flag.Int("port", 17836, "本地端口")
+	docker := flag.Bool("container", false, "只在已限制为回环或可信反代发布的容器内使用")
+	publicURL := flag.String("public-url", "", "可选，云端 HTTPS 对外访问根地址（如 https://mem.example.com），用于远程 OAuth MCP 与多端接入")
+	serverURL := flag.String("server", "", "可选，客户端连接远端 Ownmem 的 HTTPS 地址（供 -mcp-login / -mcp-stdio / -hook / -sync 使用）")
+	remoteBind := flag.Bool("remote", false, "与 -bind-project 搭配，允许绑定未存在于当前服务器磁盘上的远端工作区路径")
+	syncMode := flag.Bool("sync", false, "作为本机跨设备采集同步器运行，扫描 Codex / Antigravity / Claude Code 会话并增量推送到 Ownmem")
+	syncOnlyOnce := flag.Bool("sync-once", false, "与 -sync 搭配，执行一轮同步后退出")
+	syncInterval := flag.Duration("sync-interval", 30*time.Second, "与 -sync 搭配的轮询间隔")
+	syncStatePath := flag.String("sync-state", "", "可选，同步游标状态文件路径")
+	dir := flag.String("data", "data", "数据库目录")
+	repair := flag.String("repair-times", "", "从本地核验清单补齐缺失的对话时间后退出")
+	backup := flag.String("backup", "", "导出完整 SQLite 快照后退出")
+	base := flag.String("ollama", "http://127.0.0.1:11434", "本地 Ollama 地址，留空禁用语义向量")
+	model := flag.String("model", "qwen3-embedding:0.6b-q8_0", "Ollama 向量模型")
+	hook := flag.String("hook", "", "从标准输入处理 codex 或 antigravity 事件")
+	stdio := flag.Bool("mcp-stdio", false, "通过标准输入输出转发到已认证的本机 MCP 服务")
+	login := flag.Bool("mcp-login", false, "在浏览器授权本机 MCP 转发器和 Hook，自动保存凭据")
+	noBrowser := flag.Bool("no-browser", false, "仅输出 -mcp-login 的本机授权页地址")
+	autoCapture := flag.String("auto-capture", "", "全局 Stop Hook 使用的本机记忆库绝对目录")
+	mcpClient := flag.String("mcp-client", "codex", "stdio 客户端 codex 或 antigravity")
+	workspace := flag.String("workspace", "", "项目绝对路径")
+	project := flag.String("bind-project", "", "将上述工作区绑定到指定项目，启用本地召回和采集后退出")
+	keepBinding := flag.Bool("keep-binding", false, "接入已有记忆库时保留工作区原有项目和别名，仅启用三个自动记忆开关")
+	aliases := flag.String("aliases", "", "工作区别名，逗号分隔")
+	flag.Parse()
+	if *noBrowser && !*login || *login && (*stdio || *hook != "" || *project != "") {
+		log.Fatal("请单独运行 -mcp-login，需要时可加 -no-browser")
+	}
+	if *login {
+		adapter, err := adapterForServer(*mcpClient, *serverURL, *port)
+		if err != nil {
+			log.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := adapter.login(ctx, func(link string) { launchAuthorization(link, *noBrowser) }); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("已授权 %s（%s），可在「记忆库设置 → MCP 授权」中撤销。", *mcpClient, adapter.origin)
+		return
+	}
+	if *stdio {
+		if err := remoteMCP(*workspace, *mcpClient, *serverURL, *port, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *hook != "" {
+		hookMain(*hook, *workspace, *autoCapture, *serverURL, *port)
+		return
+	}
+	if *syncMode {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runSyncCLI(ctx, *serverURL, *mcpClient, *syncStatePath, *port, *syncOnlyOnce, *syncInterval); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	engine, err := newEngine(*base, *model)
+	if err != nil {
+		log.Fatal(err)
+	}
+	source := filepath.Join(*dir, "memories.sqlite")
+	if *keepBinding && *project == "" {
+		log.Fatal("-keep-binding 需与 -bind-project 一起使用")
+	}
+	if *backup != "" || *repair != "" || *keepBinding {
+		if _, err = os.Stat(source); err != nil {
+			log.Fatal("未找到已有记忆库")
+		}
+	}
+	store, err := openStore(source, engine)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer store.db.Close()
+	if *repair != "" {
+		n, err := store.repairTimes(*repair)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("已补齐 %d 条记忆、%d 条消息，跳过 %d 条", n.Records, n.Messages, n.Skipped)
+		return
+	}
+	if *project != "" {
+		if err := store.bindWorkspaceMode(Binding{Root: *workspace, Project: *project, Aliases: *aliases, Recall: true, Capture: true, Extract: true}, *keepBinding, *remoteBind); err != nil {
+			log.Fatal(err)
+		}
+		if *keepBinding {
+			w, ok := store.bindingFor(*workspace)
+			if !ok || !w.Recall || !w.Capture || !w.Extract {
+				log.Fatal("自动记忆开关未启用，请核对工作区")
+			}
+			log.Printf("已绑定 %q，recall、capture、extract 均已启用", w.Project)
+		}
+		return
+	}
+	if *inbox != "" {
+		dest, e := filepath.Abs(*inbox)
+		home, _ := os.UserHomeDir()
+		if e != nil || dest == home || dest == store.cfg.dir || dest == filepath.Dir(dest) {
+			log.Fatal("请指定独立的收件箱子目录")
+		}
+		store.cfg.inbox = dest
+	}
+	if *backup != "" {
+		if err = store.backup(*backup); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	addr := "127.0.0.1:" + strconv.Itoa(*port)
+	auth, err := openAccess(*dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err = auth.setPublicURL(*publicURL); err != nil {
+		log.Fatal(err)
+	}
+	baseURL := "http://" + addr
+	if auth.publicOrigin != "" {
+		baseURL = auth.publicOrigin
+	}
+	server := &http.Server{Addr: addr, Handler: store.serverHandler(baseURL, auth), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, IdleTimeout: time.Minute}
+	if *docker {
+		server.Addr = "0.0.0.0:" + strconv.Itoa(*port)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go store.indexLoop(ctx)
+	go store.inboxLoop(ctx)
+	go store.automationLoop(ctx)
+	go store.knowledgeLoop(ctx)
+	go store.lifecycleLoop(ctx)
+	go func() {
+		<-ctx.Done()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		server.Shutdown(closeCtx)
+	}()
+	log.Printf("Ownmem  http://%s", addr)
+	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
+
+func respond(w http.ResponseWriter, x any, err error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err != nil {
+		status := http.StatusBadRequest
+		msg := err.Error()
+		if errors.Is(err, sql.ErrNoRows) {
+			status = 404
+			msg = "未找到记忆"
+		}
+		if strings.Contains(msg, "SQL") || strings.Contains(msg, "sqlite") || strings.Contains(msg, "database") || strings.Contains(msg, "/var/") {
+			log.Printf("storage error: %s", msg)
+			status = 500
+			msg = "本地数据库暂不可用，请稍后重试"
+		}
+		w.WriteHeader(status)
+		x = map[string]string{"error": msg}
+	}
+	json.NewEncoder(w).Encode(x)
+}
+func decode(w http.ResponseWriter, r *http.Request, x any) error {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		return errors.New("请提交 JSON 格式")
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(x) != nil || dec.Decode(&struct{}{}) != io.EOF {
+		return errors.New("请求格式不正确或内容过长")
+	}
+	return nil
+}
+func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
+	mux := http.NewServeMux()
+	s.settingsAPI(mux)
+	s.versionAPI(mux)
+	s.libraryAPI(mux)
+	s.automationAPI(mux, base)
+	mux.HandleFunc("GET /api/attachments/{id}", s.serveAttachment)
+	for path, client := range mcpResources {
+		mux.Handle("POST "+path, s.mcpHandler(base, client))
+	}
+	mux.HandleFunc("GET /extension.zip", extensionZIP)
+	mux.HandleFunc("POST /api/clip", func(w http.ResponseWriter, r *http.Request) {
+		var in Capture
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		in.channel = "browser"
+		result, err := s.capture(in)
+		respond(w, result, err)
+	})
+	mux.HandleFunc("POST /api/clip/search", func(w http.ResponseWriter, r *http.Request) {
+		var in SearchInput
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		in.Mode = "manual"
+		if in.Limit <= 0 || in.Limit > 8 {
+			in.Limit = 5
+		}
+		result, err := s.evidence(r.Context(), base, in)
+		respond(w, result, err)
+	})
+	mux.HandleFunc("POST /api/sync/session", func(w http.ResponseWriter, r *http.Request) {
+		var in SyncSessionRequest
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		rec, err := s.syncSession(r.Context(), in)
+		respond(w, rec, err)
+	})
+	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		f, err := s.facets()
+		respond(w, f, err)
+	})
+	mux.HandleFunc("GET /api/memories", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		result, err := s.search(r.Context(), Filter{WithInsights: true, Channel: q.Get("channel"), Q: q.Get("q"), View: q.Get("view"), Project: q.Get("project"), Source: strings.Join(q["source"], ","), Tag: q.Get("tag"), Sort: q.Get("sort"), Lexical: q.Get("mode") == "keyword", Offset: offset, Limit: limit})
+		respond(w, result, err)
+	})
+	mux.HandleFunc("GET /api/memories/{id}", func(w http.ResponseWriter, r *http.Request) {
+		m, err := readMemory(s.db, r.PathValue("id"))
+		if err == nil {
+			err = s.enrich(&m)
+			if err == nil {
+				s.recordMemoryAccess(m.ID)
+			}
+		}
+		respond(w, m, err)
+	})
+	mux.HandleFunc("POST /api/memories", func(w http.ResponseWriter, r *http.Request) {
+		var in Capture
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		c, err := s.capture(in)
+		respond(w, c, err)
+	})
+	mux.HandleFunc("PATCH /api/memories/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var in Edit
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, true, s.edit(r.PathValue("id"), in))
+	})
+	mux.HandleFunc("DELETE /api/memories/{id}", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, true, s.remove(r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /api/transcripts", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxArchive+(2<<20))
+		parts, err := r.MultipartReader()
+		if err != nil {
+			respond(w, nil, errors.New("请选择导出文件或附件"))
+			return
+		}
+		q := r.URL.Query()
+		result, err := s.uploads(r.Context(), parts, q.Get("project"), q.Get("kind"), q.Get("source"))
+		respond(w, result, err)
+	})
+	mux.HandleFunc("POST /api/import", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "application/octet-stream" {
+			respond(w, nil, errors.New("请选择 JSON 或 ZIP 文件"))
+			return
+		}
+		f, err := os.CreateTemp("", "ownmem-import-")
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		defer os.Remove(f.Name())
+		defer f.Close()
+		n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, maxArchive))
+		if err != nil {
+			respond(w, nil, errors.New("上传中断或文件超过 512 MB"))
+			return
+		}
+		q := r.URL.Query()
+		result, err := s.importChats(r.Context(), f, n, q.Get("project"), q.Get("kind"))
+		respond(w, result, err)
+	})
+	// The on-disk index.html is a standalone launcher for file:// previews.
+	// Always serve the app itself at the requested origin, including custom ports.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		http.ServeFileFS(w, r, webFiles, "shell.tmpl")
+	})
+	mux.Handle("GET /", http.FileServerFS(webFiles))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Restrict both browser origins and Host (including requests via container forwarding).
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		origin := r.Header.Get("Origin")
+		site := r.Header.Get("Sec-Fetch-Site")
+		allowedHost := host == "127.0.0.1" || host == "localhost" || host == "::1" ||
+			(auth.publicHost != "" && strings.EqualFold(host, auth.publicHost))
+		extTarget := r.Host == strings.TrimPrefix(base, "http://") || r.Host == strings.TrimPrefix(base, "https://") ||
+			(auth.publicHost != "" && strings.EqualFold(host, auth.publicHost))
+		extPath := r.URL.Path == "/api/clip" || r.URL.Path == "/api/clip/search"
+		if origin == "chrome-extension://afjolnojhgibafgadcmdmiikfepcdcdf" && extTarget && extPath && (r.Method == "OPTIONS" || r.Method == "POST") {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "POST")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(204)
+				return
+			}
+			origin = ""
+			site = ""
+		}
+		if r.URL.Path == "/capture.html" {
+			w.Header().Set("Content-Disposition", "attachment; filename=Ownmem-capture.html")
+		}
+		// The launcher can load this public icon, never an API response.
+		launcherIcon := r.Method == http.MethodGet && r.URL.Path == "/mark.svg" &&
+			(origin == "" || origin == "null") && r.Header.Get("Sec-Fetch-Dest") == "image"
+		expectedOrigin := auth.requestOrigin(r)
+		foreignOrigin := origin != "" && origin != expectedOrigin
+		foreignRequest := site != "" && site != "none" && site != "same-origin" && r.Header.Get("Sec-Fetch-Mode") != "navigate"
+		if !allowedHost || (!launcherIcon && (foreignOrigin || foreignRequest)) {
+			http.Error(w, "仅允许受信地址同源访问", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		auth.serve(w, r, mux)
+	})
+}

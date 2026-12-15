@@ -4,7 +4,22 @@
 
 **首轮完成路径**　ChatGPT 格式的合成导出或主动保存 → 网页检索及原文定位 → Codex 通过 MCP 读取或写入。另在独立的临时库中用经授权的真实 Markdown 历史对话验证中文检索。未发起云部署、付费推理或外部平台数据同步。
 
-[桌面实测截图](desktop.png) · [手机尺寸截图](mobile.png) · [启动与操作](../README.md)
+[桌面实测截图](assets/desktop.png) · [手机尺寸截图](assets/mobile.png) · [启动与操作](../README.md)
+
+## 2026-12-15 · v2 演进与目录整理验收
+
+在 Mac（Apple M5 / 32 GB）独立临时库与本机隔离 Ollama（端口 `11478`，`qwen3-embedding:0.6b-q8_0`）上验证 v2 架构改造与 `cmd/ownmem` + `internal/ownmem` 目录整理：
+
+| 验收项 | 结果 |
+| --- | --- |
+| 静态检查与 Go 单测 + 竞态检测 | `make check`（`go vet`、`go test ./...`、全部前端与脚本 JS 语法检查）与 `go test -race -count=1 ./...` 全部通过，覆盖 v5→v6 迁移与备份恢复、远端工作区绑定、`-public-url` HTTPS/OAuth、外部 Rerank API 与零预算回退、上下文自动整理/二次印证晋升/未锁替换/一键撤销/锁定冲突保护、口语语义召回与防误触护栏、冷热归档与简报刷新、跨设备幂等同步与 Claude Code 扫描器 |
+| 独立中文留出集自动召回（`validation.py --ollama-port 11478`） | `auto_direct` 14/16 → **16/16（100%）**；`auto_paraphrase`（口语改写）0/16 → **14/16（87.5%，P50 48.4 ms / P95 55.8 ms）**；`auto_near` **0/16 误注入**；`auto_unrelated` **0/12 误注入**；`auto_opt_out` **8/8 拦截（0.63 ms）** |
+| 中文开发集混合评测（`make benchmark BENCH_ARGS="--ollama-port 11478"`） | `demo` 7/7（100%）、`challenge` 31/34（91.2%）、`auto_positive` **22/22（100%）**、`auto_opt_out` 8/8、`auto_scope` 2/2、`auto_unrelated` 6/6 |
+| 自动化、Hook 与浏览器回归 | `scripts/check_automation.py`、`scripts/check_ui.cjs`、`scripts/check_mcp_auth.cjs`、`benchmark/hooks.py` 与 `unittest discover -s benchmark` 全部通过 |
+| 部署模板校验 | `compose.yaml`、`deploy/lightsail/compose.yaml` 与 `OWNMEM_DOMAIN=mem.example.com docker compose -f deploy/cloud/compose.yaml` 均通过 `docker compose config --quiet` |
+| 尚未实机验证项 | 真实 Linux 云服务器容器构建与公网 TLS、真实付费外部 Embedding/Rerank/Chat API 调用、真实云端 ChatGPT/Claude Remote MCP 实机握手、真实浏览器加载升级版 Chrome 扩展抓页注入 |
+
+---
 
 ## 多来源、版本与阅读体验
 

@@ -15,23 +15,23 @@
 - **确认态与锁优先**：用户 `locked` 或已手动确认的结论不得被自动流程覆写。未开启自动整理时模型仅产出 `candidate`；开启 `autoConsolidate` 后允许上下文感知的增量整理产出 `inferred`（自动生效、带显式标注）、跨会话二次印证晋升 `confirmed` 或替换未锁定旧结论，但撞上 `locked` 必须挂起为 `candidate` 冲突，且所有自动变更必须记录 `insight_events` 支持一键撤销。
 - **删除彻底且防回流**：删除操作必须维持 `removed` 墓碑与孤立附件/索引清理语义，确保旧导出包重复导入或跨设备重放不会复活已删除条目。
 - **默认本机闭环，零静默外发**：未经用户在设置页显式配置并开启，禁止向任何外部 API 发送原文、查询或元数据；默认仅监听回环地址，仅在显式配置 `-public-url https://...` 时放行该唯一可信 HTTPS 域名与远程 OAuth 回调。
-- **Hook 快速失败与 fail-open**：`hooks.go` 与 `/api/hooks/context` 只读取活跃结构化条目（`confirmed` 与 `inferred`）及其小规模内存向量索引（禁止全文扫描或阻塞生成模型），任何超时或服务离线都必须快速返回 `{}`，不得阻塞宿主客户端。
+- **Hook 快速失败与 fail-open**：`internal/ownmem/agent_hooks.go` 与 `/api/hooks/context` 只读取活跃结构化条目（`confirmed` 与 `inferred`）及其小规模内存向量索引（禁止全文扫描或阻塞生成模型），任何超时或服务离线都必须快速返回 `{}`，不得阻塞宿主客户端。
 
 ### 2. 技术栈与代码组织约束
 
 - **后端（Go 1.25）**：
-  - 保持根目录扁平 `package main` 与纯 Go SQLite（`modernc.org/sqlite`），**不引入 CGO 或外部数据库服务**。
-  - 保持单连接写入约束（`db.SetMaxOpenConns(1)`）；所有 HTTP/模型推理调用（Embedding、Reranker、Summary）必须在释放 SQLite 连接或事务后执行，禁止持锁或持事务等待网络。
-  - 严格保留 [main.go](main.go) 的回环 Host / 同源 Origin / CSP 安全校验，严禁为图方便放宽 CORS 或跳过来源检查。
-  - 新增持久化表或列时必须通过 [store.go](store.go) 的 `PRAGMA user_version` 递增做幂等向前迁移，并在测试中验证旧版库升级与快照恢复。
+  - 入口位于 [cmd/ownmem/main.go](cmd/ownmem/main.go)，核心逻辑位于 `internal/ownmem/`（按 `server_`、`auth_`、`store_`、`ingest_`、`recall_`、`knowledge_`、`agent_` 前缀分组），使用纯 Go SQLite（`modernc.org/sqlite`），**不引入 CGO 或外部数据库服务**。
+  - 保持单连接写入约束（`db.SetMaxOpenConns(1)`）；所有 HTTP/模型推理调用（Embedding、Reranker、Consolidation、Summary）必须在释放 SQLite 连接或事务后执行，禁止持锁或持事务等待网络。
+  - 严格保留 [internal/ownmem/server_app.go](internal/ownmem/server_app.go) 的 Host / Origin / CSP 安全校验，严禁为图方便放宽 CORS 或跳过来源检查。
+  - 新增持久化表或列时必须通过 [internal/ownmem/store_core.go](internal/ownmem/store_core.go) 的 `PRAGMA user_version` 递增做幂等向前迁移，并在测试中验证旧版库升级与快照恢复。
 - **前端（`web/`）**：
-  - 原生 HTML + CSS + ESM JavaScript，通过 `//go:embed web` 打入二进制。
+  - 原生 HTML + CSS + ESM JavaScript，通过 [web/embed.go](web/embed.go) 的 `//go:embed` 打入二进制。
   - **禁止引入 Node 打包构建链（Vite/Webpack/React/Tailwind 等）或外部 CDN 依赖**。
   - 修改前端任何文本渲染路径时必须做好 HTML 转义（`esc`），不得引入 XSS；`web/index.html` 离线启动页不得加载业务模块或读取任何记忆数据。
 - **配置与向后兼容**：
   - 密钥仅存于数据目录 `settings.json`（权限 `0600`），API 响应不得回显明文 Key，SQLite 快照不得包含密钥。
   - 必须保持对历史采集包格式（`supersleepCapture: 1`）与历史证据标签（`<supersleep-evidence>`）的解析与过滤兼容，直到明确废弃。
-  - `web/extension/manifest.json` 中的 `key` 字段决定固定扩展 ID（与 `main.go` 中 `/api/clip` 允许列表一致），**禁止随意修改或删除**。
+  - `web/extension/manifest.json` 中的 `key` 字段决定固定扩展 ID（与 [internal/ownmem/server_app.go](internal/ownmem/server_app.go) 中 `/api/clip` 允许列表一致），**禁止随意修改或删除**。
 
 ### 3. 个人数据隔离与工作区纪律
 
@@ -45,7 +45,7 @@
 - 新增或变更 HTTP 路由、表结构、后台协程或核心模块职责 → 更新 [docs/architecture.md](docs/architecture.md)。
 - 变更导入格式、MCP 端点、客户端接入指令或模型配置行为 → 更新 [docs/sources.md](docs/sources.md) 与 [README.md](README.md)。
 - 变更重排策略、开关或调用边界 → 更新 [docs/reranker.md](docs/reranker.md)。
-- 变更 MCP 工具名、参数或返回语义 → 同步检查 [mcp.go](mcp.go)、[web/connect.js](web/connect.js)、[README.md](README.md) 与本文第二部分。
+- 变更 MCP 工具名、参数或返回语义 → 同步检查 [internal/ownmem/agent_mcp.go](internal/ownmem/agent_mcp.go)、[web/connect.js](web/connect.js)、[README.md](README.md) 与本文第二部分。
 
 ### 5. 验证门禁
 

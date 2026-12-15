@@ -1,0 +1,125 @@
+package ownmem
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+)
+
+// Pairing takes precedence even if a project still supplies a legacy key.
+// A revoked or stale grant must not fall back to administrative access.
+func clientKey(ctx context.Context, workspace, platform string, port int) (string, error) {
+	return clientKeyForServer(ctx, workspace, platform, "", port)
+}
+
+func clientKeyForServer(ctx context.Context, workspace, platform, server string, port int) (string, error) {
+	if a, err := adapterForServer(platform, server, port); err == nil {
+		key, err := a.access(ctx)
+		if !os.IsNotExist(err) {
+			return key, err
+		}
+	}
+	if path := os.Getenv("OWNMEM_ACCESS_FILE"); path != "" {
+		return readAccessKey(path)
+	}
+	if server != "" {
+		return "", errors.New("远程服务请先运行 -mcp-login 完成授权或设置 OWNMEM_ACCESS_FILE")
+	}
+	return readAccessKey(filepath.Join(workspace, ".local", "ownmem-client", strconv.Itoa(port), "settings.json"))
+}
+
+// The server uses stateless JSON responses. This adapter lets desktop clients
+// use the private key file without storing credentials in their MCP config.
+func localMCP(workspace, platform string, port int, input io.Reader, output io.Writer) error {
+	return remoteMCP(workspace, platform, "", port, input, output)
+}
+
+func remoteMCP(workspace, platform, server string, port int, input io.Reader, output io.Writer) error {
+	client := loopbackClient(30 * time.Second)
+	defer client.CloseIdleConnections()
+	origin, _, err := normalizeServerOrigin(server, port)
+	if err != nil {
+		return err
+	}
+	url := origin + "/mcp"
+	switch platform {
+	case "antigravity":
+		url += "/antigravity"
+	case "codex":
+	default:
+		return errors.New("无效的 MCP 客户端")
+	}
+	cwd, _ := os.Getwd()
+	scan := bufio.NewScanner(input)
+	scan.Buffer(make([]byte, 64<<10), 2<<20)
+	for scan.Scan() {
+		line := bytes.TrimSpace(scan.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if !json.Valid(line) {
+			return errors.New("无效的 MCP JSON")
+		}
+		line = withWorkspace(line, cwd)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		key, err := clientKeyForServer(ctx, workspace, platform, server, port)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("无法读取 MCP 凭据，请运行 ownmem -mcp-login -mcp-client %s 或检查 OWNMEM_ACCESS_FILE", platform)
+		}
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(line))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := client.Do(req)
+		if err != nil {
+			return errors.New("无法连接 Ownmem 服务")
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			return errReauthorize
+		}
+		if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("MCP 请求失败 (HTTP %d)", resp.StatusCode)
+		}
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		if err = json.NewEncoder(output).Encode(json.RawMessage(raw)); err != nil {
+			return err
+		}
+	}
+	return scan.Err()
+}
+
+// A client may share one stdio process across workspaces. Its explicit
+// workspace wins over the process directory. Never use the key directory.
+func withWorkspace(line []byte, cwd string) []byte {
+	var req map[string]json.RawMessage
+	if cwd == "" || json.Unmarshal(line, &req) != nil || string(req["method"]) != `"tools/call"` {
+		return line
+	}
+	var params, args map[string]json.RawMessage
+	if json.Unmarshal(req["params"], &params) != nil || string(params["name"]) != `"memory_save"` ||
+		json.Unmarshal(params["arguments"], &args) != nil || args == nil || args["workspace"] != nil {
+		return line
+	}
+	args["workspace"], _ = json.Marshal(cwd)
+	params["arguments"], _ = json.Marshal(args)
+	req["params"], _ = json.Marshal(params)
+	raw, _ := json.Marshal(req)
+	return raw
+}

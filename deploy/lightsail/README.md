@@ -34,14 +34,14 @@ ChatGPT → Secure MCP Tunnel → 只读适配器（待验证）─────�
                                                   VACUUM INTO → SFTP 备份
 ```
 
-- **本机容器**　Ownmem 只映射宿主机回环地址。Ollama 通过 `network_mode: service:ownmem` 共享网络命名空间，以满足 [本地模型地址校验](../../embedding.go)。不发布 11434 或 17838。两者使用不同文件卷，模型容器不挂载主库。重建 Ownmem 时一起重建 Ollama 并复测连接。[Compose 网络](https://docs.docker.com/compose/how-tos/networking/) · [Ollama 配置](https://docs.ollama.com/faq)
+- **本机容器**　Ownmem 只映射宿主机回环地址。Ollama 通过 `network_mode: service:ownmem` 共享网络命名空间，以满足 [本地模型地址校验](../../internal/ownmem/recall_embedding.go)。不发布 11434 或 17838。两者使用不同文件卷，模型容器不挂载主库。重建 Ownmem 时一起重建 Ollama 并复测连接。[Compose 网络](https://docs.docker.com/compose/how-tos/networking/) · [Ollama 配置](https://docs.ollama.com/faq)
 - **记忆写入**　客户端提交后由 Go 在 SQLite 事务中保存原文、更新全文索引，提交成功后返回记录 ID 和版本。向量缺失由后台任务补齐。客户端超时按幂等键重试，服务器提交前只能显示「待同步」。
-- **公司设备**　[现有 Stop Hook](../../hooks.go) 只排队本机文件路径，[采集器](../../collector.go) 读取本机对话。云端无法读取这些路径。需在设备侧校验来源、过滤凭据和代码、遵守公司数据政策，只上传明确允许的个人内容。设备持有可撤销的专用凭据，默认不复制全库，不保管 AWS 管理凭据或个人备份。
+- **公司设备**　[现有 Stop Hook](../../internal/ownmem/agent_hooks.go) 只排队本机文件路径，[采集器](../../internal/ownmem/agent_collector.go) 读取本机对话。云端无法读取这些路径。需在设备侧校验来源、过滤凭据和代码、遵守公司数据政策，只上传明确允许的个人内容。设备持有可撤销的专用凭据，默认不复制全库，不保管 AWS 管理凭据或个人备份。
 - **增量协议**　每个设备绑定稳定的项目与会话 ID。请求携带来源、会话 ID、上一版版本号、消息范围和内容摘要。服务端按会话与版本去重，版本冲突时拒绝覆盖，删除标记优先于迟到重试。服务端确认后清除本机待发项。回收设备前核对积压为零并撤销授权。
 
 ## 检索与模型调度
 
-1. **首版开启全文和向量检索**。使用 `qwen3-embedding:0.6b-q8_0`，沿用 [现有融合逻辑](../../search.go)。当前查询向量调用有 4 秒上限，失败时走关键词检索。已保存的决定、偏好、全文与附件不依赖推理进程。关闭 Qwen3 4B、外部推理和自动提炼开关。已有绑定迁移时另核对 `extract`，防止积压模型任务。
+1. **首版开启全文和向量检索**。使用 `qwen3-embedding:0.6b-q8_0`，沿用 [现有融合逻辑](../../internal/ownmem/recall_search.go)。当前查询向量调用有 4 秒上限，失败时走关键词检索。已保存的决定、偏好、全文与附件不依赖推理进程。关闭 Qwen3 4B、外部推理和自动提炼开关。已有绑定迁移时另核对 `extract`，防止积压模型任务。
 2. **重排只按需试验**。当前 [重排服务](../../scripts/reranker/serve.py) 使用 Apple 芯片的 MLX 环境，不能照搬到这台 Linux 主机。Linux CPU 版本需先验证模型、输入模板和分数一致性。只对主动模糊混合检索的前 15 个候选试验，已确认决定、精确原文和自动召回保持原逻辑。单并发，初始超时 2 秒，忙或失败立即沿用原排序。
 3. **先证明能放下再启用**。在隔离库评估 Linux 量化重排器。关闭可选索引时，向量与重排合用最多 2,048 MiB 的预算，调整两个容器的上限后再试，保留安全余量。若峰值超限、召回退步或频繁超时，则保持重排关闭。不能给未验证的重排器直接追加 1.77 GiB 常驻预算，也不能停掉查询向量后假定重排仍会触发。
 4. **按查询延迟决定 HNSW 上线时间**。主动检索先按项目等条件过滤。以 1 万、5 万、10 万片段做容量回归。若向量扫描 P95 连续超过 200 毫秒，优先评估可重建的 HNSW 索引。用相同过滤范围的精确搜索校验 Recall@15，目标至少 95%。删除、归档、项目边界、重建过程必须一致，索引过期时回退精确扫描。大规模建索引时暂停重排和批量向量化，无法在预算内重建就暂缓启用。
@@ -52,7 +52,7 @@ ChatGPT → Secure MCP Tunnel → 只读适配器（待验证）─────�
 
 ## 无域名、无网站证书的访问方式
 
-固定 IPv4 用于连接 SSH。Ownmem 网页和 MCP 都使用 HTTP，只在两端的 `127.0.0.1` 上收发。跨公网的一段由 SSH 保护。保留[服务端 Host、Origin 检查](../../main.go)和[账户、密钥鉴权](../../auth.go)，不把密码、Cookie 或 Bearer 密钥直接放到公网 HTTP 上。
+固定 IPv4 用于连接 SSH。Ownmem 网页和 MCP 都使用 HTTP，只在两端的 `127.0.0.1` 上收发。跨公网的一段由 SSH 保护。保留[服务端 Host、Origin 检查](../../internal/ownmem/server_app.go)和[账户、密钥鉴权](../../internal/ownmem/auth_access.go)，不把密码、Cookie 或 Bearer 密钥直接放到公网 HTTP 上。
 
 1. 在悉尼实例上绑定[固定 IPv4](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-static-ip-addresses-in-amazon-lightsail.html)。只对可信来源开放 SSH，分别检查 IPv4 和 IPv6 [防火墙](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-firewall-and-port-mappings-in-amazon-lightsail.html)。不为 Ownmem 放行入站 80、443、17836、11434 或 17838。
 2. 为每台获准设备准备可独立撤销的 SSH 密钥。日常连接使用限制为本地端口转发的专用 SSH 用户，只允许转发到服务器 `127.0.0.1:17836`，不授予 Shell、管理员或其他端口访问权限。首次连接通过可信渠道核对主机指纹。[OpenSSH 服务端设置](https://man.openbsd.org/sshd_config.5)
@@ -71,7 +71,7 @@ ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
 
 **目标**　最多丢失 24 小时内的新写入，目标 2 小时内在空白机器上恢复。单节点故障期间会暂时不可用。这两个指标需要恢复演练验证。
 
-1. 主库持久化到服务器本地磁盘的 `/srv/ownmem/data`。只运行一个可写 Ownmem 实例。日常备份用 [Store.backup](../../store.go) 的 [VACUUM INTO](https://www.sqlite.org/lang_vacuum.html) 生成独立快照，不复制运行中的裸数据库，不在网络文件系统上共享 [WAL](https://www.sqlite.org/wal.html)。
+1. 主库持久化到服务器本地磁盘的 `/srv/ownmem/data`。只运行一个可写 Ownmem 实例。日常备份用 [Store.backup](../../internal/ownmem/store_core.go) 的 [VACUUM INTO](https://www.sqlite.org/lang_vacuum.html) 生成独立快照，不复制运行中的裸数据库，不在网络文件系统上共享 [WAL](https://www.sqlite.org/wal.html)。
 2. 每日低峰生成唯一文件名的 SQLite 快照，执行完整性检查并记录 SHA-256。由本人明确指定并启用独立的私有备份目的地后，才通过 SFTP 传输。文件无需解密即可读取，备份目录限本人访问，禁止公开分享。备份进程只持有追加上传凭据。校验远端文件后清理暂存副本。保留 7 个日备份、4 个周备份，恢复旧快照时重放后续删除记录。
 3. 备份包包含数据库、镜像版本、模型及校验信息、脱敏配置模板和恢复步骤。个人另存镜像或同版本源码、登录与主机恢复材料。数据库包含附件、人工修正、版本和删除标记，也可能有旧设备路径。认证目录 `auth/` 和模型设置文件 `settings.json` 不进通用包。授权范围不覆盖全库时只迁移允许的内容，不能直接上传整库快照。
 4. 切换前冻结旧写入口并等队列清空。新机先用独立目录恢复，禁用旧设备绑定，核对原文、确认记录、附件哈希、删除标记、搜索定位与新增写入。验证通过后切换唯一写入口，再逐台接入设备。旧库保持只读直至验收，按照公司规定处理公司设备上的副本。
