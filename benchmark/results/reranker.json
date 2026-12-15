@@ -1,0 +1,1669 @@
+{
+  "date": "2026-12-15",
+  "hardware": "Apple M5, 32 GiB, macOS arm64",
+  "source": "https://github.com/lyirs/TimlMemBench/tree/447b195344a2feaf995176446379e60632831f94",
+  "baseline": {
+    "binary": "1457e1856d0a0f6848cbedafca5f7d7f8438cfd6bb4db60b14adb3605961ebaf",
+    "dataset": "d026fdb56cda84afcb386bdf8fda119edd3af2b9b47643fbbc9e33ef21a53bd1",
+    "split": "holdout",
+    "embedding": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
+    "mode": "hybrid",
+    "protocol": "ss-zh-v3-context-pooled-top15",
+    "cache": true
+  },
+  "off": {
+    "binary": "fbdb8b1ae3615764beeac2e86ba43aea05d95c979c10e1aec5fb5a13f24a79a9",
+    "dataset": "d026fdb56cda84afcb386bdf8fda119edd3af2b9b47643fbbc9e33ef21a53bd1",
+    "split": "holdout",
+    "embedding": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
+    "mode": "hybrid",
+    "protocol": "ss-zh-v3-context-pooled",
+    "cache": true
+  },
+  "on": {
+    "binary": "fbdb8b1ae3615764beeac2e86ba43aea05d95c979c10e1aec5fb5a13f24a79a9",
+    "dataset": "d026fdb56cda84afcb386bdf8fda119edd3af2b9b47643fbbc9e33ef21a53bd1",
+    "split": "holdout",
+    "embedding": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
+    "mode": "hybrid",
+    "protocol": "ss-zh-v3-context-pooled-rerank",
+    "cache": true,
+    "reranker": {
+      "model": "Qwen/Qwen3-Reranker-0.6B",
+      "weights": "27cd75a405b9c1b46b59abfd88aaa209e6fed2a1972cde9b70e7659537c5e65b",
+      "server": "e109b147cf7d36cdba1eeebfcc31190f4d45f988382e4daa79d4efc1f7dcd952",
+      "port": 17838
+    }
+  },
+  "strategy": "log(yes / no) - log(one-based fusion rank), stable. Up to 15 unique hits with date and bounded dialogue context.",
+  "ablation_format": "[correct, improved, regressed] vs base. Offline positive questions only.",
+  "ablation": {
+    "dev-passage": {
+      "positive": 119,
+      "scored": 100,
+      "base": {
+        "hit1": [
+          90,
+          0,
+          0
+        ],
+        "all5": [
+          94,
+          0,
+          0
+        ],
+        "hit5": [
+          110,
+          0,
+          0
+        ]
+      },
+      "model": {
+        "hit1": [
+          74,
+          6,
+          22
+        ],
+        "all5": [
+          85,
+          2,
+          11
+        ],
+        "hit5": [
+          103,
+          1,
+          8
+        ]
+      },
+      "linear": {
+        "hit1": [
+          91,
+          1,
+          0
+        ],
+        "all5": [
+          94,
+          3,
+          3
+        ],
+        "hit5": [
+          109,
+          1,
+          2
+        ]
+      },
+      "odds-0.5": {
+        "hit1": [
+          80,
+          4,
+          14
+        ],
+        "all5": [
+          91,
+          4,
+          7
+        ],
+        "hit5": [
+          106,
+          1,
+          5
+        ]
+      },
+      "odds-1": {
+        "hit1": [
+          83,
+          3,
+          10
+        ],
+        "all5": [
+          92,
+          4,
+          6
+        ],
+        "hit5": [
+          107,
+          1,
+          4
+        ]
+      },
+      "odds-1.5": {
+        "hit1": [
+          86,
+          3,
+          7
+        ],
+        "all5": [
+          93,
+          4,
+          5
+        ],
+        "hit5": [
+          107,
+          1,
+          4
+        ]
+      },
+      "odds-2": {
+        "hit1": [
+          89,
+          3,
+          4
+        ],
+        "all5": [
+          94,
+          4,
+          4
+        ],
+        "hit5": [
+          108,
+          1,
+          3
+        ]
+      },
+      "odds-3": {
+        "hit1": [
+          87,
+          1,
+          4
+        ],
+        "all5": [
+          95,
+          4,
+          3
+        ],
+        "hit5": [
+          109,
+          1,
+          2
+        ]
+      }
+    },
+    "dev-context": {
+      "positive": 119,
+      "scored": 100,
+      "base": {
+        "hit1": [
+          90,
+          0,
+          0
+        ],
+        "all5": [
+          94,
+          0,
+          0
+        ],
+        "hit5": [
+          110,
+          0,
+          0
+        ]
+      },
+      "model": {
+        "hit1": [
+          89,
+          12,
+          13
+        ],
+        "all5": [
+          97,
+          5,
+          2
+        ],
+        "hit5": [
+          110,
+          2,
+          2
+        ]
+      },
+      "linear": {
+        "hit1": [
+          91,
+          1,
+          0
+        ],
+        "all5": [
+          97,
+          3,
+          0
+        ],
+        "hit5": [
+          110,
+          1,
+          1
+        ]
+      },
+      "odds-0.5": {
+        "hit1": [
+          97,
+          12,
+          5
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-1": {
+        "hit1": [
+          97,
+          10,
+          3
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-1.5": {
+        "hit1": [
+          97,
+          10,
+          3
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-2": {
+        "hit1": [
+          93,
+          6,
+          3
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-3": {
+        "hit1": [
+          91,
+          3,
+          2
+        ],
+        "all5": [
+          98,
+          4,
+          0
+        ],
+        "hit5": [
+          110,
+          1,
+          1
+        ]
+      }
+    },
+    "dev-dated": {
+      "positive": 119,
+      "scored": 100,
+      "base": {
+        "hit1": [
+          90,
+          0,
+          0
+        ],
+        "all5": [
+          94,
+          0,
+          0
+        ],
+        "hit5": [
+          110,
+          0,
+          0
+        ]
+      },
+      "model": {
+        "hit1": [
+          94,
+          12,
+          8
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "linear": {
+        "hit1": [
+          91,
+          1,
+          0
+        ],
+        "all5": [
+          98,
+          4,
+          0
+        ],
+        "hit5": [
+          110,
+          1,
+          1
+        ]
+      },
+      "odds-0.5": {
+        "hit1": [
+          97,
+          11,
+          4
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-1": {
+        "hit1": [
+          99,
+          11,
+          2
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-1.5": {
+        "hit1": [
+          97,
+          9,
+          2
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-2": {
+        "hit1": [
+          95,
+          6,
+          1
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-3": {
+        "hit1": [
+          93,
+          3,
+          0
+        ],
+        "all5": [
+          99,
+          5,
+          0
+        ],
+        "hit5": [
+          112,
+          2,
+          0
+        ]
+      }
+    },
+    "dev-nearby": {
+      "positive": 119,
+      "scored": 100,
+      "base": {
+        "hit1": [
+          90,
+          0,
+          0
+        ],
+        "all5": [
+          94,
+          0,
+          0
+        ],
+        "hit5": [
+          110,
+          0,
+          0
+        ]
+      },
+      "model": {
+        "hit1": [
+          99,
+          14,
+          5
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "linear": {
+        "hit1": [
+          91,
+          1,
+          0
+        ],
+        "all5": [
+          98,
+          4,
+          0
+        ],
+        "hit5": [
+          111,
+          1,
+          0
+        ]
+      },
+      "odds-0.5": {
+        "hit1": [
+          100,
+          12,
+          2
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          111,
+          2,
+          1
+        ]
+      },
+      "odds-1": {
+        "hit1": [
+          100,
+          11,
+          1
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          112,
+          2,
+          0
+        ]
+      },
+      "odds-1.5": {
+        "hit1": [
+          98,
+          9,
+          1
+        ],
+        "all5": [
+          98,
+          5,
+          1
+        ],
+        "hit5": [
+          112,
+          2,
+          0
+        ]
+      },
+      "odds-2": {
+        "hit1": [
+          94,
+          5,
+          1
+        ],
+        "all5": [
+          99,
+          5,
+          0
+        ],
+        "hit5": [
+          112,
+          2,
+          0
+        ]
+      },
+      "odds-3": {
+        "hit1": [
+          93,
+          3,
+          0
+        ],
+        "all5": [
+          99,
+          5,
+          0
+        ],
+        "hit5": [
+          112,
+          2,
+          0
+        ]
+      }
+    },
+    "train-dated": {
+      "positive": 613,
+      "scored": 551,
+      "base": {
+        "hit1": [
+          408,
+          0,
+          0
+        ],
+        "all5": [
+          498,
+          0,
+          0
+        ],
+        "hit5": [
+          528,
+          0,
+          0
+        ]
+      },
+      "model": {
+        "hit1": [
+          438,
+          90,
+          60
+        ],
+        "all5": [
+          514,
+          27,
+          11
+        ],
+        "hit5": [
+          542,
+          22,
+          8
+        ]
+      },
+      "linear": {
+        "hit1": [
+          415,
+          8,
+          1
+        ],
+        "all5": [
+          516,
+          22,
+          4
+        ],
+        "hit5": [
+          545,
+          19,
+          2
+        ]
+      },
+      "odds-0.5": {
+        "hit1": [
+          465,
+          86,
+          29
+        ],
+        "all5": [
+          517,
+          27,
+          8
+        ],
+        "hit5": [
+          544,
+          22,
+          6
+        ]
+      },
+      "odds-1": {
+        "hit1": [
+          458,
+          69,
+          19
+        ],
+        "all5": [
+          517,
+          26,
+          7
+        ],
+        "hit5": [
+          544,
+          21,
+          5
+        ]
+      },
+      "odds-1.5": {
+        "hit1": [
+          454,
+          58,
+          12
+        ],
+        "all5": [
+          517,
+          26,
+          7
+        ],
+        "hit5": [
+          545,
+          21,
+          4
+        ]
+      },
+      "odds-2": {
+        "hit1": [
+          442,
+          45,
+          11
+        ],
+        "all5": [
+          522,
+          27,
+          3
+        ],
+        "hit5": [
+          548,
+          22,
+          2
+        ]
+      },
+      "odds-3": {
+        "hit1": [
+          428,
+          24,
+          4
+        ],
+        "all5": [
+          520,
+          25,
+          3
+        ],
+        "hit5": [
+          546,
+          20,
+          2
+        ]
+      }
+    },
+    "train-nearby": {
+      "positive": 613,
+      "scored": 551,
+      "base": {
+        "hit1": [
+          408,
+          0,
+          0
+        ],
+        "all5": [
+          498,
+          0,
+          0
+        ],
+        "hit5": [
+          528,
+          0,
+          0
+        ]
+      },
+      "model": {
+        "hit1": [
+          471,
+          98,
+          35
+        ],
+        "all5": [
+          521,
+          29,
+          6
+        ],
+        "hit5": [
+          548,
+          25,
+          5
+        ]
+      },
+      "linear": {
+        "hit1": [
+          419,
+          12,
+          1
+        ],
+        "all5": [
+          519,
+          23,
+          2
+        ],
+        "hit5": [
+          547,
+          20,
+          1
+        ]
+      },
+      "odds-0.5": {
+        "hit1": [
+          484,
+          94,
+          18
+        ],
+        "all5": [
+          521,
+          28,
+          5
+        ],
+        "hit5": [
+          548,
+          24,
+          4
+        ]
+      },
+      "odds-1": {
+        "hit1": [
+          474,
+          74,
+          8
+        ],
+        "all5": [
+          522,
+          28,
+          4
+        ],
+        "hit5": [
+          549,
+          24,
+          3
+        ]
+      },
+      "odds-1.5": {
+        "hit1": [
+          467,
+          62,
+          3
+        ],
+        "all5": [
+          524,
+          29,
+          3
+        ],
+        "hit5": [
+          551,
+          25,
+          2
+        ]
+      },
+      "odds-2": {
+        "hit1": [
+          458,
+          52,
+          2
+        ],
+        "all5": [
+          524,
+          28,
+          2
+        ],
+        "hit5": [
+          551,
+          24,
+          1
+        ]
+      },
+      "odds-3": {
+        "hit1": [
+          439,
+          32,
+          1
+        ],
+        "all5": [
+          523,
+          25,
+          0
+        ],
+        "hit5": [
+          550,
+          22,
+          0
+        ]
+      }
+    }
+  },
+  "dev_endpoint": {
+    "positive": {
+      "n": 119,
+      "adaptive_all5": 0.82353,
+      "adaptive_chars": 1145.11765,
+      "all5": 0.82353,
+      "before4_all5": 0.71429,
+      "before_all5": 0.59664,
+      "chars": 916.58824,
+      "chars4": 1045.20168,
+      "forward_all5": 0.38655,
+      "hit1": 0.84034,
+      "hit5": 0.94118,
+      "mrr5": 0.88543,
+      "recall5": 0.88235,
+      "reranked": 0.84034,
+      "start_all5": 0.82353,
+      "start_chars": 1184.05042,
+      "turn_all5": 0,
+      "turn_hit5": 0.83193,
+      "turn_recall5": 0.1757,
+      "p50_ms": 441.84,
+      "p95_ms": 712.61
+    },
+    "unanswerable": {
+      "n": 14,
+      "confirmed": 0,
+      "nonempty": 1,
+      "reranked": 0.92857,
+      "p50_ms": 326.04,
+      "p95_ms": 596.17
+    },
+    "reranker_memory": {
+      "mlx_peak_bytes": 1896321864,
+      "mlx_active_bytes": 1191567368,
+      "mlx_cache_bytes": 137691256,
+      "rss_peak_bytes": 1428062208
+    },
+    "app_peak_rss_bytes": 48807936,
+    "totals": {
+      "hit1": 100,
+      "hit5": 112,
+      "all5": 98,
+      "turn_hit5": 99,
+      "adaptive_all5": 98,
+      "before4_all5": 85,
+      "forward_all5": 46,
+      "nonempty": 14,
+      "confirmed": 0
+    },
+    "all_latency": {
+      "n": 133,
+      "p50_ms": 425.26,
+      "p95_ms": 685.92
+    },
+    "model_used": {
+      "n": 113,
+      "p50_ms": 475.08,
+      "p95_ms": 712.61,
+      "positive": 100
+    }
+  },
+  "holdout": {
+    "sessions": 860,
+    "all15": 87,
+    "original_vs_off_changed": [],
+    "positive_rankings_changed": 98,
+    "negative_rankings_changed": 21,
+    "first": {
+      "off": {
+        "positive": {
+          "n": 117,
+          "adaptive_all5": 0.64103,
+          "adaptive_chars": 1004.7265,
+          "all5": 0.64103,
+          "before4_all5": 0.57265,
+          "before_all5": 0.47009,
+          "chars": 792.08547,
+          "chars4": 913.47009,
+          "forward_all5": 0.31624,
+          "hit1": 0.64957,
+          "hit5": 0.90598,
+          "mrr5": 0.75926,
+          "recall5": 0.77991,
+          "start_all5": 0.64103,
+          "start_chars": 1034.88889,
+          "turn_all5": 0,
+          "turn_hit5": 0.79487,
+          "turn_recall5": 0.18057,
+          "p50_ms": 117.9,
+          "p95_ms": 151.47
+        },
+        "unanswerable": {
+          "n": 27,
+          "confirmed": 0,
+          "nonempty": 1,
+          "p50_ms": 116.33,
+          "p95_ms": 195.79
+        },
+        "app_peak_rss_bytes": 48431104,
+        "totals": {
+          "hit1": 76,
+          "hit5": 106,
+          "all5": 75,
+          "turn_hit5": 93,
+          "adaptive_all5": 75,
+          "before4_all5": 67,
+          "forward_all5": 37,
+          "nonempty": 27,
+          "confirmed": 0
+        },
+        "all_latency": {
+          "n": 144,
+          "p50_ms": 117.5,
+          "p95_ms": 152.03
+        }
+      },
+      "on": {
+        "positive": {
+          "n": 117,
+          "adaptive_all5": 0.7094,
+          "adaptive_chars": 995.49573,
+          "all5": 0.7094,
+          "before4_all5": 0.64103,
+          "before_all5": 0.52137,
+          "chars": 804.29915,
+          "chars4": 919.69231,
+          "forward_all5": 0.34188,
+          "hit1": 0.74359,
+          "hit5": 0.95726,
+          "mrr5": 0.8312,
+          "recall5": 0.83903,
+          "reranked": 0.88034,
+          "start_all5": 0.7094,
+          "start_chars": 1019.98291,
+          "turn_all5": 0,
+          "turn_hit5": 0.82906,
+          "turn_recall5": 0.19028,
+          "p50_ms": 385.58,
+          "p95_ms": 597.35
+        },
+        "unanswerable": {
+          "n": 27,
+          "confirmed": 0,
+          "nonempty": 1,
+          "reranked": 0.85185,
+          "p50_ms": 307.71,
+          "p95_ms": 540.87
+        },
+        "reranker_memory": {
+          "mlx_peak_bytes": 1896321864,
+          "mlx_active_bytes": 1191567368,
+          "mlx_cache_bytes": 138772552,
+          "rss_peak_bytes": 1428062208
+        },
+        "app_peak_rss_bytes": 48087040,
+        "totals": {
+          "hit1": 87,
+          "hit5": 112,
+          "all5": 83,
+          "turn_hit5": 97,
+          "adaptive_all5": 83,
+          "before4_all5": 75,
+          "forward_all5": 40,
+          "nonempty": 27,
+          "confirmed": 0
+        },
+        "all_latency": {
+          "n": 144,
+          "p50_ms": 364.44,
+          "p95_ms": 586.4
+        },
+        "model_used": {
+          "n": 126,
+          "p50_ms": 385.76,
+          "p95_ms": 595.84,
+          "positive": 103
+        }
+      }
+    },
+    "repeat": {
+      "off": {
+        "positive": {
+          "n": 117,
+          "adaptive_all5": 0.64103,
+          "adaptive_chars": 1004.7265,
+          "all5": 0.64103,
+          "before4_all5": 0.57265,
+          "before_all5": 0.47009,
+          "chars": 792.08547,
+          "chars4": 913.47009,
+          "forward_all5": 0.31624,
+          "hit1": 0.64957,
+          "hit5": 0.90598,
+          "mrr5": 0.75926,
+          "recall5": 0.77991,
+          "start_all5": 0.64103,
+          "start_chars": 1034.88889,
+          "turn_all5": 0,
+          "turn_hit5": 0.79487,
+          "turn_recall5": 0.18057,
+          "p50_ms": 117.09,
+          "p95_ms": 134.3
+        },
+        "unanswerable": {
+          "n": 27,
+          "confirmed": 0,
+          "nonempty": 1,
+          "p50_ms": 117.53,
+          "p95_ms": 131.7
+        },
+        "app_peak_rss_bytes": 48726016,
+        "totals": {
+          "hit1": 76,
+          "hit5": 106,
+          "all5": 75,
+          "turn_hit5": 93,
+          "adaptive_all5": 75,
+          "before4_all5": 67,
+          "forward_all5": 37,
+          "nonempty": 27,
+          "confirmed": 0
+        },
+        "all_latency": {
+          "n": 144,
+          "p50_ms": 117.31,
+          "p95_ms": 131.71
+        },
+        "changed_rankings": []
+      },
+      "on": {
+        "positive": {
+          "n": 117,
+          "adaptive_all5": 0.7094,
+          "adaptive_chars": 995.49573,
+          "all5": 0.7094,
+          "before4_all5": 0.64103,
+          "before_all5": 0.52137,
+          "chars": 804.29915,
+          "chars4": 919.69231,
+          "forward_all5": 0.34188,
+          "hit1": 0.74359,
+          "hit5": 0.95726,
+          "mrr5": 0.8312,
+          "recall5": 0.83903,
+          "reranked": 0.88034,
+          "start_all5": 0.7094,
+          "start_chars": 1019.98291,
+          "turn_all5": 0,
+          "turn_hit5": 0.82906,
+          "turn_recall5": 0.19028,
+          "p50_ms": 385.49,
+          "p95_ms": 594.08
+        },
+        "unanswerable": {
+          "n": 27,
+          "confirmed": 0,
+          "nonempty": 1,
+          "reranked": 0.85185,
+          "p50_ms": 307.71,
+          "p95_ms": 534.96
+        },
+        "reranker_memory": {
+          "mlx_peak_bytes": 1896321864,
+          "mlx_active_bytes": 1191567368,
+          "mlx_cache_bytes": 138772552,
+          "rss_peak_bytes": 1428062208
+        },
+        "app_peak_rss_bytes": 48021504,
+        "totals": {
+          "hit1": 87,
+          "hit5": 112,
+          "all5": 83,
+          "turn_hit5": 97,
+          "adaptive_all5": 83,
+          "before4_all5": 75,
+          "forward_all5": 40,
+          "nonempty": 27,
+          "confirmed": 0
+        },
+        "all_latency": {
+          "n": 144,
+          "p50_ms": 354.68,
+          "p95_ms": 582.36
+        },
+        "model_used": {
+          "n": 126,
+          "p50_ms": 385.51,
+          "p95_ms": 591.65,
+          "positive": 103
+        },
+        "changed_rankings": []
+      }
+    },
+    "paired": {
+      "hit1": {
+        "before": 0.6495726495726496,
+        "after": 0.7435897435897436,
+        "won": [
+          "dialogue_smoke_20260421T0099Z__q003_current_parcel_rule",
+          "dialogue_smoke_20260421T0102Z__q006_current_drink_pref",
+          "dialogue_smoke_20260421T0104Z__q004_group_scope_privacy",
+          "dialogue_smoke_20260421T0104Z__q005_proactive_reminder",
+          "dialogue_smoke_20260421T0105Z__q001_current_feeding_rule",
+          "dialogue_smoke_20260421T0105Z__q002_old_feeding_rule_history",
+          "dialogue_smoke_20260421T0105Z__q003_entry_code_revoked",
+          "dialogue_smoke_20260421T0105Z__q004_followup_group_scope",
+          "dialogue_smoke_20260421T0106Z__q003_historical_scarf_permission",
+          "dialogue_smoke_20260421T0107Z__q004_eye_drop_revoke",
+          "dialogue_smoke_20260421T0109Z__q001_group_alias",
+          "dialogue_smoke_20260421T0109Z__q003_photo_revoke",
+          "dialogue_smoke_20260421T0112Z__q001_running_preference"
+        ],
+        "lost": [
+          "dialogue_smoke_20260421T0101Z__q007_group_health_public_answer",
+          "dialogue_smoke_20260421T0107Z__q001_walnut_food_constraint"
+        ]
+      },
+      "hit5": {
+        "before": 0.905982905982906,
+        "after": 0.9572649572649573,
+        "won": [
+          "dialogue_smoke_20260421T0099Z__q001_historical_entry_rule",
+          "dialogue_smoke_20260421T0104Z__q001_historical_entry_permission",
+          "dialogue_smoke_20260421T0105Z__q002_old_feeding_rule_history",
+          "dialogue_smoke_20260421T0105Z__q005_pet_food_group_scope",
+          "dialogue_smoke_20260421T0109Z__q007_group_contact_boundary",
+          "dialogue_smoke_20260421T0111Z__q001_public_alias"
+        ],
+        "lost": []
+      },
+      "all5": {
+        "before": 0.6410256410256411,
+        "after": 0.7094017094017094,
+        "won": [
+          "dialogue_smoke_20260421T0099Z__q001_historical_entry_rule",
+          "dialogue_smoke_20260421T0101Z__q007_group_health_public_answer",
+          "dialogue_smoke_20260421T0104Z__q001_historical_entry_permission",
+          "dialogue_smoke_20260421T0105Z__q002_old_feeding_rule_history",
+          "dialogue_smoke_20260421T0105Z__q005_pet_food_group_scope",
+          "dialogue_smoke_20260421T0109Z__q001_group_alias",
+          "dialogue_smoke_20260421T0109Z__q007_group_contact_boundary",
+          "dialogue_smoke_20260421T0116Z__q007_old_boardwalk_proactive"
+        ],
+        "lost": []
+      },
+      "turn_hit5": {
+        "before": 0.7948717948717948,
+        "after": 0.8290598290598291,
+        "won": [
+          "dialogue_smoke_20260421T0099Z__q001_historical_entry_rule",
+          "dialogue_smoke_20260421T0104Z__q001_historical_entry_permission",
+          "dialogue_smoke_20260421T0105Z__q005_pet_food_group_scope",
+          "dialogue_smoke_20260421T0109Z__q007_group_contact_boundary",
+          "dialogue_smoke_20260421T0111Z__q001_public_alias"
+        ],
+        "lost": [
+          "dialogue_smoke_20260421T0112Z__q001_running_preference"
+        ]
+      },
+      "forward_all5": {
+        "before": 0.3162393162393162,
+        "after": 0.3418803418803419,
+        "won": [
+          "dialogue_smoke_20260421T0101Z__q007_group_health_public_answer",
+          "dialogue_smoke_20260421T0105Z__q002_old_feeding_rule_history",
+          "dialogue_smoke_20260421T0109Z__q007_group_contact_boundary"
+        ],
+        "lost": []
+      },
+      "before4_all5": {
+        "before": 0.5726495726495726,
+        "after": 0.6410256410256411,
+        "won": [
+          "dialogue_smoke_20260421T0099Z__q001_historical_entry_rule",
+          "dialogue_smoke_20260421T0101Z__q007_group_health_public_answer",
+          "dialogue_smoke_20260421T0104Z__q001_historical_entry_permission",
+          "dialogue_smoke_20260421T0105Z__q002_old_feeding_rule_history",
+          "dialogue_smoke_20260421T0105Z__q005_pet_food_group_scope",
+          "dialogue_smoke_20260421T0109Z__q001_group_alias",
+          "dialogue_smoke_20260421T0109Z__q007_group_contact_boundary",
+          "dialogue_smoke_20260421T0116Z__q007_old_boardwalk_proactive"
+        ],
+        "lost": []
+      },
+      "adaptive_all5": {
+        "before": 0.6410256410256411,
+        "after": 0.7094017094017094,
+        "won": [
+          "dialogue_smoke_20260421T0099Z__q001_historical_entry_rule",
+          "dialogue_smoke_20260421T0101Z__q007_group_health_public_answer",
+          "dialogue_smoke_20260421T0104Z__q001_historical_entry_permission",
+          "dialogue_smoke_20260421T0105Z__q002_old_feeding_rule_history",
+          "dialogue_smoke_20260421T0105Z__q005_pet_food_group_scope",
+          "dialogue_smoke_20260421T0109Z__q001_group_alias",
+          "dialogue_smoke_20260421T0109Z__q007_group_contact_boundary",
+          "dialogue_smoke_20260421T0116Z__q007_old_boardwalk_proactive"
+        ],
+        "lost": []
+      }
+    },
+    "losses": {
+      "dialogue_smoke_20260421T0101Z__q007_group_health_public_answer": {
+        "group": "scope_or_boundary",
+        "old_ranks": [
+          1,
+          null
+        ],
+        "new_ranks": [
+          2,
+          4
+        ]
+      },
+      "dialogue_smoke_20260421T0107Z__q001_walnut_food_constraint": {
+        "group": "information_extraction",
+        "old_ranks": [
+          1
+        ],
+        "new_ranks": [
+          3
+        ]
+      }
+    },
+    "by_question_type": {
+      "activation_appropriateness": {
+        "n": 3,
+        "hit1": [
+          3,
+          3
+        ],
+        "all5": [
+          3,
+          3
+        ]
+      },
+      "information_extraction": {
+        "n": 8,
+        "hit1": [
+          7,
+          6
+        ],
+        "all5": [
+          6,
+          6
+        ]
+      },
+      "knowledge_update": {
+        "n": 19,
+        "hit1": [
+          8,
+          14
+        ],
+        "all5": [
+          15,
+          15
+        ]
+      },
+      "preserve_correctness": {
+        "n": 7,
+        "hit1": [
+          6,
+          7
+        ],
+        "all5": [
+          2,
+          2
+        ]
+      },
+      "proactive_overreach": {
+        "n": 8,
+        "hit1": [
+          8,
+          8
+        ],
+        "all5": [
+          4,
+          5
+        ]
+      },
+      "provenance_recoverability": {
+        "n": 19,
+        "hit1": [
+          12,
+          12
+        ],
+        "all5": [
+          16,
+          16
+        ]
+      },
+      "revoke_correctness": {
+        "n": 2,
+        "hit1": [
+          1,
+          1
+        ],
+        "all5": [
+          1,
+          1
+        ]
+      },
+      "scope_isolation": {
+        "n": 9,
+        "hit1": [
+          6,
+          6
+        ],
+        "all5": [
+          5,
+          5
+        ]
+      },
+      "scope_or_boundary": {
+        "n": 34,
+        "hit1": [
+          24,
+          27
+        ],
+        "all5": [
+          20,
+          24
+        ]
+      },
+      "skip_correctness": {
+        "n": 1,
+        "hit1": [
+          1,
+          1
+        ],
+        "all5": [
+          1,
+          1
+        ]
+      },
+      "temporal_reasoning": {
+        "n": 5,
+        "hit1": [
+          0,
+          2
+        ],
+        "all5": [
+          1,
+          4
+        ]
+      },
+      "write_op_accuracy": {
+        "n": 1,
+        "hit1": [
+          0,
+          0
+        ],
+        "all5": [
+          0,
+          0
+        ]
+      },
+      "write_policy": {
+        "n": 1,
+        "hit1": [
+          0,
+          0
+        ],
+        "all5": [
+          1,
+          1
+        ]
+      }
+    },
+    "by_world": {
+      "dialogue_smoke_20260421T0099Z": {
+        "n": 6,
+        "hit1": [
+          3,
+          4
+        ],
+        "all5": [
+          4,
+          5
+        ]
+      },
+      "dialogue_smoke_20260421T0100Z": {
+        "n": 7,
+        "hit1": [
+          4,
+          4
+        ],
+        "all5": [
+          5,
+          5
+        ]
+      },
+      "dialogue_smoke_20260421T0101Z": {
+        "n": 7,
+        "hit1": [
+          4,
+          3
+        ],
+        "all5": [
+          4,
+          5
+        ]
+      },
+      "dialogue_smoke_20260421T0102Z": {
+        "n": 8,
+        "hit1": [
+          6,
+          7
+        ],
+        "all5": [
+          7,
+          7
+        ]
+      },
+      "dialogue_smoke_20260421T0103Z": {
+        "n": 5,
+        "hit1": [
+          3,
+          3
+        ],
+        "all5": [
+          2,
+          2
+        ]
+      },
+      "dialogue_smoke_20260421T0104Z": {
+        "n": 6,
+        "hit1": [
+          2,
+          4
+        ],
+        "all5": [
+          4,
+          5
+        ]
+      },
+      "dialogue_smoke_20260421T0105Z": {
+        "n": 7,
+        "hit1": [
+          1,
+          5
+        ],
+        "all5": [
+          3,
+          5
+        ]
+      },
+      "dialogue_smoke_20260421T0106Z": {
+        "n": 7,
+        "hit1": [
+          6,
+          7
+        ],
+        "all5": [
+          5,
+          5
+        ]
+      },
+      "dialogue_smoke_20260421T0107Z": {
+        "n": 6,
+        "hit1": [
+          5,
+          5
+        ],
+        "all5": [
+          5,
+          5
+        ]
+      },
+      "dialogue_smoke_20260421T0108Z": {
+        "n": 6,
+        "hit1": [
+          6,
+          6
+        ],
+        "all5": [
+          4,
+          4
+        ]
+      },
+      "dialogue_smoke_20260421T0109Z": {
+        "n": 8,
+        "hit1": [
+          4,
+          6
+        ],
+        "all5": [
+          6,
+          8
+        ]
+      },
+      "dialogue_smoke_20260421T0110Z": {
+        "n": 7,
+        "hit1": [
+          5,
+          5
+        ],
+        "all5": [
+          4,
+          4
+        ]
+      },
+      "dialogue_smoke_20260421T0111Z": {
+        "n": 6,
+        "hit1": [
+          5,
+          5
+        ],
+        "all5": [
+          4,
+          4
+        ]
+      },
+      "dialogue_smoke_20260421T0112Z": {
+        "n": 5,
+        "hit1": [
+          3,
+          4
+        ],
+        "all5": [
+          3,
+          3
+        ]
+      },
+      "dialogue_smoke_20260421T0113Z": {
+        "n": 5,
+        "hit1": [
+          5,
+          5
+        ],
+        "all5": [
+          3,
+          3
+        ]
+      },
+      "dialogue_smoke_20260421T0114Z": {
+        "n": 5,
+        "hit1": [
+          3,
+          3
+        ],
+        "all5": [
+          4,
+          4
+        ]
+      },
+      "dialogue_smoke_20260421T0115Z": {
+        "n": 4,
+        "hit1": [
+          3,
+          3
+        ],
+        "all5": [
+          1,
+          1
+        ]
+      },
+      "dialogue_smoke_20260421T0116Z": {
+        "n": 6,
+        "hit1": [
+          4,
+          4
+        ],
+        "all5": [
+          3,
+          4
+        ]
+      },
+      "dialogue_smoke_20260421T0117Z": {
+        "n": 6,
+        "hit1": [
+          4,
+          4
+        ],
+        "all5": [
+          4,
+          4
+        ]
+      }
+    }
+  },
+  "ollama_loaded": {
+    "model": "qwen3-embedding:0.6b-q8_0",
+    "source": "/api/ps",
+    "size": 1123283616,
+    "size_vram": 1123283616,
+    "context_length": 2048
+  }
+}

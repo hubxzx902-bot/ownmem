@@ -1377,6 +1377,11 @@ label.check {
 .preferences output {
   padding: 10px 0;
 }
+.rank-setup code {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 .test {
   color: var(--accent);
   font-size: 13px;

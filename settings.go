@@ -33,22 +33,25 @@ type Provider struct {
 	OutputRate    float64 `json:"outputRate"`
 }
 type Settings struct {
-	Embedding Provider `json:"embedding"`
-	Summary   Provider `json:"summary"`
-	Monthly   float64  `json:"monthly"`
-	Inbox     bool     `json:"inbox"`
-	Confirm   bool     `json:"confirm,omitempty"`
+	Embedding Provider       `json:"embedding"`
+	Reranker  RerankSettings `json:"reranker"`
+	Summary   Provider       `json:"summary"`
+	Monthly   float64        `json:"monthly"`
+	Inbox     bool           `json:"inbox"`
+	Confirm   bool           `json:"confirm,omitempty"`
 }
 type activeSettings struct {
 	Settings
 	vector *Engine
+	ranker *reranker
 }
 type controls struct {
-	active atomic.Pointer[activeSettings]
-	mu     sync.Mutex
-	wake   chan struct{}
-	dir    string
-	inbox  string
+	active  atomic.Pointer[activeSettings]
+	ranking atomic.Bool
+	mu      sync.Mutex
+	wake    chan struct{}
+	dir     string
+	inbox   string
 }
 
 func (s *Store) embedder() *Engine { return s.cfg.active.Load().vector }
@@ -70,6 +73,7 @@ func (s *Store) loadSettings(path string, e *Engine) error {
 		local.Mode = "off"
 	}
 	c := Settings{Embedding: local, Summary: Provider{Mode: "local", Base: local.Base, Model: "qwen3:4b"}, Monthly: 10}
+	c.Reranker = RerankSettings{Port: defaultRerankPort, TimeoutMS: defaultRerankTimeout}
 	data, err := os.ReadFile(filepath.Join(s.cfg.dir, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		s.cfg.active.Store(&activeSettings{Settings: c, vector: e})
@@ -156,8 +160,14 @@ func (s *Store) apply(c Settings, save bool) error {
 		return errors.New("请确认向外部向量服务发送未归档的文本和搜索词")
 	}
 	c.Confirm = false
-	next := &activeSettings{Settings: c}
-	var err error
+	ranker, err := c.Reranker.configure()
+	if err != nil {
+		return err
+	}
+	if prior := s.cfg.active.Load(); prior != nil && prior.Reranker == c.Reranker {
+		ranker = prior.ranker
+	}
+	next := &activeSettings{Settings: c, ranker: ranker}
 	if p.Mode == "local" {
 		next.vector, err = newEngine(p.Base, p.Model)
 		if err != nil {
@@ -460,7 +470,12 @@ func (s *Store) settingsAPI(mux *http.ServeMux) {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
-		respond(w, map[string]any{"settings": masked(s.cfg.active.Load().Settings), "spent": float64(amount) / 1e6, "inbox": s.cfg.inbox, "imports": s.recentImports()}, err)
+		cfg := s.cfg.active.Load()
+		status := cfg.ranker.status()
+		if cfg.ranker != nil && s.cfg.ranking.Load() {
+			status = rerankStatus{State: "running"}
+		}
+		respond(w, map[string]any{"settings": masked(cfg.Settings), "rerank_status": status, "spent": float64(amount) / 1e6, "inbox": s.cfg.inbox, "imports": s.recentImports()}, err)
 	})
 	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var c Settings
@@ -482,6 +497,8 @@ func (s *Store) settingsAPI(mux *http.ServeMux) {
 		var err error
 		c := s.cfg.active.Load()
 		switch in.Feature {
+		case "reranker":
+			err = s.testReranker(r.Context(), c.ranker)
 		case "embedding":
 			if c.vector == nil {
 				err = errors.New("向量模型未启用")

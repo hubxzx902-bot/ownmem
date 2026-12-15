@@ -52,6 +52,7 @@ type Evidence struct {
 	Match          string `json:"match"`
 }
 type EvidenceList struct {
+	Rerank  string     `json:"rerank,omitempty"`
 	Policy  string     `json:"policy"`
 	Project string     `json:"resolved_project,omitempty"`
 	Reason  string     `json:"reason,omitempty"`

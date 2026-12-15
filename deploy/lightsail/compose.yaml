@@ -1,0 +1,84 @@
+# Sydney 2 vCPU / 4 GB. Private staging only. No public HTTP or MCP routes.
+name: supersleep-lightsail
+
+x-service: &service
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  supersleep:
+    <<: *service
+    image: ${SS_IMAGE:-supersleep:lightsail-4g}
+    pull_policy: never
+    user: "65532:65532"
+    read_only: true
+    cpus: 1.0
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 128
+    stop_grace_period: 20s
+    environment:
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 300MiB
+    command:
+      - -container
+      - -port
+      - "17836"
+      - -data
+      - /data
+      - -ollama
+      - http://127.0.0.1:11434
+      - -model
+      - qwen3-embedding:0.6b-q8_0
+    ports:
+      - "127.0.0.1:17836:17836"
+    volumes:
+      - type: bind
+        source: ${SS_ROOT:-/srv/supersleep}/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SS_ROOT:-/srv/supersleep}/tmp
+        target: /tmp
+        bind:
+          create_host_path: false
+
+  ollama:
+    <<: *service
+    # ollama/ollama:0.23.3, pinned multi-platform manifest.
+    image: ollama/ollama@sha256:9b519ed11930ba9a3c6123f8546b8f553e247ea6ce58739a4878f913996e7a67
+    # Keep the existing loopback-only model client. No published inference port.
+    network_mode: service:supersleep
+    depends_on:
+      supersleep:
+        condition: service_started
+        restart: true
+    cpus: 0.75
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 128
+    environment:
+      OLLAMA_HOST: "127.0.0.1:11434"
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_QUEUE: "2"
+    volumes:
+      - models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  models:

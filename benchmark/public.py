@@ -3,13 +3,14 @@
 import argparse
 import json
 import sqlite3
+import sys
 import tempfile
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 import timl
-from isolated import ARTIFACTS, MODEL, file_hash, frozen_binary, model_digest, service
+from isolated import ARTIFACTS, MODEL, Client, file_hash, frozen_binary, model_digest, service
 from metrics import groups, score
 
 
@@ -103,13 +104,16 @@ def read_coverage(app, hits, sessions, turns):
     }
 
 
-def run_one(app, q, sessions, turns, hybrid, context=False):
+def run_one(app, q, sessions, turns, hybrid, context=False, *, rerank=False, top15=False):
     started = time.perf_counter()
-    result = app.mcp("memory_search", query=q["question"], limit=5)
+    result = app.mcp("memory_search", query=q["question"], limit=15 if top15 else 5)
     ms = round((time.perf_counter() - started) * 1000, 3)
     if result["mode"] != ("hybrid" if hybrid else "keyword"):
         raise RuntimeError("检索降级或模式异常，请确认本机模型 " + str(result["mode"]))
-    hits = result["matches"]
+    state = result.get("rerank", "")
+    if state and (not rerank or state != "applied"):
+        raise RuntimeError(f"重排状态与配置不符或发生回退 {state} · {q['question_id']}")
+    hits = result["matches"][:5]
     ranked = [(sessions[h["id"]], h["seq"]) for h in hits]
     sid = [s for s, _ in ranked]
     gold = set(q["answer_session_ids"])
@@ -122,11 +126,16 @@ def run_one(app, q, sessions, turns, hybrid, context=False):
         }
     else:
         metrics = score(sid, gold)
+        if top15:
+            pool = {sessions[h["id"]] for h in result["matches"][:15]}
+            metrics["all15"] = int(gold <= pool)
         metrics["turn_hit5"] = int(bool(turns.intersection(ranked)))
         metrics["turn_recall5"] = len(turns.intersection(ranked)) / len(turns)
         metrics["turn_all5"] = int(turns.issubset(ranked))
         if context:
             metrics.update(read_coverage(app, hits, sessions, turns))
+    if rerank:
+        metrics["reranked"] = int(state == "applied")
     return {
         "id": q["question_id"],
         "group": group,
@@ -149,11 +158,15 @@ def main():
     parser.add_argument("--data", type=Path)
     parser.add_argument("--replay", type=Path, help="只查询 JSON 数组中的题号，保留原始检索范围")
     parser.add_argument("--ollama-port", type=int, default=0, help="0 为纯关键词")
+    parser.add_argument("--reranker-port", type=int, help="仅在临时库开启本机 Qwen3 重排，回退即报错")
+    parser.add_argument("--top15", action="store_true", help="额外统计前 15 条集齐上限，前五指标仍只用前五条")
     parser.add_argument("--limit", type=int, help="只跑前若干组中文对话")
     parser.add_argument("--context", action="store_true", help="比较从命中位置、携带前文和从会话开头取证")
     parser.add_argument("--no-cache", action="store_true", help="跳过本地公共语料向量复用")
     parser.add_argument("--out", type=Path, help="结果目录，同一配置可中断续跑")
     args = parser.parse_args()
+    if args.reranker_port is not None and (not args.ollama_port or not 1024 <= args.reranker_port <= 65535):
+        parser.error("重排评测需要本机向量端口和有效的重排服务端口")
     corpus = timl.histories(args.data or timl.DATA)
     items = corpus
     if args.split != "all":
@@ -184,6 +197,10 @@ def main():
         extra = "-context" if args.context else ""
         if args.pooled:
             extra += "-pooled"
+        if args.top15:
+            extra += "-top15"
+        if args.reranker_port:
+            extra += "-rerank"
         if args.limit is not None:
             extra += f"-n{args.limit}"
         if args.replay:
@@ -200,10 +217,18 @@ def main():
             "cache": bool(digest and not args.no_cache),
         }
         config = out / "run.json"
+        if args.reranker_port:
+            ranker = Client(args.reranker_port)
+            info = ranker.api("/health")
+            if info["server"] != file_hash(Path(__file__).resolve().parents[1] / "scripts/reranker/serve.py"):
+                raise RuntimeError("请重启当前版本的本机重排服务")
+            meta["reranker"] = {key: info[key] for key in ("model", "weights", "server")}
+            meta["reranker"]["port"] = args.reranker_port
         if config.exists() and json.loads(config.read_text()) != meta:
             raise ValueError("禁止混用不同版本或模型的结果。请指定新 --out 目录")
         config.write_text(json.dumps(meta, indent=2) + "\n")
         rows = []
+        measured = False
         for i, item in enumerate(items, 1):
             key = item["sample_id"]
             path = out / (key + ".json")
@@ -212,12 +237,22 @@ def main():
                 if [r["id"] for r in batch] != [q["question_id"] for q in item["qa"]]:
                     raise ValueError(f"题号不匹配 {path}")
             else:
+                measured = True
                 chats, sessions, cases = timl.fixture(item)
                 if digest and model_digest(args.ollama_port) != digest:
                     raise RuntimeError("模型已更换")
                 with indexed(binary, chats, args.ollama_port, digest, not args.no_cache) as app:
+                    if args.reranker_port:
+                        settings = app.api("/api/settings")["settings"]
+                        settings["reranker"].update(enabled=True, port=args.reranker_port)
+                        app.api("/api/settings", settings, method="PUT")
+                        app.api("/api/settings/test", {"feature": "reranker"})
                     batch = [
-                        run_one(app, q, sessions, turns, bool(digest), args.context) for q, turns in cases
+                        run_one(
+                            app, q, sessions, turns, bool(digest), args.context,
+                            rerank=bool(args.reranker_port), top15=args.top15,
+                        )
+                        for q, turns in cases
                     ]
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(batch) + "\n")
@@ -225,7 +260,24 @@ def main():
             rows.extend(batch)
             if i % 20 == 0:
                 print(i, groups(rows)["positive"], flush=True)
+        if args.reranker_port and not any(r["metrics"]["reranked"] for r in rows):
+            raise RuntimeError("整批未触发重排，请检查候选和配置")
         scores = groups(rows)
+        if measured and args.reranker_port:
+            info = ranker.api("/health")
+            if any(info[key] != meta["reranker"][key] for key in ("model", "weights", "server")):
+                raise RuntimeError("评测中途重排服务发生变化")
+            scores["reranker_memory"] = {k: v for k, v in info.items() if k.endswith("_bytes")}
+        if measured and sys.platform == "darwin" and args.binary and args.pooled:
+            # --binary avoids including the Go compiler in child peak RSS on macOS.
+            import resource
+
+            scores["app_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        if not measured and (out / "summary.json").exists():
+            previous = json.loads((out / "summary.json").read_text())
+            for key in ("reranker_memory", "app_peak_rss_bytes"):
+                if key in previous:
+                    scores[key] = previous[key]
         for split in ("train", "dev", "holdout"):
             subset = [r for r in rows if r["split"] == split]
             if subset:

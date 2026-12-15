@@ -56,6 +56,7 @@ const maxQueryTerms = 128
 
 type Filter struct {
 	Strict                              bool
+	NoRerank                            bool
 	Channel                             string
 	WithInsights                        bool
 	Q, Project, Tag, Source, View, Sort string
@@ -76,9 +77,10 @@ type Hit struct {
 	part    int64
 }
 type Results struct {
-	Hits  []Hit  `json:"hits"`
-	Total int    `json:"total"`
-	Mode  string `json:"mode"`
+	Rerank string `json:"rerank,omitempty"`
+	Hits   []Hit  `json:"hits"`
+	Total  int    `json:"total"`
+	Mode   string `json:"mode"`
 }
 
 func withSources(cond string, args []any, source string) (string, []any) {
@@ -177,7 +179,8 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 	}
 	result.Mode = "keyword"
 	var qvec []float32
-	e := s.embedder()
+	cfg := s.cfg.active.Load()
+	e := cfg.vector
 	if e != nil && !f.Lexical && f.View != "archive" {
 		var ready bool
 		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vectors WHERE model=?)", e.model).Scan(&ready); err != nil {
@@ -299,6 +302,11 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 			case strings.Contains(strings.ToLower(project+" "+tags), query):
 				field = "metadata"
 			}
+			// Fusion can pick a different passage of the same conversation.
+			// Keep even a displaced literal match on the original ranking path.
+			if field != "related" {
+				f.NoRerank = true
+			}
 			offer(lexical, id, seq, part, text, score, "keyword", field)
 		}
 		rows.Close()
@@ -409,9 +417,16 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 	result.Hits = uniqueHits
 	result.Total = len(result.Hits)
 	offset := min(len(result.Hits), f.Offset)
-	result.Hits = result.Hits[offset:min(len(result.Hits), offset+f.Limit)]
-	// Resolve only the visible page back to its message and precise window.
-	for i := range result.Hits {
+	end := min(len(result.Hits), offset+f.Limit)
+	first, window := offset, 0
+	if cfg.ranker != nil {
+		window = rerankWindow(f, result, question)
+		if window > 0 {
+			first = 0
+		}
+	}
+	// Resolve every hit that could enter the page in this same read snapshot.
+	for i := first; i < max(end, window); i++ {
 		h := &result.Hits[i]
 		if h.Field == "insight" {
 			continue
@@ -432,6 +447,22 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 			return result, err
 		}
 	}
+	if window > 0 {
+		candidates := result.Hits[:window]
+		docs := rerankDocuments(ctx, tx, candidates)
+		// Release SQLite's only connection before either loopback request.
+		if err := tx.Commit(); err != nil {
+			return result, err
+		}
+		if docs != nil {
+			scores, state := s.rankScores(ctx, cfg.ranker, f.Q, docs, false)
+			result.Rerank = state
+			if state == "applied" {
+				orderByRelevance(candidates, scores)
+			}
+		}
+	}
+	result.Hits = result.Hits[offset:end]
 	return result, nil
 }
 

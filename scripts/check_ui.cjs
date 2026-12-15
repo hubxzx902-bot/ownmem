@@ -234,6 +234,7 @@ async function test(url) {
     const preview = p.locator('#connect-preview');
     assert((await preview.inputValue()).includes('[mcp_servers.supersleep]'));
     for (const [idx, field, suffix] of [
+      ['0', null, ''],
       ['1', 'httpUrl', '/gemini'],
       ['2', 'serverUrl', '/antigravity'],
     ]) {
@@ -241,11 +242,40 @@ async function test(url) {
       await p.locator('#content').selectOption('setup');
       await click('#connect-copy');
       const intro = await p.evaluate(() => navigator.clipboard.readText());
+      assert.equal(intro, await preview.inputValue());
       assert(intro.includes(url + '/mcp' + suffix) && intro.includes('memory_save'));
+      if (idx === '1') {
+        assert.doesNotMatch(intro, /-bind-project|hooks\.json|-hook /);
+      } else {
+        const codex = idx === '0';
+        const client = codex ? 'codex' : 'antigravity';
+        const file = codex ? '.codex/hooks.json' : '.agents/hooks.json';
+        const event = codex ? 'UserPromptSubmit' : 'PreInvocation';
+        assert(intro.includes(url + '/api/automation') && intro.includes('-bind-project'));
+        assert(intro.includes(file) && intro.includes('recall、capture、extract'));
+        assert(intro.includes('信任') && intro.includes('入库待验证'));
+        if (codex) assert(intro.includes('/hooks') && intro.includes('trustStatus=trusted'));
+        const template = JSON.parse(intro.split('\n').find((line) => line.startsWith('{"')));
+        const hooks = codex ? template.hooks : template.supersleep;
+        assert.deepEqual(Object.keys(hooks).sort(), ['SessionStart', event, 'Stop'].sort());
+        for (const handlers of Object.values(hooks)) {
+          const handler = {
+            type: 'command',
+            command: `SS_BIN -hook ${client} -workspace ROOT -port ${new URL(url).port}`,
+            timeout: 2,
+          };
+          assert.deepEqual(handlers, codex ? [{ hooks: [handler] }] : [handler]);
+        }
+      }
+      await p.locator('#content').selectOption('rules');
+      const rules = await preview.inputValue();
+      assert(intro.endsWith(rules) && rules.includes('用户明确要求保存时才调用 memory_save'));
+      assert.doesNotMatch(rules, /-bind-project|hooks\.json/);
       await p.locator('#content').selectOption('config');
       await click('#connect-copy');
       const text = await p.evaluate(() => navigator.clipboard.readText());
-      assert.equal(JSON.parse(text).mcpServers.supersleep[field], url + '/mcp' + suffix);
+      if (field) assert.equal(JSON.parse(text).mcpServers.supersleep[field], url + '/mcp' + suffix);
+      else assert.equal(text, `[mcp_servers.supersleep]\nurl = "${url}/mcp"`);
       await p.locator('#content').selectOption('address');
       assert.equal(await preview.inputValue(), url + '/mcp' + suffix);
     }

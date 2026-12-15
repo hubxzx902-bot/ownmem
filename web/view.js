@@ -41,6 +41,7 @@ export const st = {
   active: '',
   seq: 0,
   mode: 'browse',
+  rerank: '',
   total: 0,
 };
 let noticeTimer;
@@ -230,8 +231,9 @@ export function drawList() {
   $('#apply-nav').textContent = '查看 ' + st.total + ' 条记忆';
   $('[data-action=order]').hidden = Boolean(f.q);
   $('[data-action=filters]').classList.toggle('tinted', Boolean(f.source || f.channel || f.mode));
+  const ranking = st.rerank === 'applied' ? ' · 本地重排' : st.rerank ? ' · 已回退' : '';
   $('#choices').innerHTML =
-    (f.q ? `<span class="hint">${st.mode === 'hybrid' ? '混合检索' : '关键词检索'}</span>` : '') +
+    (f.q ? `<span class="hint">${st.mode === 'hybrid' ? '混合检索' + ranking : '关键词检索'}</span>` : '') +
     ['project', 'tag', 'channel']
       .filter((k) => f[k] && (f.q || k === 'channel' || (k === 'tag' && f.project)))
       .map(

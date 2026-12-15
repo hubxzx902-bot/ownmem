@@ -276,7 +276,7 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 		defer cancel()
 		ctx = timed
 	}
-	results, err := s.search(ctx, Filter{Strict: auto, Q: in.Query, Project: project, Source: in.Source, Channel: in.Channel, Limit: limit + len(seen), Lexical: lexicalOnly})
+	results, err := s.search(ctx, Filter{Strict: auto, NoRerank: auto || len(seen) > 0, Q: in.Query, Project: project, Source: in.Source, Channel: in.Channel, Limit: limit + len(seen), Lexical: lexicalOnly})
 	if err != nil {
 		if auto && ctx.Err() != nil {
 			out.Reason = "time_budget"
@@ -286,6 +286,7 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 	}
 	if len(out.Matches) == 0 {
 		out.Mode = results.Mode
+		out.Rerank = results.Rerank
 	}
 	for _, h := range results.Hits {
 		if seen[h.ID] {

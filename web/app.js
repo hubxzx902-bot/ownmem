@@ -129,6 +129,7 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
     }
     st.hits = more ? st.hits.concat(data.hits) : data.hits;
     st.mode = data.mode;
+    if (!more) st.rerank = data.rerank;
     st.total = data.total;
     if (topics && st.total && reader === readNo) {
       const wasOpen = st.topics !== null;

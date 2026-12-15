@@ -1,0 +1,17 @@
+{
+  "embedding": {
+    "mode": "local",
+    "base": "http://127.0.0.1:11434",
+    "model": "qwen3-embedding:0.6b-q8_0"
+  },
+  "summary": {
+    "mode": "off"
+  },
+  "reranker": {
+    "enabled": false,
+    "port": 17838,
+    "timeout_ms": 2000
+  },
+  "monthly": 0,
+  "inbox": false
+}

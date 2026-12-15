@@ -37,6 +37,32 @@ function provider(key, p) {
  </div>
  <button type="button" class="test" data-probe="${key}">测试已保存的连接</button></section>`;
 }
+function reranker(config, status) {
+  const label = {
+    off: '已关闭', idle: '已开启，尚未测试', running: '正在打分', ready: '上次连接测试通过',
+    applied: '上次重排成功', busy: '服务繁忙', offline: '未连接', invalid: '评分无效', timeout: '上次请求超时',
+  }[status.state];
+  return `<section class="model-set" data-feature="reranker">
+ <div class="set-title"><strong>${ico('Layers')}本地重排</strong>
+ <select name="reranker-mode" aria-label="本地重排">
+ <option value="off">关闭</option><option value="local" ${config.enabled ? 'selected' : ''}>本机 Qwen3</option>
+ </select></div>
+ <p class="help">仅为主动混合检索的模糊问句重排。最多将 15 段短对话或命中片段与问题交给本机服务。自动召回和 Hook 不调用。</p>
+ <div class="fields" data-mode="local">
+ <details class="help rank-setup"><summary>在 Mac 上启动 Qwen3-Reranker-0.6B</summary>
+ <p>在项目目录首次准备模型</p><code>sh scripts/reranker/prepare.sh</code>
+ <p>需要重排时启动，按 Ctrl+C 停止</p>
+ <code>.local/reranker/venv/bin/python scripts/reranker/serve.py --port <span id="rank-port"></span></code></details>
+ <p id="rank-vector-off" class="help">向量检索已关闭。可单独测试连接，搜索时不会重排。</p>
+ <div class="pair">
+ <label>127.0.0.1 端口<input name="reranker-port" type="number" min="1024" max="65535" required value="${config.port}"></label>
+ <label>超时（毫秒）<input name="reranker-timeout" type="number" min="100" max="5000" required value="${config.timeout_ms}"></label>
+ </div>
+ <small id="rerank-status" class="help" role="status">已保存的配置 · ${label}${status.ms ? ' · ' + status.ms + ' 毫秒' : ''}${status.state === 'applied' ? ' · ' + status.candidates + ' 条' : ''}</small>
+ <p class="help">服务繁忙、超时或不可用时沿用原排序。</p>
+ </div>
+ <button type="button" class="test" data-probe="reranker">测试已保存的连接</button></section>`;
+}
 function connectors(data) {
   const addr = location.origin + '/mcp';
   const snippets = clients.slice(0, 3);
@@ -83,6 +109,7 @@ export async function settings() {
  <div data-pane="models" class="fields">
  <p class="help">${st.facets.all} 条未归档记忆 · ${st.facets.ready} / ${st.facets.parts} 个片段已向量化</p>
  ${actions.map((key) => provider(key, config[key])).join('')}
+ ${reranker(config.reranker, data.rerank_status)}
  <div class="pair"><label>每月外部预算（元）<input type="number" name="monthly" min="0" max="100000" step="0.01" value="${config.monthly}"></label>
  <label>本月估算费用（元）<output>${Number(data.spent).toFixed(4)}</output></label></div>
  <p class="help">按设置的单价预留费用，超出预算不再发起请求。外部连接测试也会产生用量。密钥单独存放在本机 settings.json，备份不包含密钥。</p>
@@ -102,11 +129,19 @@ export async function settings() {
     $('.settings-main').scrollTop = 0;
   };
   const modes = () => {
-    list('.model-set').forEach((el) => {
+    list('.model-set[data-feature]').forEach((el) => {
       const mode = field(el.dataset.feature + '-mode').value;
       el.querySelectorAll('[data-mode]').forEach((t) => (t.hidden = t.dataset.mode !== mode));
       el.querySelector('[data-probe]').hidden = mode === 'off';
     });
+    const disabled = field('reranker-mode').value === 'off';
+    field('reranker-port').disabled = field('reranker-timeout').disabled = disabled;
+    $('#rank-vector-off').hidden = field('embedding-mode').value !== 'off';
+    $('#rank-port').textContent = field('reranker-port').value;
+    const probe = form.querySelector('[data-probe=reranker]');
+    probe.disabled = !config.reranker.enabled || Number(field('reranker-port').value) !== config.reranker.port ||
+      Number(field('reranker-timeout').value) !== config.reranker.timeout_ms;
+    probe.textContent = probe.disabled ? '保存设置后可测试连接' : '测试已保存的连接';
   };
   let busy = false;
   form.onchange = modes;
@@ -137,8 +172,10 @@ export async function settings() {
       try {
         await api('settings/test', 'POST', { feature: b.dataset.probe });
         b.textContent = '连接正常';
+        if (b.dataset.probe === 'reranker') $('#rerank-status').textContent = '测试通过，已核对模型和示例排序';
       } catch (err) {
         b.textContent = '重新测试';
+        if (b.dataset.probe === 'reranker') $('#rerank-status').textContent = '连接测试失败，检索保留原排序';
         $('#failure').textContent = err.message;
       } finally {
         busy = b.disabled = false;
@@ -151,6 +188,9 @@ export async function settings() {
     busy = true;
     const values = Object.fromEntries(new FormData(form));
     const payload = { monthly: Number(values.monthly), inbox: !!values.inbox, confirm: !!values.confirm };
+    payload.reranker = values['reranker-mode'] === 'local'
+      ? { enabled: true, port: Number(values['reranker-port']), timeout_ms: Number(values['reranker-timeout']) }
+      : { ...config.reranker, enabled: false };
     for (const key of actions) {
       const v = (attr) => values[key + '-' + attr] || '';
       payload[key] = {

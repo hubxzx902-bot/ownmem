@@ -74,6 +74,35 @@ class MetricTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             run_one(Broken(), q, {}, {("x", 0)}, False)
 
+    def test_rerank_ceiling_and_fallback(self):
+        q = {"question": "q", "question_id": "example", "question_type": "multi",
+             "answer_session_ids": ["0", "6"], "negative": False}
+        sessions = {str(i): str(i) for i in range(15)}
+
+        class App:
+            state = "applied"
+
+            def mcp(self, tool, **params):
+                return {"mode": "hybrid", "rerank": self.state,
+                        "matches": [{"id": str(i), "seq": 0} for i in range(params["limit"])]}
+
+        app = App()
+        turns = {("0", 0), ("6", 0)}
+        row = run_one(app, q, sessions, turns, True, top15=True, rerank=True)
+        self.assertEqual(len(row["ranked"]), 5)
+        self.assertEqual(row["metrics"]["all5"], 0)
+        self.assertEqual(row["metrics"]["turn_all5"], 0)
+        self.assertEqual(row["metrics"]["all15"], 1)
+        self.assertEqual(row["metrics"]["reranked"], 1)
+        with self.assertRaises(RuntimeError):
+            run_one(app, q, sessions, turns, True)
+        app.state = "busy"
+        with self.assertRaises(RuntimeError):
+            run_one(app, q, sessions, turns, True, rerank=True)
+        app.state = ""
+        row = run_one(app, q, sessions, turns, True, rerank=True)
+        self.assertEqual(row["metrics"]["reranked"], 0)
+
     def test_identity_of_local_labels(self):
         for chats, cases in manual_sets():
             by_key = {c["id"]: c for c in chats}
