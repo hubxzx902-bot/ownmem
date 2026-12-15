@@ -170,6 +170,7 @@ func TestHookInputAndDedup(t *testing.T) {
 	}
 	listener := httptest.NewServer(s.handler(localBase))
 	defer listener.Close()
+	t.Setenv("OWNMEM_ACCESS_FILE", filepath.Join(s.cfg.dir, "auth", "settings.json"))
 	u, _ := url.Parse(listener.URL)
 	port, _ := strconv.Atoi(u.Port())
 	for _, client := range []string{"codex", "antigravity"} {

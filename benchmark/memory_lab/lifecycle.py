@@ -48,7 +48,8 @@ def asleep(tmp):
         http = {"type": "http", "url": app.base + "/mcp"}
 
         def current():
-            _, results = pull(wiki, http, [("memory_overview", {"project": PROJECT})])
+            key = json.loads(app.key_file.read_text())["access_token"]
+            _, results = pull(wiki, http, [("memory_overview", {"project": PROJECT})], access_token=key)
             records = data_from(results[0]["result"])["context"]
             return {r["topic"]: r["passage"] for r in records or []}
 

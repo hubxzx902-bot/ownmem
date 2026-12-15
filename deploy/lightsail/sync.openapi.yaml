@@ -1,0 +1,162 @@
+openapi: 3.1.0
+info:
+  title: 个人记忆库设备增量写入接口草案
+  version: 0.1.0
+  description: |
+    设计契约，尚未上线。仅接受已配对设备提交的文本。服务端按凭据确定设备和绑定的目标项目。
+    每次最多 32 条消息，整个 JSON 请求体不得超过 256 KiB。单个会话按提交顺序串行发送。
+servers:
+  - url: http://127.0.0.1:17836
+    description: 通过已核验的 SSH 本地端口转发访问；隧道未就绪时暂停发送。
+paths:
+  /v1/sync/batches:
+    post:
+      operationId: appendConversationBatch
+      summary: 追加一个来源会话中的连续消息
+      description: |
+        首批 base_version 和 start_seq 都是 0。此后使用上次成功回执中的版本和下一序号。
+        同一绑定下，同一幂等键和原始请求体返回原回执。撤权、已删除和已归档状态优先于回执重放。
+        同一幂等键的请求体发生变化会被拒绝。写入成功仅表示事务已提交，向量可稍后补齐。
+      security:
+        - deviceCredential: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: 设备生成的批次 UUID。断网重试必须沿用原值并发送同一份请求体。
+          schema:
+            type: string
+            format: uuid
+          example: 959a16af-6e56-4fb8-82c5-1e2d6d79ee6e
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Batch'
+            example:
+              binding_id: 46613511-621d-496a-a9bc-8399312b9c5a
+              source: Codex
+              session_id: demo-session-001
+              base_version: 0
+              start_seq: 0
+              messages:
+                - role: user
+                  text: 我决定保留两份冲突副本。
+                  at: '2026-12-15T10:00:00+08:00'
+                - role: assistant
+                  text: 已在设计中记录这个选择。
+      responses:
+        '200':
+          description: 数据已提交，或已返回同一批次的历史回执。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+              example:
+                batch_id: 959a16af-6e56-4fb8-82c5-1e2d6d79ee6e
+                memory_id: x_0123456789abcdef0123456789abcdef
+                committed_version: 1
+                next_seq: 2
+                committed_at: '2026-12-15T02:00:05Z'
+        '400':
+          description: invalid_batch。字段、序号或消息内容无效。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: invalid_credential。凭据无效、过期或已撤销。暂停同步。
+          headers:
+            WWW-Authenticate:
+              schema: { type: string }
+              example: Bearer
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: binding_denied。该设备未获此绑定或来源的同步权限。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: version_conflict、key_reused 或 archived。暂停该会话，保留待核对批次。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: version_conflict }
+        '410':
+          description: removed。记录或目标项目已删除，终止重传。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: too_large。请求过大，禁止静默截断。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: busy。按 Retry-After 指定的秒数等待后重试。
+          headers:
+            Retry-After:
+              required: true
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: unavailable。临时不可用，保留幂等键和请求体重试。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+components:
+  securitySchemes:
+    deviceCredential:
+      type: http
+      scheme: bearer
+      description: 仅用于设备同步的可撤销随机凭据。拒绝 Web 会话、MCP 令牌和 AWS 凭据。
+  schemas:
+    Batch:
+      type: object
+      additionalProperties: false
+      required: [binding_id, source, session_id, base_version, start_seq, messages]
+      properties:
+        binding_id: { type: string, format: uuid }
+        source: { type: string, enum: [Codex, Antigravity] }
+        session_id: { type: string, pattern: '^[a-zA-Z0-9_-]{6,160}$' }
+        base_version: { type: integer, minimum: 0 }
+        start_seq: { type: integer, minimum: 0 }
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/Message'
+    Message:
+      type: object
+      additionalProperties: false
+      required: [role, text]
+      properties:
+        role: { type: string, enum: [user, assistant] }
+        text: { type: string, minLength: 1, maxLength: 16000, pattern: '\S' }
+        at:
+          type: string
+          format: date-time
+          description: 仅填已知的原始消息时间，未知时省略。
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [batch_id, memory_id, committed_version, next_seq, committed_at]
+      properties:
+        batch_id: { type: string, format: uuid }
+        memory_id: { type: string, pattern: '^x_[0-9a-f]{32}$' }
+        committed_version: { type: integer, minimum: 1 }
+        next_seq: { type: integer, minimum: 1 }
+        committed_at: { type: string, format: date-time }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          enum: [invalid_batch, invalid_credential, binding_denied, version_conflict, key_reused, archived, removed, too_large, busy, unavailable]

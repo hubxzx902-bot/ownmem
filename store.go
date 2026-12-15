@@ -176,7 +176,7 @@ func (m *Memory) validate() error {
 	m.Title = strings.TrimSpace(m.Title)
 	m.Project = strings.TrimSpace(m.Project)
 	if m.Project == "" {
-		m.Project = "未分类"
+		m.Project = defaultProject
 	}
 	if m.Kind == "" {
 		m.Kind = "研究"

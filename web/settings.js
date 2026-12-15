@@ -1,5 +1,5 @@
-import { clients } from './connect.js';
-import { $, api, esc, ico, copyText, notify, drawNav, st } from './view.js';
+import { clients, setup } from './connect.js';
+import { $, api, esc, ico, copyText, notify, drawNav, st, logout } from './view.js';
 
 const modal = $('#modal');
 const actions = ['embedding', 'summary'];
@@ -71,7 +71,7 @@ function connectors(data) {
  <p class="help">将导出包、会话、方案或附件放入下方目录。按「来源 / 项目」分文件夹，文件写完后自动入库。仅扫描该目录，保留原文件。</p>
  <button class="address" type="button" data-copy="${esc(data.inbox)}">${esc(data.inbox)} ${ico('Copy', 15)}</button>
  ${data.imports.length ? '<h3>最近的自动导入</h3>' + data.imports.map((x) => `<div class="recent"><b>${esc(x.file)}</b><small>${esc(x.result)}</small></div>`).join('') : ''}
- <h3>连接 AI 客户端</h3><p class="help">支持 Codex、Gemini CLI、Antigravity 等可连接本机 MCP 的客户端。</p>
+ <h3>连接 AI 客户端</h3><p class="help">以下 HTTP 配置适合支持 OAuth 的本机客户端。首次连接时在浏览器授权。Codex 可运行 <code>codex mcp login ownmem</code>。需要自动记忆时，请到「MCP 授权」复制完整接入指令。</p>
  <button class="address" type="button" data-copy="${esc(addr)}">${esc(addr)} ${ico('Copy', 15)}</button>
  <div class="ports">${snippets.map(([title, config]) => `<button type="button" class="test" data-copy="${esc(config)}">复制 ${title} 配置</button>`).join('')}</div>
  <output id="copied" role="status"></output>
@@ -79,6 +79,46 @@ function connectors(data) {
  <div class="ports"><a href="/capture.html" download="Ownmem-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
  </div>`;
 }
+function grantPanel() {
+  return `<div class="fields">
+    <section class="model-set grant-start">
+      <h3>连接新客户端</h3>
+      <p class="help">将指令交给能访问本机的 Agent，首次连接时在浏览器确认。凭证由客户端保管，无需复制密钥。</p>
+      <div class="set-title">
+        <select id="grant-client" aria-label="选择接入客户端">${clients.map(([name], i) => `<option value="${i}">${esc(name)}</option>`).join('')}</select>
+        <button type="button" class="btn" id="grant-copy">${ico('Copy', 15)}复制接入指令</button>
+      </div>
+      <p id="grant-copy-result" role="status"></p>
+    </section>
+    <div class="set-title"><h3 id="grants-heading">已授权客户端</h3><button class="test" type="button" id="grants-refresh">刷新</button></div>
+    <p class="help">授权的客户端可检索和保存全库记忆。退出网页不会断开客户端。撤销立即生效，其他授权不受影响。</p>
+    <div id="grant-list" class="fields" aria-labelledby="grants-heading"></div>
+    <p id="grant-status" role="status"></p>
+    <p class="help">旧版通过访问密钥连接的客户端不在此列表中。迁移到浏览器授权后，请移除客户端的旧密钥引用。</p>
+  </div>`;
+}
+
+function grantRows(items) {
+  const date = (seconds) => new Date(seconds * 1000).toLocaleString('zh-CN', {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+  if (!items.length) return '<p class="grant-empty">还没有授权的客户端</p>';
+  return items.map((g) => {
+    const permissions = g.scope.split(' ');
+    return `<section class="grant-row" data-grant="${esc(g.id)}">
+      <div class="set-title"><strong>${esc(g.name)}</strong><button type="button" class="test revoke" data-revoke="ask">撤销</button></div>
+      <p class="grant-details help"><span>${permissions.includes('hooks') ? 'MCP 读写 · Hook 召回' : 'MCP 读写'}</span><span>${esc(g.resource)}</span></p>
+      <p class="grant-details grant-used"><span>${g.last_used ? '最近访问 ' + date(g.last_used) : '尚未访问'}</span><span>${permissions.includes('offline_access') ? '自动续期' : '到期后需重新授权'}</span></p>
+      <p class="grant-details help"><span>授权于 ${date(g.created)}</span><span>有效至 ${date(g.expires)}</span></p>
+      <div class="grant-confirm" hidden>
+        <span>撤销后，此客户端需重新授权才能访问。</span>
+        <div><button type="button" class="btn" data-revoke="cancel">取消</button>
+        <button type="button" class="btn danger" data-revoke="confirm">确认撤销</button></div>
+      </div>
+    </section>`;
+  }).join('');
+}
+
 function automation({ bindings, jobs, failed }) {
   const toggle = (i, k, label, on) =>
     `<label class="check"><input type="checkbox" name="w${i}-${k}" ${on ? 'checked' : ''}>${label}</label>`;
@@ -104,7 +144,7 @@ export async function settings() {
   modal.className = 'preferences';
   modal.innerHTML = `<form autocomplete="off">
  <header><h2 id="modalTitle">记忆库设置</h2><button type="button" class="icon close" aria-label="关闭窗口">${ico('X')}</button></header>
- <div class="tabs"><button type="button" data-tab="models">模型与用量</button><button type="button" data-tab="sources">采集与接入</button><button type="button" data-tab="auto">自动记忆</button></div>
+ <div class="tabs"><button type="button" data-tab="models">模型与用量</button><button type="button" data-tab="sources">采集与接入</button><button type="button" data-tab="auto">自动记忆</button><button type="button" data-tab="grants">MCP 授权</button></div>
  <div class="settings-main">
  <div data-pane="models" class="fields">
  <p class="help">${st.facets.all} 条未归档记忆 · ${st.facets.ready} / ${st.facets.parts} 个片段已向量化</p>
@@ -116,17 +156,36 @@ export async function settings() {
  </div>
  <div data-pane="sources" hidden>${connectors(data)}</div>
  <div data-pane="auto" hidden>${automation(auto)}</div>
+ <div data-pane="grants" hidden>${grantPanel()}</div>
  </div>
  <p role="alert" id="failure"></p>
- <footer><button type="button" class="btn close">取消</button><button type="submit" class="btn primary">保存设置</button></footer>
+ <footer><button type="button" id="logout">退出登录</button><button type="button" class="btn close">取消</button><button type="submit" class="btn primary">保存设置</button></footer>
  </form>`;
   const form = modal.querySelector('form');
   const field = (name) => form.elements.namedItem(name);
   const list = (selector) => form.querySelectorAll(selector);
+  const rows = $('#grant-list'), status = $('#grant-status'), refresh = $('#grants-refresh');
+  async function refreshGrants() {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    try {
+      const items = await api('auth/grants');
+      rows.innerHTML = grantRows(items);
+      form.querySelector('#grants-heading').textContent = '已授权客户端 · ' + items.length;
+    } catch (err) {
+      rows.textContent = err.message;
+    } finally {
+      refresh.disabled = false;
+    }
+  }
   const tab = (name) => {
     list('[data-tab]').forEach((t) => t.setAttribute('aria-pressed', String(name === t.dataset.tab)));
     list('[data-pane]').forEach((t) => (t.hidden = name !== t.dataset.pane));
     $('.settings-main').scrollTop = 0;
+    const grants = name === 'grants';
+    form.querySelector('footer button[type=submit]').hidden = grants;
+    form.querySelector('footer .close').textContent = grants ? '关闭' : '取消';
+    if (grants) refreshGrants();
   };
   const modes = () => {
     list('.model-set[data-feature]').forEach((el) => {
@@ -151,12 +210,60 @@ export async function settings() {
   form.onclick = async (e) => {
     const b = e.target.closest('button[type=button]');
     if (!b || busy) return;
+    if (b.id === 'logout') {
+      busy = b.disabled = true;
+      try {
+        await logout();
+      } catch (err) {
+        $('#failure').textContent = err.message;
+        busy = b.disabled = false;
+      }
+      return;
+    }
     if (b.classList.contains('close')) {
       modal.close();
       return;
     }
     if (b.dataset.tab) {
       tab(b.dataset.tab);
+      return;
+    }
+    if (b === refresh) {
+      status.textContent = '';
+      await refreshGrants();
+      return;
+    }
+    if (b.id === 'grant-copy') {
+      const result = form.querySelector('#grant-copy-result');
+      try {
+        await copyText(setup(Number($('#grant-client').value)));
+        result.textContent = '已复制接入指令，请粘贴到目标客户端。';
+      } catch {
+        result.textContent = '无法访问剪贴板，请从首页「接入 Agent」手动复制。';
+      }
+      return;
+    }
+    if (b.dataset.revoke) {
+      const row = b.closest('[data-grant]');
+      const confirmation = row.querySelector('.grant-confirm');
+      const ask = row.querySelector('.revoke');
+      if (b.dataset.revoke !== 'confirm') {
+        ask.hidden = b.dataset.revoke === 'ask';
+        confirmation.hidden = !ask.hidden;
+        (ask.hidden ? confirmation.querySelector('button') : ask).focus();
+        return;
+      }
+      busy = b.disabled = true;
+      try {
+        await api('auth/grants/' + encodeURIComponent(row.dataset.grant), 'DELETE');
+        status.textContent = '已撤销 ' + row.querySelector('strong').textContent + ' 的访问权限。';
+        await refreshGrants();
+        refresh.focus();
+      } catch (err) {
+        status.textContent = err.message;
+      } finally {
+        busy = b.disabled = false;
+      }
       return;
     }
     if (b.dataset.copy) {
@@ -184,7 +291,7 @@ export async function settings() {
   };
   form.onsubmit = async (e) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !form.querySelector('[data-pane=grants]').hidden) return;
     busy = true;
     const values = Object.fromEntries(new FormData(form));
     const payload = { monthly: Number(values.monthly), inbox: !!values.inbox, confirm: !!values.confirm };

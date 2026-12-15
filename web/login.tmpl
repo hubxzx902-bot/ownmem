@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Ownmem · 个人记忆库</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/login.css" />
+    <script type="module" src="/login.js"></script>
+  </head>
+  <body>
+    <main>
+      <div class="brand"><img src="/mark.svg" alt="" width="34" height="34" />Ownmem</div>
+      <h1 id="heading">个人记忆库</h1>
+      <p id="subtitle">正在检查账户状态…</p>
+      <form method="post" hidden>
+        <label>邮箱<input id="email" type="email" autocomplete="username" placeholder="输入邮箱" maxlength="254" required /></label>
+        <label>密码<input id="password" type="password" autocomplete="current-password" placeholder="输入密码" required /></label>
+        <div id="setup" hidden>
+          <label>确认密码<input id="confirm" type="password" autocomplete="new-password" placeholder="再次输入密码" /></label>
+          <label>访问密钥<input id="key" type="password" autocomplete="off" placeholder="粘贴密钥或选择密钥文件" /></label>
+          <div class="key-tools">
+            <span>仅首次注册需要</span>
+            <button type="button" id="select-file">选择密钥文件</button>
+            <input id="file" type="file" accept="application/json,.json" hidden />
+          </div>
+          <p class="hint">可选择已有密钥文件，或使用数据目录下 auth/settings.json 中的 access_token。</p>
+        </div>
+        <button class="submit" type="submit"></button>
+      </form>
+      <p role="alert" id="error"></p>
+      <noscript>请启用 JavaScript。</noscript>
+    </main>
+  </body>
+</html>

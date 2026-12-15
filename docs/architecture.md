@@ -25,6 +25,8 @@
 | 文件 | 职责 |
 | --- | --- |
 | [main.go](../main.go) | CLI 入口（服务、`-hook`、`-bind-project`、`-backup`、`-repair-times`）、HTTP 路由装配、安全响应头（CSP/Origin/Host 校验）、四大后台协程启动与优雅退出 |
+| [auth.go](../auth.go)、[oauth.go](../oauth.go)、[grants.go](../grants.go) | 单账户认领与登录、会话、回环 OAuth 发现与授权码兑换、授权持久化与撤销 |
+| [adapter_auth.go](../adapter_auth.go)、[client.go](../client.go) | `-mcp-login` 本机浏览器授权、令牌保管与续期、`-mcp-stdio` 转发、兼容旧版凭据 |
 | [store.go](../store.go) | SQLite 初始化与 schema 迁移（`PRAGMA user_version`）、基础类型（`Message`、`Meta`、`Memory`、`Store`）、单条读写、编辑、归档、删除、`VACUUM INTO` 快照备份 |
 | [settings.go](../settings.go) | 私有配置文件 `settings.json`（`0600`）读写、本地/外部 Embedding 与 Summary 提供方校验、人民币月度预算预留与结算（`spend` 表）、测试连接与手动摘要接口 |
 | [versions.go](../versions.go) | 同源多版本历史（`versions` 表）、版本查看/切换接口、跨来源同文合并（`Origins`） |
@@ -73,6 +75,7 @@
 | `web/app.js`、`web/view.js` | 应用主状态机、路由与 URL Hash 定位（`#<id>/<seq>/<offset>`）、通用 DOM 与通知辅助 |
 | `web/library.js`、`web/overview.js`、`web/knowledge.js` | 列表/筛选、项目概览/偏好修订/相关讨论、结构化记忆核对界面 |
 | `web/dialogs.js`、`web/settings.js`、`web/connect.js` | 批量导入与粘贴预览对话框、设置与预算管理、提示词与各 Agent 接入指令生成器 |
+| `web/login.tmpl`、`web/login.js`、`web/authorize.tmpl`、`web/authorize.js` | 登录与本机授权确认页。授权列表和撤销操作位于 `web/settings.js` |
 | `web/markdown.js`、`web/vendor/markdown-it.js` | 富文本与 ChatGPT 实体/图表阅读渲染（无外部 CDN） |
 | `web/capture.html`、`web/extension/*` | 移动端离线采集单页 HTML、Chrome 右键与弹窗收藏扩展 |
 | `scripts/` | 端到端验收脚本（`check_ui.cjs`、`check_codex.py`、`check_automation.py`、`check_summary.py`、`check_reranker.cjs`）、Hook 合并脚本（`configure_hooks.py`）、本地重排服务（`scripts/reranker/`）与 Mac 辅助脚本 |
@@ -87,7 +90,7 @@
 
 | 表名 | 作用 |
 | --- | --- |
-| `memories` | 核心记忆主表：元数据（项目、来源、渠道、写入客户端、原始/更新时间、入库时间）、压缩/JSON 消息体 `body`、内容摘要 `digest`、修订戳 `revision` |
+| `memories` | 元数据、消息体 `body`、内容摘要 `digest`、修订戳 `revision`。[`saveMemory`](../store.go) 将消息数组编码成 UTF-8 JSON 后存入 BLOB，未压缩、未做应用层加密。可按[只读查询示例](../README.md#备份与迁移)直接读取原文。 |
 | `parts` + `terms` (FTS5) | 消息切分片段、对应向量与 `unicode61` 全文索引；删除 `parts` 时通过 `drop_terms` 触发器同步清理 FTS |
 | `vectors` | 按 `(key, model)` 缓存的向量复用表，避免重复导入或同文本重复计算 |
 | `versions` | 同一稳定 ID 历史版本与冲突副本 |
@@ -114,6 +117,8 @@ Web /api/memories 或 MCP memory_search
 ```
 
 ### 4.2 Hook 召回与异步采集流
+
+全局 Stop 使用 `-auto-capture` 指定数据目录，将会话指针写入其私有 `pending-stops/` 队列。后台验证会话后在写入事务中补建绑定，尊重现有采集开关。全局采集和 MCP 保存共用 [writeBinding](../workspace.go)，按已有绑定、最近 Git 根、工作区目录名、未分类依次归属。显式项目优先，读取范围保持不变。以下为独立项目 Hook 流程。
 ```text
 Codex / Antigravity
   ├─ SessionStart / UserPromptSubmit / PreInvocation
@@ -128,6 +133,24 @@ Codex / Antigravity
 ---
 
 ## 5. HTTP API 与安全边界
+
+### 单账户注册和请求认证
+
+- 程序进入服务模式后由 [openAccess](../auth.go) 加载独立的 `<数据目录>/auth`（0700），首次启动在 `auth/settings.json`（0600）生成 256 位随机访问密钥。账户记录 `auth/account.json`（0600）只有规范化邮箱、独立随机盐、迭代次数和 PBKDF2-HMAC-SHA256 校验值。数据库版本不变，SQLite 快照、模型设置接口和日志不包含这些认证文件。损坏的记录、权限过宽或已有账户缺失密钥会中止启动。
+- [serverHandler](../main.go) 先检查 Host、Origin、Fetch Metadata 和扩展白名单，再由 `accessControl.serve` 认证，最后分发业务路由。公开入口限于登录或注册、`GET /api/auth/status` 的两个布尔值、OAuth 元数据、公共客户端注册与凭据兑换。新增业务路由默认受保护。扩展预检只允许既有 ID 访问 `/api/clip`，实际写入仍须密钥。
+- `POST /api/auth/register` 使用 Bearer 密钥校验首次认领，提交 JSON 邮箱与密码。将完整账户记录写入同目录私有临时文件，再原子链接到固定名称。并发注册只允许一份成功，已存在时返回 409，不覆盖账户。注册成功后直接建立会话。`POST /api/auth/login` 校验邮箱和密码，失败限流。原文始终与认证记录独立。
+- 浏览器 Cookie 为 HttpOnly、SameSite=Strict、仅当前主机，限 32 个会话，24 小时到期。Cookie 不按端口隔离，`ownmem_session` 只发往 `/api`，根路径的 `ownmem_static` 摘要只可加载内嵌静态资源和扩展包，不能读写业务数据或批准授权。非只读会话操作还需同源 Origin。`POST /api/auth/logout` 注销当前会话，重启清空所有网页会话，均不撤销客户端授权。
+- `/mcp` 及其全部子路径、`/api/hooks/context` 和 `/api/clip` 仅接受 Bearer。旧版访问密钥可访问业务 API，客户端令牌只可调用其授权范围内的接口。密钥使用固定长度摘要作常量时间比较，不接受 URL 参数。
+
+### 本机 MCP 授权
+
+1. **发现与注册**　`mcpResources` 同时定义 MCP 路由和授权资源。未认证请求的 401 挑战指向 `GET /.well-known/oauth-protected-resource[/mcp/...]`，授权服务元数据位于 `GET /.well-known/oauth-authorization-server`。HTTP 客户端通过 `POST /oauth/register` 注册，回调限本机 HTTP 回环地址和非特权端口，禁止 `/api`、查询和片段。新注册信息在内存中保留 24 小时。内置转发器使用固定公开客户端 ID 和临时监听的 `127.0.0.1:<端口>/ownmem/callback`。
+2. **本人同意**　`GET /api/auth/authorize` 未登录先显示登录页。校验客户端、完整回调地址、`resource`、`state`、权限和 S256 挑战后显示授权页。请求与当前网页会话绑定，5 分钟失效。`POST /api/auth/authorize` 仅接受同源网页登录，拒绝时只回传错误，批准后只向已校验的回调地址发送一次性授权码、原始 state 和 issuer。浏览器不接收客户端令牌。
+3. **兑换与更新**　`POST /oauth/token` 仅接受表单。授权码 60 秒有效，须匹配客户端、资源、回调地址及 PKCE 校验值。访问令牌使用 256 位随机数，有效期 1 小时。`offline_access` 允许 90 天内续期，刷新时同时替换两种令牌。上一枚刷新令牌被重复使用会撤销该授权。临时注册、待确认请求和授权码只存内存，服务重启后已签发的有效授权仍可使用及续期。
+4. **持久化与撤销**　`auth/grants.json`（0600）在同目录原子替换。每份授权记录账户随机盐的摘要、客户端、资源、时间、权限及令牌 SHA-256 摘要，最多保留 128 份有效授权。每次调用均检查授权。仅登录会话可调用 `GET /api/auth/grants` 查看非敏感信息和 `DELETE /api/auth/grants/{id}` 撤销对应授权。撤销持久化成功后，旧访问令牌和刷新令牌均不能再使用。数据库版本及快照范围不变。
+5. **本机适配器**　`-mcp-login` 主动发起用户授权。stdio 与相应 Hook 共享系统用户配置目录下 `Ownmem/mcp/<端口>/<客户端>/settings.json`（0600），在刷新前通过目录锁串行化并重读，避免并发轮换。HTTP 客户端只向固定回环地址发送凭据，禁用代理与跳转。原生 HTTP 令牌只能调用指定 MCP 地址，内置转发器额外申请 `hooks` 权限调用 `POST /api/hooks/context`。Hook 读取凭据、续期和召回共用 360 毫秒超时，失败返回空对象。Stop 队列不依赖凭据。接入指令通过 `-bind-project ... -keep-binding` 在已有库启用自动记忆并保留原项目和别名，不读取管理员密钥。
+
+### 业务接口
 
 - **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`GET /api/attachments/{id}`、`GET /api/status`
 - **项目与知识**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/preview`、`POST /api/projects/delete`、`GET /api/insights`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/review`、`POST /api/insights/{id}/revision`、`POST /api/memories/{id}/extract`

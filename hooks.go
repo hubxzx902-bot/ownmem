@@ -65,7 +65,10 @@ func spool(event SpoolEvent) error {
 	if !safeSession.MatchString(event.Session) || !filepath.IsAbs(event.Root) || event.File == "" {
 		return errors.New("无效会话")
 	}
-	pending := spoolDir(event.Root)
+	return spoolAt(event, spoolDir(event.Root))
+}
+
+func spoolAt(event SpoolEvent, pending string) error {
 	if err := os.MkdirAll(pending, 0700); err != nil {
 		return err
 	}
@@ -140,7 +143,19 @@ func localHook(input HookInput, kind, workspace string, port int) any {
 	req := HookRequest{Session: input.Session, Root: root, Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
 	raw, _ := json.Marshal(req)
 	httpClient := http.Client{Timeout: 360 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := httpClient.Post(fmt.Sprintf("http://127.0.0.1:%d/api/hooks/context", port), "application/json", bytes.NewReader(raw))
+	ctx, cancel := context.WithTimeout(context.Background(), 360*time.Millisecond)
+	defer cancel()
+	token, err := clientKey(ctx, root, kind, port)
+	if err != nil {
+		return empty
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/hooks/context", port), bytes.NewReader(raw))
+	if err != nil {
+		return empty
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := httpClient.Do(request)
 	if err != nil {
 		return empty
 	}
@@ -155,9 +170,46 @@ func localHook(input HookInput, kind, workspace string, port int) any {
 	return map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": input.Event, "additionalContext": out.Context}}
 }
 
-func hookMain(kind, root string, port int) {
+// Global hooks write only a pointer to the private service directory.
+// Project inference and transcript validation run in the background.
+func globalStop(in HookInput, kind, data string) {
+	ev := SpoolEvent{Root: in.Root, Client: "Codex", Session: in.Session, File: in.File}
+	switch kind {
+	case "codex":
+		if in.Event != "Stop" || in.Agent != "" {
+			return
+		}
+	case "antigravity":
+		if in.AGEvent != "Stop" || in.AGRoot != "" && in.AGRoot != in.AGSession {
+			return
+		}
+		ev.Client, ev.Session, ev.File = "Antigravity", in.AGSession, in.AGFile
+		if len(in.Workspaces) == 1 {
+			ev.Root = in.Workspaces[0]
+		}
+		if len(in.Workspaces) > 1 {
+			ev.Root = ""
+		}
+	default:
+		return
+	}
+	if !safeSession.MatchString(ev.Session) || ev.File == "" || !filepath.IsAbs(data) {
+		return
+	}
+	if !filepath.IsAbs(ev.Root) {
+		ev.Root = ""
+	}
+	_ = spoolAt(ev, filepath.Join(data, "pending-stops"))
+}
+
+func hookMain(kind, root, data string, port int) {
 	var in HookInput
 	if json.NewDecoder(io.LimitReader(os.Stdin, 2<<20)).Decode(&in) != nil {
+		fmt.Println("{}")
+		return
+	}
+	if data != "" {
+		globalStop(in, kind, data)
 		fmt.Println("{}")
 		return
 	}

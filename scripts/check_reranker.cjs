@@ -37,13 +37,19 @@ async function run() {
     await Promise.race([once(app.stderr, 'data'), once(app, 'exit').then(() => { throw Error('server failed'); })]);
     browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'chrome' });
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const key = JSON.parse(fs.readFileSync(path.join(dir, 'auth/settings.json'))).access_token;
+    const created = await page.request.post(url + '/api/auth/register', {
+      headers: { Authorization: 'Bearer ' + key },
+      data: { email: 'sample@example.org', password: 'reranker-fixture' },
+    });
+    assert(created.ok());
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.setDefaultTimeout(10000);
     const api = async (route, data) => {
       const res = await page.request.fetch(url + route, {
         method: data ? 'POST' : 'GET',
-        headers: { Accept: 'application/json, text/event-stream' },
+        headers: { Accept: 'application/json, text/event-stream', Authorization: 'Bearer ' + key },
         data,
       });
       assert(res.ok(), await res.text());

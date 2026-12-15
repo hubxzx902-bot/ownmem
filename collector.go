@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-var privatePattern = regexp.MustCompile(`(?i)(?:-----BEGIN [^-\r\n]*PRIVATE KEY-----|(?:api[_-]?key|auth(?:orization)?|password|passwd|secret|access[_-]?token|refresh[_-]?token|cookie|密码|验证码|密钥)["']?\s*[:=：]\s*\S+|\bBearer\s+\S+|\bsk-[a-z0-9_-]{15,}|\b(?:AKIA|ASIA)[0-9A-Z]{16})`)
+var privatePattern = regexp.MustCompile(`(?im)(?:^[ \t]*(?:password|passwd|密码|密钥|验证码|access[_-]?token)[ \t]+\S+|-----BEGIN [^-\r\n]*PRIVATE KEY-----|(?:api[_-]?key|auth(?:orization)?|password|passwd|secret|access[_-]?token|refresh[_-]?token|cookie|密码|验证码|密钥)["']?\s*[:=：]\s*\S+|\bBearer\s+\S+|\bsk-[a-z0-9_-]{15,}|\b(?:AKIA|ASIA)[0-9A-Z]{16})`)
 
 func privateText(t string) bool { return privatePattern.MatchString(t) }
 
@@ -91,7 +91,7 @@ func validateFile(event SpoolEvent, home string) (string, error) {
 	return real, nil
 }
 
-func scanConversation(ctx context.Context, event SpoolEvent, file string, started *string) ([]Message, error) {
+func scanConversation(ctx context.Context, event SpoolEvent, file string, started, sessionRoot *string) ([]Message, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
@@ -128,13 +128,14 @@ func scanConversation(ctx context.Context, event SpoolEvent, file string, starte
 			typ := first(payload, "type")
 			if head.Type == "session_meta" {
 				cwd, e := filepath.EvalSymlinks(first(payload, "cwd"))
-				if e != nil || !under(event.Root, cwd) || first(payload, "id") != event.Session {
+				if first(payload, "id") != event.Session || (event.Root != "" && (e != nil || !under(event.Root, cwd))) {
 					return nil, errors.New("会话与绑定工作区不符")
 				}
 				*started, _ = parseTime(first(payload, "timestamp", "created_at"))
 				if *started == "" {
 					*started, _ = parseTime(head.Timestamp)
 				}
+				*sessionRoot = cwd
 				matched = true
 				continue
 			}
@@ -190,6 +191,10 @@ func scanConversation(ctx context.Context, event SpoolEvent, file string, starte
 }
 
 func (s *Store) collect(ctx context.Context, w Binding, ev SpoolEvent, home string) (Change, error) {
+	return s.collectEvent(ctx, w, ev, home, false)
+}
+
+func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home string, create bool) (Change, error) {
 	var changes Change
 	if ev.Root != w.Root || !w.Capture {
 		return changes, errors.New("未授权的工作区")
@@ -198,10 +203,18 @@ func (s *Store) collect(ctx context.Context, w Binding, ev SpoolEvent, home stri
 	if err != nil {
 		return changes, err
 	}
-	var started string
-	msgs, err := scanConversation(ctx, ev, path, &started)
+	var started, sessionRoot string
+	msgs, err := scanConversation(ctx, ev, path, &started, &sessionRoot)
 	if err != nil {
 		return changes, err
+	}
+	if create && w.Root == "" && sessionRoot != "" {
+		resolved, exists := s.writeBinding(sessionRoot)
+		if !resolved.Capture {
+			changes.Skipped++
+			return changes, nil
+		}
+		w, create = resolved, !exists
 	}
 	plans := sessionPlans(ev, path, w.Project)
 	id := "x_" + digest(ev.Client + "\x00" + ev.Session)[:32]
@@ -221,14 +234,6 @@ func (s *Store) collect(ctx context.Context, w Binding, ev SpoolEvent, home stri
 	}
 	err = s.transact(func(tx *sql.Tx) error {
 		// A pending Stop can finish parsing after the user has disabled or deleted a project.
-		var active bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM bindings WHERE root=? AND project=? AND capture=1)", w.Root, w.Project).Scan(&active); err != nil {
-			return err
-		}
-		if !active {
-			changes.Skipped++
-			return nil
-		}
 		var blocked bool
 		if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM removed WHERE id=?)", id).Scan(&blocked); e != nil {
 			return e
@@ -236,6 +241,22 @@ func (s *Store) collect(ctx context.Context, w Binding, ev SpoolEvent, home stri
 		if blocked {
 			changes.Removed++
 			return nil
+		}
+		if create && w.Root != "" {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO bindings(root,project,capture,extract) VALUES(?,?,1,1)", w.Root, w.Project); err != nil {
+				return err
+			}
+		}
+		if w.Root != "" || !create {
+			var active bool
+			err := tx.QueryRowContext(ctx, "SELECT capture,extract FROM bindings WHERE root=? AND project=?", w.Root, w.Project).Scan(&active, &w.Extract)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !active {
+				changes.Skipped++
+				return nil
+			}
+			if err != nil {
+				return err
+			}
 		}
 		for i := range plans {
 			if err := saveMemory(tx, &plans[i], &changes); err != nil {
@@ -306,7 +327,10 @@ func (s *Store) collect(ctx context.Context, w Binding, ev SpoolEvent, home stri
 }
 
 func (s *Store) drainWorkspace(ctx context.Context, w Binding, home string) {
-	dir := spoolDir(w.Root)
+	s.drainQueue(ctx, spoolDir(w.Root), w, home)
+}
+
+func (s *Store) drainQueue(ctx context.Context, dir string, bound Binding, home string) {
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil || real != dir {
 		return
@@ -336,11 +360,18 @@ func (s *Store) drainWorkspace(ctx context.Context, w Binding, home string) {
 			continue
 		}
 		var ev SpoolEvent
-		if json.Unmarshal(raw, &ev) != nil || f.Name() != digest(ev.Client+"/"+ev.Session)+".json" || ev.Root != w.Root {
+		if json.Unmarshal(raw, &ev) != nil || f.Name() != digest(ev.Client+"/"+ev.Session)+".json" || bound.Root != "" && ev.Root != bound.Root {
 			continue
 		}
+		w, create := bound, false
+		if bound.Root == "" {
+			var exists bool
+			w, exists = s.writeBinding(ev.Root)
+			create = !exists
+			ev.Root = w.Root
+		}
 		if w.Capture {
-			result, err := s.collect(ctx, w, ev, home)
+			result, err := s.collectEvent(ctx, w, ev, home, create)
 			if err != nil {
 				s.reportSync(w.Root, ev.Client+" · 会话仍在写入或路径未通过核验")
 				if time.Since(info.ModTime()) < time.Minute {
@@ -363,6 +394,7 @@ func (s *Store) automationLoop(ctx context.Context) {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
+		s.drainQueue(ctx, filepath.Join(s.cfg.dir, "pending-stops"), Binding{}, home)
 		ws, _ := s.bindings()
 		for _, w := range ws {
 			s.drainWorkspace(ctx, w, home)

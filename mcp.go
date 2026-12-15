@@ -5,9 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type saveInput struct {
+	Capture
+	Workspace string `json:"workspace,omitempty" jsonschema:"当前项目的绝对路径。未指定项目时据此识别，无法识别则归入未分类"`
+	Proj      string `json:"proj,omitempty" jsonschema:"project 的别名，二选一即可"`
+}
 
 type SearchInput struct {
 	Mode      string `json:"mode,omitempty" jsonschema:"manual 用于用户明确检索，auto 用于项目内低噪声召回"`
@@ -151,10 +158,20 @@ func (s *Store) mcpHandler(base, client string) http.Handler {
 			return nil, out, nil
 		})
 	no := false
-	mcp.AddTool(server, &mcp.Tool{Name: "memory_save", Description: "仅在用户明确要求记住时保存。原始平台填 source，原始时间已知填 occurred_at，未知时省略。可用 type、topic、status 标注决策或偏好，替代旧决定要提供 supersedes，禁止将助手建议当作用户确认。不要保存命令、密钥或工具日志。", Annotations: &mcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in Capture) (*mcp.CallToolResult, Change, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "memory_save", Description: "仅在用户明确要求记住时保存。project 指定项目名（也可用 proj），项目不存在时自动创建，未指定时传当前 workspace 绝对路径，按绑定、Git 根目录名、工作区名识别，无法识别归入「未分类」。原始平台填 source，原始时间已知填 occurred_at，未知时省略。可用 type、topic、status 标注决策或偏好，替代旧决定要提供 supersedes，禁止将助手建议当作用户确认。不要保存命令、密钥或工具日志。", Annotations: &mcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true}},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in saveInput) (*mcp.CallToolResult, Change, error) {
+			if name := strings.TrimSpace(in.Proj); name != "" {
+				if project := strings.TrimSpace(in.Project); project != "" && project != name {
+					return nil, Change{}, errors.New("project 和 proj 指定的项目不一致")
+				}
+				in.Project = name
+			}
+			if strings.TrimSpace(in.Project) == "" {
+				w, _ := s.writeBinding(in.Workspace)
+				in.Project = w.Project
+			}
 			in.channel, in.writer = "mcp", client
-			result, err := s.capture(in)
+			result, err := s.capture(in.Capture)
 			return nil, result, err
 		})
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 2 << 20})

@@ -9,7 +9,9 @@ const net = require('node:net');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
-async function testLauncher(browser, url) {
+const account = {email: 'reader@example.org', password: 'test-only-password'};
+
+async function testLauncher(browser, url, keyFile) {
   // Point a fixture at the isolated service, never at the user's library.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownmem-entry-'));
   const file = path.join(dir, 'index.html');
@@ -30,13 +32,41 @@ async function testLauncher(browser, url) {
     await page.unroute(url + '/mark.svg');
     await page.reload({ waitUntil: 'commit' });
     await page.waitForURL(url + '/');
+    await page.getByRole('button', {name: '注册并进入'}).waitFor();
+    assert.equal((await page.request.get(url + '/api/memories')).status(),401);
+    assert.equal(await page.locator('#shell').count(),0);
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('#email').fill(account.email);
+    await page.locator('#password').fill(account.password);
+    await page.locator('#confirm').fill('does-not-match');
+    await page.locator('#key').fill('wrong');
+    await page.locator('button[type=submit]').click();
+    await page.getByText('两次输入的密码不一致。').waitFor();
+    await page.locator('#confirm').fill(account.password);
+    await page.locator('button[type=submit]').click();
+    await page.getByText('首次注册需要正确的访问密钥').waitFor();
+    await page.locator('#file').setInputFiles(keyFile);
+    await page.waitForFunction(() => document.querySelector('#key').value.length > 32);
+    await page.locator('button[type=submit]').click();
     await page.locator('.nothing').waitFor();
+    assert.equal((await page.request.post(url + '/api/auth/register', {data:account})).status(),409);
+    const cookies=await page.context().cookies();
+    assert(cookies.some(c=>c.name==='ownmem_session' && c.httpOnly && c.sameSite==='Strict'));
+    await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.locator('#shell').evaluate((el) => getComputedStyle(el).display), 'grid');
     assert.equal(await page.locator('.brand img').evaluate((img) => img.naturalWidth > 0), true);
     await page.locator('[data-action=prompt]:enabled').waitFor();
     await page.goto(url + '/index.html');
     await page.waitForURL(url + '/');
     await page.locator('.nothing').waitFor();
+    await page.locator('.toolbar .narrow').click();
+    await page.locator('[data-action=status]').click();
+    await page.locator('#logout').click();
+    await page.getByRole('button', {name:'登录'}).waitFor();
+    assert.equal((await page.request.get(url+'/api/status')).status(),401);
+    assert(await page.locator('#setup').isHidden());
+    console.log('Verified single-owner setup, key check, registered-only login and logout.');
     console.log('Verified offline instructions, file launcher and HTTP entry on an isolated port.');
   } finally {
     await page.close();
@@ -48,6 +78,7 @@ async function testOverview(page, url) {
   const project = '云端 / 离线 & 演示';
   const save = async (text, options) => {
     const res = await page.request.post(url + '/api/memories', {
+      headers: {Origin: url},
       data: {
         project,
         title: '同步讨论',
@@ -127,6 +158,7 @@ async function testOverview(page, url) {
   );
   await pane.locator('[data-key=current]').click();
   await page.request.post(url + '/api/insights/' + current.insight_id + '/review', {
+    headers: {Origin: url},
     data: { action: 'lock' },
   });
   await pane.getByText('已锁定').waitFor({ timeout: 9000 });
@@ -153,7 +185,7 @@ async function testOverview(page, url) {
   await page.locator('.project-crumb').click();
   await pane.waitFor();
   assert.equal(await page.locator('#query').inputValue(), '');
-  const removed = await page.request.delete(url + '/api/memories/' + current.id);
+  const removed = await page.request.delete(url + '/api/memories/' + current.id, {headers:{Origin:url}});
   assert(removed.ok());
   await pane
     .locator('.topic-block')
@@ -186,7 +218,7 @@ async function testOverview(page, url) {
   await page.goBack();
   await pane.locator('.discussion-block').waitFor();
   assert(page.url().endsWith('/discussions'));
-  assert((await page.request.delete(url + '/api/memories/' + second.id)).ok());
+  assert((await page.request.delete(url + '/api/memories/' + second.id, {headers:{Origin:url}})).ok());
   await pane.locator('.overview-empty').waitFor({ timeout: 9000 });
   assert.equal(await pane.locator('.discussion-block').count(), 0);
   assert(!page.url().endsWith('/discussions'));
@@ -195,7 +227,7 @@ async function testOverview(page, url) {
   );
 }
 
-async function test(url) {
+async function test(url,keyFile) {
   const browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'chrome' });
   const p = await browser.newPage({
     viewport: { width: 1440, height: 900 },
@@ -223,8 +255,14 @@ async function test(url) {
     );
   }
   try {
-    await testLauncher(browser, url);
+    await testLauncher(browser, url, keyFile);
     await p.goto(url);
+    await p.locator('#email').fill(account.email);
+    await p.locator('#password').fill('wrong password');
+    await p.locator('button[type=submit]').click();
+    await p.getByText('邮箱或密码错误').waitFor();
+    await p.locator('#password').fill(account.password);
+    await p.locator('button[type=submit]').click();
     await visible('.nothing');
     const template = fs.readFileSync('web/export-prompt.txt', 'utf8');
     await act('prompt');
@@ -244,6 +282,8 @@ async function test(url) {
       const intro = await p.evaluate(() => navigator.clipboard.readText());
       assert.equal(intro, await preview.inputValue());
       assert(intro.includes(url + '/mcp' + suffix) && intro.includes('memory_save'));
+      assert.match(intro, /OAuth 浏览器授权/);
+      assert.doesNotMatch(intro, /sk-ownmem-|auth\/settings\.json|access_token|OWNMEM_ACCESS_TOKEN/);
       if (idx === '1') {
         assert.doesNotMatch(intro, /-bind-project|hooks\.json|-hook /);
       } else {
@@ -251,10 +291,12 @@ async function test(url) {
         const client = codex ? 'codex' : 'antigravity';
         const file = codex ? '.codex/hooks.json' : '.agents/hooks.json';
         const event = codex ? 'UserPromptSubmit' : 'PreInvocation';
-        assert(intro.includes(url + '/api/automation') && intro.includes('-bind-project'));
+        assert(intro.includes('-bind-project "$PROJECT" -keep-binding'));
+        assert(intro.includes(`-mcp-login -mcp-client ${client} -port ${new URL(url).port}`));
+        assert(intro.includes('-mcp-stdio'));
         assert(intro.includes(file) && intro.includes('recall、capture、extract'));
         assert(intro.includes('信任') && intro.includes('入库待验证'));
-        if (codex) assert(intro.includes('/hooks') && intro.includes('trustStatus=trusted'));
+        if (codex) assert(intro.includes('/hooks') && intro.includes('trustStatus=trusted') && intro.includes('codex mcp login ownmem'));
         const template = JSON.parse(intro.split('\n').find((line) => line.startsWith('{"')));
         const hooks = codex ? template.hooks : template.ownmem;
         assert.deepEqual(Object.keys(hooks).sort(), ['SessionStart', event, 'Stop'].sort());
@@ -342,7 +384,8 @@ async function test(url) {
     await submit();
     await visible('#failure');
     await p.locator('#file').setInputFiles('examples/conversations.json');
-    await p.locator('[name=project]').fill('演示项目');
+    await p.locator('#modal select[name=project]').selectOption({ label: '＋ 新建项目' });
+    await p.locator('#new-project').fill('演示项目');
     await submit();
     await waitMain();
     await title('离线笔记');
@@ -621,6 +664,12 @@ async function test(url) {
     await click('button:text("复制 Gemini CLI 配置")');
     const mcp = JSON.parse(await p.evaluate(() => navigator.clipboard.readText()));
     assert.equal(mcp.mcpServers.ownmem.httpUrl, url + '/mcp/gemini');
+    await click('[data-tab=grants]');
+    await visible('.grant-empty');
+    await click('#grant-copy');
+    const hookup = await p.evaluate(() => navigator.clipboard.readText());
+    assert(hookup.includes('-mcp-login -mcp-client codex'));
+    assert.doesNotMatch(hookup, /sk-ownmem-|auth\/settings\.json|access_token/);
     await p.keyboard.press('Escape');
     assert.deepEqual(errors, []);
     console.log('Verified rich text, source grouping, revision restoration and model/inbox settings.');
@@ -685,6 +734,18 @@ async function test(url) {
     await create('DeepSeek', '原始记录丙', '', '另一组');
     await click('#groups [data-action=project][data-key="' + project + '"]');
     await count(3);
+    await act('import');
+    const destination = p.locator('#modal select[name=project]');
+    assert.equal(await destination.inputValue(), project);
+    await destination.selectOption('演示项目');
+    await click('#paste-toggle');
+    await p.locator('#paste-input').fill(pasted);
+    assert.equal(await p.locator('#paste-project').inputValue(), '');
+    await p.locator('#paste-project').selectOption('演示项目');
+    await p.locator('#paste-review').filter({ hasText: '演示项目' }).waitFor();
+    await click('#paste-toggle');
+    assert.equal(await destination.inputValue(), '演示项目');
+    await p.keyboard.press('Escape');
     assert.equal(await p.locator('.entry strong').first().textContent(), '原始记录甲');
     assert.equal(await p.locator('#groups .tag').count(), 5);
     assert.equal(await p.locator('#groups [data-action=source]').count(), 3);
@@ -734,6 +795,29 @@ async function test(url) {
     );
 
     await testOverview(p, url);
+    const target = '云端 / 离线 & 演示';
+    for (const mode of ['file', 'paste']) {
+      await act('import');
+      const name = '项目切换验证-' + mode;
+      if (mode === 'file') {
+        await destination.selectOption(target);
+        await p.locator('#file').setInputFiles({
+          name: name + '.txt', mimeType: 'text/plain', buffer: Buffer.from(name),
+        });
+      } else {
+        await click('#paste-toggle');
+        await p.locator('#paste-input').fill(JSON.stringify({
+          ownmemCapture: 1, records: [{ ...sample, title: name, text: name }],
+        }));
+        await p.locator('#paste-project').selectOption(target);
+      }
+      await submit();
+      await waitMain();
+      await title(name);
+      await act('edit');
+      assert.equal(await p.locator('#modal input[name=project]').inputValue(), target);
+      await p.keyboard.press('Escape');
+    }
     assert.deepEqual(errors, []);
     console.log(
       'Verified browser import, search, copy, links, archive/delete, filters, Markdown, escaping and responsive layout.',
@@ -762,7 +846,7 @@ async function test(url) {
         throw Error('server failed');
       }),
     ]);
-    await test('http://127.0.0.1:' + port);
+    await test('http://127.0.0.1:' + port,path.join(dir,'auth/settings.json'));
   } finally {
     app.kill('SIGTERM');
     if (app.exitCode === null) await once(app, 'exit');

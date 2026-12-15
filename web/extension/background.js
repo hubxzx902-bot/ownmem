@@ -20,9 +20,11 @@ function sourceOf(link) {
   return '网页';
 }
 async function storeClip(doc) {
+  const { token } = await chrome.storage.session.get('token');
+  if (!token) throw Error('请在扩展弹窗中设置本次浏览器会话的访问密钥。');
   const response = await fetch(BASE + '/api/clip', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
     body: JSON.stringify(doc),
     redirect: 'error',
     credentials: 'omit',
@@ -52,8 +54,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       url: dest.href,
     });
     await report(true, msg);
-  } catch (e) {
-    await report(false, '未保存。请确认本地记忆库正在运行。');
+  } catch {
+    await report(false, '未保存，请检查本地服务和扩展弹窗中的访问密钥。');
   }
 });
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -63,6 +65,6 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       report(true, status);
       reply({ status });
     })
-    .catch(() => reply({ status: '保存失败，请检查本地服务', error: true }));
+    .catch(() => reply({ status: '保存失败，请检查本地服务和访问密钥', error: true }));
   return true;
 });

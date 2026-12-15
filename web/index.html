@@ -8,18 +8,36 @@
     <title>打开 Ownmem · 个人记忆库</title>
     <style>
       :root {
-        font:
-          16px/1.65 -apple-system,
-          BlinkMacSystemFont,
-          'PingFang SC',
-          system-ui,
-          sans-serif;
-        color: #202333;
-        background: #f7f8fc;
-        --panel: white;
-        --sub: #596176;
-        --border: #e3e5ef;
-        --accent: #594acb;
+        --font-sans:
+          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
+          system-ui, sans-serif;
+        --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+        font: 14.5px/1.6 var(--font-sans);
+        color: #171716;
+        background: #f5f5f3;
+        --panel: #ffffff;
+        --sub: #61615c;
+        --border: #e3e3de;
+        --code-bg: #f0f0ec;
+        --accent: #1d5a85;
+        --solid: #1c1c1a;
+        --solid-hover: #30302d;
+        --on-solid: #ffffff;
+        -webkit-font-smoothing: antialiased;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color: #ededea;
+          background: #121211;
+          --panel: #1a1a18;
+          --sub: #9b9b94;
+          --border: #282825;
+          --code-bg: #242421;
+          --accent: #7ab2da;
+          --solid: #ededea;
+          --solid-hover: #ffffff;
+          --on-solid: #141413;
+        }
       }
       * {
         box-sizing: border-box;
@@ -27,84 +45,84 @@
       body {
         margin: 0;
         min-height: 100vh;
+        min-height: 100svh;
         display: grid;
         place-items: center;
         padding: 20px;
       }
       main {
-        width: min(100%, 456px);
-        padding: clamp(22px, 5vw, 36px);
+        width: min(100%, 428px);
+        padding: clamp(22px, 4.5vw, 32px);
         background: var(--panel);
         border: 1px solid var(--border);
-        border-radius: 20px;
-        box-shadow: 0 14px 48px #2225540a;
+        border-radius: 12px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
       }
       header {
         display: flex;
         align-items: center;
-        gap: 10px;
-        font-size: 20px;
-        font-weight: 700;
-        letter-spacing: -0.6px;
+        gap: 9px;
+        font-size: 16px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
       }
       h1 {
-        margin: 24px 0 10px;
-        font-size: 22px;
-        line-height: 1.4;
+        margin: 20px 0 8px;
+        font-size: 20px;
+        font-weight: 650;
+        line-height: 1.38;
+        letter-spacing: -0.02em;
       }
       p {
         color: var(--sub);
-        margin: 10px 0;
-        font-size: 14px;
+        margin: 8px 0;
+        font-size: 13.5px;
         overflow-wrap: anywhere;
       }
       code {
         color: inherit;
-        font-size: 0.95em;
+        font-family: var(--font-mono);
+        font-size: 0.9em;
+        background: var(--code-bg);
+        padding: 1px 5px;
+        border-radius: 4px;
         user-select: all;
       }
       a {
         display: block;
-        padding: 11px 16px;
-        background: #594acb;
-        color: white;
-        border-radius: 10px;
+        padding: 10px 16px;
+        background: var(--solid);
+        color: var(--on-solid);
+        border-radius: 7px;
         text-align: center;
         text-decoration: none;
-        margin: 23px 0 12px;
-        font-weight: 550;
+        margin: 20px 0 12px;
+        font-size: 14px;
+        font-weight: 560;
       }
       a:hover {
-        background: #493abe;
+        background: var(--solid-hover);
       }
       a:focus-visible {
-        outline: 3px solid var(--accent);
-        outline-offset: 3px;
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
       footer {
         color: var(--sub);
         text-align: center;
-        font-size: 13px;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          color: #f1f1f9;
-          background: #14151c;
-          --panel: #1e1f29;
-          --sub: #b4bace;
-          --border: #343649;
-          --accent: #b9afff;
-        }
+        font-size: 12px;
       }
     </style>
   </head>
   <body>
     <main>
       <header>
-        <svg viewBox="0 0 40 40" width="36" height="36" fill="#7662ef" aria-hidden="true">
-          <path d="M22 2a18 18 0 1 0 16 20c-3.6 4.7-10.8 7.2-17.9 4.6-8.8-3.1-8.7-17.8 1.9-24.6Z" />
-          <path d="M25 4.3c1.3 7 3.1 9 10 10-6.9 1.1-8.7 3-10 10-1.1-7-3-8.9-10-10 7-1 8.9-3 10-10Z" />
-          <circle cx="35.4" cy="4.1" r="2.4" />
+        <svg viewBox="0 0 40 40" width="24" height="24" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="34" height="34" rx="8" fill="#1C1C1A" stroke="#343430" stroke-width="1" />
+          <rect x="11" y="10" width="3.5" height="20" rx="1.2" fill="#F5F5F2" />
+          <path d="M17.5 10H27.2C28.2 10 29 10.8 29 11.8V28.2C29 29.2 28.2 30 27.2 30H17.5V10Z" fill="#F5F5F2" />
+          <rect x="20.5" y="14.5" width="5.5" height="2" rx="0.8" fill="#1C1C1A" />
+          <rect x="20.5" y="19" width="4" height="2" rx="0.8" fill="#1C1C1A" />
         </svg>
         Ownmem
       </header>

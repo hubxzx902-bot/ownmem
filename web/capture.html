@@ -2,14 +2,30 @@
 <html lang="zh-CN">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none';base-uri 'none'">
 <title>Ownmem · 离线采集</title>
 <style>
-:root{font:16px/1.65 -apple-system,system-ui,sans-serif;background:#f7f7fd;color:#222539}main{max-width:590px;margin:auto;padding:24px 12px}h1{font-size:24px;margin:0}section{background:white;padding:18px;border:1px solid #e2e1ef;border-radius:16px}p{color:#595d74;font-size:14px}
-label{display:block;margin:12px 0;font-weight:500}input,textarea,select,button{width:100%;box-sizing:border-box;border:1px solid #dbd9e8;background:white;color:inherit;font:inherit;padding:9px 11px;border-radius:9px}
-button{cursor:pointer;margin-top:10px}button[type=submit]{background:#5547ce;color:white}span{color:#5547ce;font-weight:650}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}small{color:#525970}
+:root{--sans:-apple-system,BlinkMacSystemFont,'PingFang SC',system-ui,sans-serif;--bg:#f5f5f3;--surface:#ffffff;--ink:#171716;--sub:#61615c;--border:#e3e3de;--line:#d0d0ca;--accent:#1d5a85;--solid:#1c1c1a;--solid-h:#30302d;--on-solid:#ffffff;font:14.5px/1.6 var(--sans);background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+@media(prefers-color-scheme:dark){:root{--bg:#121211;--surface:#1a1a18;--ink:#ededea;--sub:#9b9b94;--border:#282825;--line:#383834;--accent:#7ab2da;--solid:#ededea;--solid-h:#ffffff;--on-solid:#141413}}
+*{box-sizing:border-box}body{margin:0}main{max-width:570px;margin:auto;padding:26px 14px 36px}
+.kicker{color:var(--sub);font-size:13px;font-weight:600}
+h1{font-size:22px;font-weight:650;margin:2px 0 6px;letter-spacing:-.02em}
+section{background:var(--surface);padding:18px;border:1px solid var(--border);border-radius:10px}
+p{color:var(--sub);font-size:13.5px;margin:0 0 14px}
+label{display:block;margin:12px 0;font-weight:540;font-size:13px}
+input,textarea,select,button{width:100%;border:1px solid var(--line);background:var(--surface);color:inherit;font:inherit;padding:8px 10px;border-radius:6px;margin-top:5px}
+input:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 20%,transparent)}
+button{cursor:pointer;margin-top:9px;font-weight:530;min-height:38px}
+button:hover{background:var(--bg)}
+button[type=submit]{background:var(--solid);border-color:var(--solid);color:var(--on-solid)}
+button[type=submit]:hover{background:var(--solid-h);border-color:var(--solid-h)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+small{display:block;color:var(--sub);font-size:12px;margin-top:4px}
+#state{margin:10px 0 0;color:var(--ink)}
+@media(max-width:480px){.pair{grid-template-columns:1fr}}
 </style>
-<main><span>Ownmem</span><h1>离线采集</h1>
+<main><span class="kicker">Ownmem</span><h1>离线采集</h1>
 <p>把手机或平板上的对话暂存在当前页面。导出后将文件传回电脑，选择「导入」或放进已启用的收件箱。页面不发送网络请求。</p>
 <section><form>
 <div class="pair"><label>来源<select name="source"><option>移动端</option><option>ChatGPT</option><option>Gemini</option><option>NotebookLM</option><option>DeepSeek</option><option>Codex</option><option>Antigravity</option><option>Claude</option><option>其他</option></select></label>

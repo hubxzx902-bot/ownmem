@@ -1,4 +1,4 @@
-"""Verify the local Codex -> MCP -> Ownmem path. No model turn or API key."""
+"""Verify authenticated Codex -> MCP -> Ownmem on an isolated fixture."""
 
 import argparse
 import json
@@ -100,6 +100,7 @@ def verify(proc, args, home):
 if __name__ == "__main__":
     opts = argparse.ArgumentParser()
     opts.add_argument("--port", type=int, default=17836)
+    opts.add_argument("--stdio", action="store_true", help="Test the loopback stdio adapter")
     opts.add_argument(
         "--client",
         choices=["Codex", "Gemini", "DeepSeek", "ChatGPT", "NotebookLM", "Antigravity"],
@@ -115,9 +116,15 @@ if __name__ == "__main__":
     args = opts.parse_args()
     with tempfile.TemporaryDirectory(prefix="ownmem-codex-") as home:
         suffix = "" if args.client == "Codex" else "/" + args.client.lower()
-        Path(home, "config.toml").write_text(
-            f'[mcp_servers.ownmem]\nurl = "http://127.0.0.1:{args.port}/mcp{suffix}"\n'
-        )
+        key_file = Path(os.environ.get("OWNMEM_ACCESS_FILE", f".local/ownmem-client/{args.port}/settings.json")).resolve()
+        if args.stdio:
+            if suffix:
+                opts.error("stdio is only available for Codex")
+            command = json.dumps(str(Path("bin/ownmem").resolve()))
+            transport = f'command = {command}\nargs = ["-mcp-stdio", "-port", "{args.port}"]\nenv_vars = ["OWNMEM_ACCESS_FILE"]'
+        else:
+            transport = f'url = "http://127.0.0.1:{args.port}/mcp{suffix}"\nbearer_token_env_var = "OWNMEM_ACCESS_TOKEN"'
+        Path(home, "config.toml").write_text("[mcp_servers.ownmem]\n" + transport + "\n")
         env = {
             "HOME": home,
             "CODEX_HOME": home,
@@ -125,6 +132,10 @@ if __name__ == "__main__":
             "RUST_LOG": "error",
             "NO_PROXY": "localhost,127.0.0.1",
         }
+        if args.stdio:
+            env["OWNMEM_ACCESS_FILE"] = str(key_file)
+        else:
+            env["OWNMEM_ACCESS_TOKEN"] = json.loads(key_file.read_text())["access_token"]
         proc = subprocess.Popen(
             ["codex", "app-server", "--stdio"],
             env=env,

@@ -76,7 +76,7 @@ func (s *Store) capture(in Capture) (Change, error) {
 	}
 	in.Project = strings.TrimSpace(in.Project)
 	if in.Project == "" {
-		in.Project = "未分类"
+		in.Project = defaultProject
 	}
 	m := Memory{
 		Meta:     Meta{Source: in.Source, Title: in.Title, Project: in.Project, Kind: in.Kind, Tags: in.Tags, URL: in.URL, At: at, UpdatedAt: updated, Channel: in.channel, Writer: in.writer},

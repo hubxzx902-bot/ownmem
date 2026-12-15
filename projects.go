@@ -121,6 +121,12 @@ func (s *Store) bindings() ([]Binding, error) {
 	return items, rows.Err()
 }
 func (s *Store) bind(w Binding) error {
+	return s.bindWorkspace(w, false)
+}
+
+// Re-running the Agent setup must not require access to the administrative
+// API just to look up and preserve a project's existing name and aliases.
+func (s *Store) bindWorkspace(w Binding, keepBinding bool) error {
 	if !filepath.IsAbs(w.Root) || strings.TrimSpace(w.Project) == "" || len([]rune(w.Project)) > 60 || len(w.Aliases) > 400 {
 		return errors.New("请指定绝对工作区路径和有效项目")
 	}
@@ -135,7 +141,10 @@ func (s *Store) bind(w Binding) error {
 	}
 	w.Project = strings.TrimSpace(w.Project)
 	_, err = s.db.Exec(`INSERT INTO bindings(root,project,recall,capture,extract,aliases) VALUES(?,?,?,?,?,?)
- ON CONFLICT(root) DO UPDATE SET project=excluded.project,recall=excluded.recall,capture=excluded.capture,extract=excluded.extract,aliases=excluded.aliases`, root, w.Project, w.Recall, w.Capture, w.Extract, w.Aliases)
+ ON CONFLICT(root) DO UPDATE SET
+ project=CASE WHEN ? THEN bindings.project ELSE excluded.project END,
+ aliases=CASE WHEN ? THEN bindings.aliases ELSE excluded.aliases END,
+ recall=excluded.recall,capture=excluded.capture,extract=excluded.extract`, root, w.Project, w.Recall, w.Capture, w.Extract, w.Aliases, keepBinding, keepBinding)
 	return err
 }
 func (s *Store) bindingFor(workspace string) (Binding, bool) {

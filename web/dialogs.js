@@ -86,10 +86,12 @@ export async function showDialog(type, actions) {
         </div>
         <div id="paste-panel" hidden>
         <label>AI 返回的 JSON<textarea rows="4" id="paste-input" spellcheck="false" placeholder="在这里粘贴完整的 Ownmem JSON，支持带代码围栏的回复"></textarea></label>
+        <label>目标项目<select id="paste-project"><option value="">保留 JSON 中的项目</option>${options(Object.keys(f.projects))}</select></label>
         <div class="help" id="paste-review" role="status"></div>
         </div>
         <div class="import-fields"><div class="pair"><label><span id="source-caption">数据来源</span><select name="source"><option value="">自动识别</option>${options(sources.slice(1))}</select></label>
-        ${projectInput(q.project)}</div>
+        <label>目标项目<select name="project"><option value="">自动识别或未分类</option>${options(Object.keys(f.projects), q.project)}<option value="" data-new>＋ 新建项目</option></select></label></div>
+        <label hidden>新项目名称<input id="new-project" maxlength="60" placeholder="输入项目名称"></label>
         <label class="drop">${ico('CloudUpload', 30)}<b id="filename">选择文件或拖到这里</b><small>对话导出包、文档、图片或音频 · 支持多选</small>
         <input type="file" id="file" multiple accept=".zip,.json,.jsonl,.zst,.ndjson,.md,.markdown,.txt,.html,.htm,.pdf,.docx,.csv,.png,.jpg,.jpeg,.gif,.webp,.wav,.mp3,.m4a,.aac,.flac,.ogg,.oga,.opus,.webm" aria-label="选择导出文件"></label>
         <label class="choose-dir">${ico('Folder', 15)} 选择项目或笔记本文件夹<input id="folder" type="file" webkitdirectory multiple></label>
@@ -100,6 +102,13 @@ export async function showDialog(type, actions) {
         <p class="help">原文一致的记录合并展示，保留各来源。单个附件上限 64 MB，导入总量上限 512 MB。</p></div>${footer('开始导入')}`,
       );
       bindPaste(actions.pastedText);
+      const dest = $('#modal select[name=project]');
+      const newProject = $('#new-project');
+      dest.onchange = () => {
+        const create = dest.selectedOptions[0].hasAttribute('data-new');
+        newProject.parentElement.hidden = !create;
+        if (create) newProject.focus();
+      };
       const updateRule = () => {
         const src = $('#modal select[name=source]').value;
         $('#supported').textContent =
@@ -208,8 +217,15 @@ export async function showDialog(type, actions) {
         }
         setFile(selected);
         e.target.value = '';
-        const dest = $('#modal [name=project]');
-        if (!dest.value) dest.value = selected[0].webkitRelativePath.split('/')[0];
+        if (dest.selectedIndex === 0) {
+          const folder = selected[0].webkitRelativePath.split('/')[0];
+          if (Object.hasOwn(f.projects, folder)) dest.value = folder;
+          else {
+            dest.selectedIndex = dest.options.length - 1;
+            newProject.value = folder;
+            dest.onchange();
+          }
+        }
       };
       $('.drop').ondragover = (e) => {
         e.preventDefault();
@@ -396,6 +412,8 @@ export async function showDialog(type, actions) {
         const body = new FormData();
         if (!$('#paste-panel').hidden) {
           const bundle = parsePaste($('#paste-input').value);
+          const project = $('#paste-project').value;
+          if (project) for (const record of bundle.records) record.project = project;
           body.append('via', 'paste');
           body.append(
             'file',
@@ -404,6 +422,10 @@ export async function showDialog(type, actions) {
           for (const key of Object.keys(payload)) delete payload[key];
         } else {
           if (!batches.length) throw Error('请选择文件或粘贴 JSON');
+          if ($('#modal select[name=project] option[data-new]:checked')) {
+            payload.project = $('#new-project').value.trim();
+            if (!payload.project) throw Error('请输入新项目名称');
+          }
           body.append('note', payload.note || '');
           delete payload.note;
           if (

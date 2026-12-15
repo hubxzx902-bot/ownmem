@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import os
 import sys
 import urllib.request as http
+from pathlib import Path
 
 opts = argparse.ArgumentParser()
 opts.add_argument("--source", default="手动保存")
@@ -25,10 +27,20 @@ class LocalOnly(http.HTTPRedirectHandler):
 
 opener = http.build_opener(http.ProxyHandler({}), LocalOnly())
 url = f"http://127.0.0.1:{port}"
+default = Path(__file__).resolve().parents[1] / ".local" / "ownmem-client" / str(port) / "settings.json"
+try:
+    path = Path(os.environ.get("OWNMEM_ACCESS_FILE", default))
+    if not path.is_file() or path.stat().st_mode & 0o077:
+        raise ValueError()
+    token = json.loads(path.read_text())["access_token"]
+    if not isinstance(token, str) or not token.isascii() or not token.isprintable() or not 32 <= len(token) <= 256:
+        raise ValueError()
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit("请用 OWNMEM_ACCESS_FILE 指定权限为 0600 的访问密钥文件。")
 request = http.Request(
     url + "/api/memories",
     data=json.dumps(args, ensure_ascii=False).encode(),
-    headers={"Content-Type": "application/json"},
+    headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
 )
 try:
     saved = json.load(opener.open(request, timeout=10))

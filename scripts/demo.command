@@ -10,7 +10,7 @@ if [ -z "${DEMO_DATA:-}" ] && [ -f .local/experience/memories.sqlite ]; then
 fi
 url="http://127.0.0.1:$port"
 ollama_url="${DEMO_OLLAMA:-http://127.0.0.1:11478}"
-if curl --noproxy '*' -fsS --max-time 2 "$url/api/status" >/dev/null 2>&1; then
+if curl --noproxy '*' -sS --max-time 2 "$url/api/status" >/dev/null 2>&1; then
   echo "端口 $port 上已有服务，不写入任何数据。$url"
   if [ "$(uname -s)" = Darwin ] && [ -z "${NO_OPEN:-}" ]; then open "$url"; fi
   exit 0
@@ -35,7 +35,7 @@ fi
 ./bin/ownmem -port "$port" -data "$dir" -ollama "$ollama_url" &
 service=$!
 i=0
-until curl --noproxy '*' -fsS --max-time 2 "$url/api/status" >/dev/null 2>&1; do
+until curl --noproxy '*' -fsS --max-time 2 "$url/api/auth/status" >/dev/null 2>&1; do
   kill -0 "$service"
   i=$((i+1))
   if [ "$i" -gt 80 ]; then echo "服务启动超时"; exit 1; fi
@@ -43,8 +43,13 @@ until curl --noproxy '*' -fsS --max-time 2 "$url/api/status" >/dev/null 2>&1; do
 done
 kill -0 "$service"
 if [ "$fresh" -eq 1 ]; then
-  curl --noproxy '*' -fsS -X POST "$url/api/import?project=Demo" -H 'Content-Type: application/octet-stream' --data-binary @examples/conversations.json
+  python3 - "$dir/auth/settings.json" <<'PY' | curl --noproxy '*' -fsS -X POST "$url/api/import?project=Demo" -H @- -H 'Content-Type: application/octet-stream' --data-binary @examples/conversations.json
+import json,sys
+with open(sys.argv[1]) as f:
+    print("Authorization: Bearer " + json.load(f)["access_token"])
+PY
 fi
+echo "首次注册时选择密钥文件 $dir/auth/settings.json"
 echo "演示数据保存在 ${dir}。打开 $url ，按 Ctrl+C 停止。"
 if [ "$(uname -s)" = Darwin ] && [ -z "${NO_OPEN:-}" ]; then open "$url"; fi
 wait "$service"

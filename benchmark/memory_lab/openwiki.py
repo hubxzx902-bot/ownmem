@@ -44,7 +44,11 @@ def setting(home, port=0):
     }
 
 
-def pull(home, transport, operations):
+def pull(home, transport, operations, *, access_token=None):
+    env = setting(home)
+    if access_token:
+        env["OWNMEM_ACCESS_TOKEN"] = access_token
+        transport = {**transport, "headers": {"Authorization": "Bearer ${OWNMEM_ACCESS_TOKEN}"}}
     conf = {
         "enabled": True,
         "transport": transport,
@@ -54,7 +58,7 @@ def pull(home, transport, operations):
     write(home / "connectors/custom-mcp/config.json", conf)
     cmd = ["node", HERE / "pull.mjs", DIST]
     p = subprocess.run(
-        cmd, cwd=home, env=setting(home), check=True, capture_output=True, text=True, timeout=120
+        cmd, cwd=home, env=env, check=True, capture_output=True, text=True, timeout=120
     )
     raw = Path(json.loads(p.stdout.strip().splitlines()[-1])["rawFiles"][0])
     results = json.loads(raw.read_text())["operations"]

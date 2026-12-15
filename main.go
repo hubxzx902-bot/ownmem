@@ -34,12 +34,40 @@ func main() {
 	base := flag.String("ollama", "http://127.0.0.1:11434", "本地 Ollama 地址，留空禁用语义向量")
 	model := flag.String("model", "qwen3-embedding:0.6b-q8_0", "Ollama 向量模型")
 	hook := flag.String("hook", "", "从标准输入处理 codex 或 antigravity 事件")
+	stdio := flag.Bool("mcp-stdio", false, "通过标准输入输出转发到已认证的本机 MCP 服务")
+	login := flag.Bool("mcp-login", false, "在浏览器授权本机 MCP 转发器和 Hook，自动保存凭据")
+	noBrowser := flag.Bool("no-browser", false, "仅输出 -mcp-login 的本机授权页地址")
+	autoCapture := flag.String("auto-capture", "", "全局 Stop Hook 使用的本机记忆库绝对目录")
+	mcpClient := flag.String("mcp-client", "codex", "stdio 客户端 codex 或 antigravity")
 	workspace := flag.String("workspace", "", "项目绝对路径")
 	project := flag.String("bind-project", "", "将上述工作区绑定到指定项目，启用本地召回和采集后退出")
+	keepBinding := flag.Bool("keep-binding", false, "接入已有记忆库时保留工作区原有项目和别名，仅启用三个自动记忆开关")
 	aliases := flag.String("aliases", "", "工作区别名，逗号分隔")
 	flag.Parse()
+	if *noBrowser && !*login || *login && (*stdio || *hook != "" || *project != "") {
+		log.Fatal("请单独运行 -mcp-login，需要时可加 -no-browser")
+	}
+	if *login {
+		adapter, err := adapterFor(*mcpClient, *port)
+		if err != nil {
+			log.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := adapter.login(ctx, func(link string) { launchAuthorization(link, *noBrowser) }); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("已授权本机 %s，可在「记忆库设置 → MCP 授权」中撤销。", *mcpClient)
+		return
+	}
+	if *stdio {
+		if err := localMCP(*workspace, *mcpClient, *port, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *hook != "" {
-		hookMain(*hook, *workspace, *port)
+		hookMain(*hook, *workspace, *autoCapture, *port)
 		return
 	}
 	engine, err := newEngine(*base, *model)
@@ -47,9 +75,12 @@ func main() {
 		log.Fatal(err)
 	}
 	source := filepath.Join(*dir, "memories.sqlite")
-	if *backup != "" || *repair != "" {
+	if *keepBinding && *project == "" {
+		log.Fatal("-keep-binding 需与 -bind-project 一起使用")
+	}
+	if *backup != "" || *repair != "" || *keepBinding {
 		if _, err = os.Stat(source); err != nil {
-			log.Fatal("未找到待备份的数据库")
+			log.Fatal("未找到已有记忆库")
 		}
 	}
 	store, err := openStore(source, engine)
@@ -66,8 +97,15 @@ func main() {
 		return
 	}
 	if *project != "" {
-		if err := store.bind(Binding{Root: *workspace, Project: *project, Aliases: *aliases, Recall: true, Capture: true, Extract: true}); err != nil {
+		if err := store.bindWorkspace(Binding{Root: *workspace, Project: *project, Aliases: *aliases, Recall: true, Capture: true, Extract: true}, *keepBinding); err != nil {
 			log.Fatal(err)
+		}
+		if *keepBinding {
+			w, ok := store.bindingFor(*workspace)
+			if !ok || !w.Recall || !w.Capture || !w.Extract {
+				log.Fatal("自动记忆开关未启用，请核对工作区")
+			}
+			log.Printf("已绑定 %q，recall、capture、extract 均已启用", w.Project)
 		}
 		return
 	}
@@ -86,7 +124,11 @@ func main() {
 		return
 	}
 	addr := "127.0.0.1:" + strconv.Itoa(*port)
-	server := &http.Server{Addr: addr, Handler: store.handler("http://" + addr), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, IdleTimeout: time.Minute}
+	auth, err := openAccess(*dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	server := &http.Server{Addr: addr, Handler: store.serverHandler("http://"+addr, auth), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, IdleTimeout: time.Minute}
 	if *docker {
 		server.Addr = "0.0.0.0:" + strconv.Itoa(*port)
 	}
@@ -138,17 +180,15 @@ func decode(w http.ResponseWriter, r *http.Request, x any) error {
 	}
 	return nil
 }
-func (s *Store) handler(base string) http.Handler {
+func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	mux := http.NewServeMux()
 	s.settingsAPI(mux)
 	s.versionAPI(mux)
 	s.libraryAPI(mux)
 	s.automationAPI(mux, base)
 	mux.HandleFunc("GET /api/attachments/{id}", s.serveAttachment)
-	mux.Handle("POST /mcp", s.mcpHandler(base, "Codex"))
-	mux.Handle("POST /mcp/other", s.mcpHandler(base, "其他"))
-	for _, client := range []string{"Codex", "Claude", "Gemini", "Antigravity", "DeepSeek", "ChatGPT", "NotebookLM"} {
-		mux.Handle("POST /mcp/"+strings.ToLower(client), s.mcpHandler(base, client))
+	for path, client := range mcpResources {
+		mux.Handle("POST "+path, s.mcpHandler(base, client))
 	}
 	mux.HandleFunc("GET /extension.zip", extensionZIP)
 	mux.HandleFunc("POST /api/clip", func(w http.ResponseWriter, r *http.Request) {
@@ -250,7 +290,7 @@ func (s *Store) handler(base string) http.Handler {
 		if origin == "chrome-extension://afjolnojhgibafgadcmdmiikfepcdcdf" && r.Host == strings.TrimPrefix(base, "http://") && r.URL.Path == "/api/clip" && (r.Method == "OPTIONS" || r.Method == "POST") {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "POST")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 			if r.Method == "OPTIONS" {
 				w.WriteHeader(204)
 				return
@@ -275,6 +315,6 @@ func (s *Store) handler(base string) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		mux.ServeHTTP(w, r)
+		auth.serve(w, r, mux)
 	})
 }

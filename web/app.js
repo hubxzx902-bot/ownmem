@@ -204,7 +204,9 @@ async function browse(filter = {}, multiple = false, tab = 'current') {
   $('.project-home').hidden = true;
   st.filter = next;
   $('#query').value = st.filter.q;
-  drawNav();
+  const { project, view, source, tag, channel } = next;
+  const nextScope = new URLSearchParams({ project, view, source, tag, channel }).toString();
+  drawNav(st.optionsScope === nextScope);
   await load(null, false, false, true);
 }
 async function afterChange(id, reset = false) {

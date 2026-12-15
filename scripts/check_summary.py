@@ -41,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix="ownmem-summary-") as d:
     )
 
     def call(path, payload=None, mime="application/json"):
-        req = http.Request(addr + path, data=payload, headers={"Content-Type": mime})
+        key = json.loads(Path(d, "auth", "settings.json").read_text())["access_token"]
+        req = http.Request(addr + path, data=payload, headers={"Content-Type": mime, "Authorization": "Bearer " + key})
         with opener.open(req, timeout=75) as resp:
             return json.load(resp)
 

@@ -81,8 +81,9 @@ class ToolError(RuntimeError):
 
 
 class Client:
-    def __init__(self, port):
+    def __init__(self, port, key_file=None):
         self.base = f"http://127.0.0.1:{port}"
+        self.key_file = key_file
 
     def api(self, path, data=None, mime="application/json", method=None):
         body = data if isinstance(data, bytes) or data is None else json.dumps(data).encode()
@@ -92,6 +93,8 @@ class Client:
             method=method,
             headers={"Content-Type": mime, "Accept": "application/json, text/event-stream"},
         )
+        if self.key_file and self.key_file.is_file():
+            req.add_header("Authorization", "Bearer " + json.loads(self.key_file.read_text())["access_token"])
         try:
             with HTTP.open(req, timeout=60) as response:
                 return json.load(response)
@@ -152,7 +155,7 @@ def service(binary, directory, ollama_port=0, model=MODEL):
         stderr=subprocess.PIPE,
     )
     try:
-        client = Client(port)
+        client = Client(port, Path(directory) / "auth" / "settings.json")
         for _ in range(250):
             if process.poll() is not None:
                 raise RuntimeError(process.stderr.read().decode())

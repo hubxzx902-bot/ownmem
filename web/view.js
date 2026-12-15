@@ -45,6 +45,18 @@ export const st = {
   total: 0,
 };
 let noticeTimer;
+const sessions = typeof BroadcastChannel === 'function' ? new BroadcastChannel('ownmem-session') : null;
+function locked() {
+  document.body.replaceChildren();
+  location.reload();
+}
+if (sessions) sessions.onmessage = (e) => { if (e.data === 'logout') locked(); };
+window.addEventListener('pageshow', (event) => { if (event.persisted) locked(); });
+export async function logout() {
+  await api('auth/logout', 'POST', {});
+  sessions?.postMessage('logout');
+  locked();
+}
 export async function api(path, method = 'GET', data, signal) {
   const file = data instanceof Blob;
   const r = await fetch('/api/' + path, {
@@ -56,6 +68,10 @@ export async function api(path, method = 'GET', data, signal) {
         : {},
     body: file || data instanceof FormData ? data : JSON.stringify(data),
   });
+  if (r.status === 401) {
+    locked();
+    throw Error('会话已失效');
+  }
   const payload = await r.json();
   if (!r.ok) throw Error(payload.error || '操作失败');
   return payload;
@@ -125,83 +141,187 @@ function timeline(m) {
     .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
     .join('')}</dl></details>`;
 }
-export function drawNav() {
+function ensureNavSkeleton(root) {
+  if (root.dataset.ready) return;
+  root.dataset.ready = '1';
+  root.innerHTML =
+    `<div class="nav-core">` +
+    Object.entries(pages)
+      .map(
+        ([k, name], i) =>
+          `<button class="nav-item" data-action="page" data-key="${k}"><span>${ico(['Layers', 'Star', 'Archive'][i], 18)}</span><span class="clip">${esc(name)}</span><small>0</small></button>`,
+      )
+      .join('') +
+    `<button class="nav-item" data-action="library"><span>${ico('BookMarked', 18)}</span><span class="clip">结构化记忆</span><small>0</small></button>` +
+    `</div>` +
+    `<div class="group" data-group="projects" hidden><div class="caption"><span>项目</span><button data-action="projects" aria-label="项目管理">管理</button></div><div class="project-list"></div></div>` +
+    `<div class="group" data-group="sources" hidden><div class="caption"><span>记忆来源</span><span class="caption-end"></span></div><div class="source-list"></div></div>` +
+    `<div class="group" data-group="tags" hidden><div class="caption"><span class="caption-title">标签</span><span class="caption-end"></span></div><div class="tag-list"></div></div>`;
+}
+
+function syncChildren(container, items, makeOrUpdate) {
+  const existing = new Map();
+  for (const el of container.children) {
+    if (el.dataset.key !== undefined) existing.set(el.dataset.key, el);
+  }
+  items.forEach((item, i) => {
+    const key = item[0];
+    const prev = existing.get(key);
+    if (prev) existing.delete(key);
+    const el = makeOrUpdate(prev, item);
+    if (container.children[i] !== el) {
+      container.insertBefore(el, container.children[i] || null);
+    }
+  });
+  for (const stale of existing.values()) stale.remove();
+}
+
+export function drawNav(syncFacets = true) {
   const f = st.facets,
     v = st.filter;
   if (!f) return;
-  const nav = (key, label, icon, count, active, extra = '', tone = '') =>
-    `<button class="nav-item ${active ? 'active' : ''}" data-action="${key}" ${extra} ${active ? 'aria-current="page"' : ''}>
-   <span class="${tone}">${ico(icon, 18)}</span><span class="clip">${esc(label)}</span><small>${count}</small></button>`;
-  const group = (label, inside, link = '') =>
-    `<div class="group"><div class="caption"><span>${label}</span>${link}</div>${inside}</div>`;
-  const projects = ordered(f.projects)
-    .map(([key, n]) =>
-      nav(
-        'project',
-        key,
-        'Folder',
-        n,
-        v.project === key,
-        `data-key="${esc(key)}"`,
-        'folder ' + colorFor(key),
-      ),
-    )
-    .join('');
-  const facets = st.options || f,
-    selected = selectedSources();
-  const platforms = ordered(facets.sources);
-  for (const k of selected) if (!platforms.some(([src]) => k === src)) platforms.push([k, 0]);
-  const labels = ordered(facets.tags),
-    top = labels.slice(0, 5);
-  if (v.tag && !top.some(([key]) => key === v.tag)) top.splice(4, 1, [v.tag, facets.tags[v.tag] || 0]);
-  const tags = top
-    .map(
-      ([key, n]) =>
-        `<button data-action="tag" title="${esc(key)} · ${n} 条" aria-pressed="${v.tag === key}" class="tag ${v.tag === key ? 'selected' : ''}" data-key="${esc(key)}"><span>#</span><b class="clip">${esc(key)}</b></button>`,
-    )
-    .join('');
-  const sources = platforms
-    .map(
-      ([
-        key,
-        n,
-      ]) => `<button class="source-filter" data-action="source" data-key="${esc(key)}" aria-pressed="${selected.includes(key)}">
-    ${sourceIcon(key)}<span class="clip">${esc(key)}</span><small>${n}</small>${selected.includes(key) ? ico('Check', 14) : ''}</button>`,
-    )
-    .join('');
-  $('#groups').innerHTML =
-    Object.entries(pages)
-      .map(([k, name], i) =>
-        nav(
-          'page',
-          name,
-          ['Layers', 'Star', 'Archive'][i],
-          f[k === 'archive' ? 'archived' : k],
-          v.view === k && !v.project && !v.tag && !v.source && !v.channel,
-          `data-key="${k}"`,
-        ),
-      )
-      .join('') +
-    nav('library', '结构化记忆', 'BookMarked', f.insights || 0, false) +
-    (projects || f.archived
-      ? group('项目', projects, '<button data-action="projects" aria-label="项目管理">管理</button>')
-      : '') +
-    (sources
-      ? group(
-          '记忆来源',
-          `<div class="source-list">${sources}</div>`,
-          selected.length ? '<button data-action="reset-source">清空</button>' : '<small>可多选</small>',
-        )
-      : '') +
-    (tags
-      ? group(
-          labels.length > 5 ? '常用标签' : '标签',
-          `<div class="tag-list">${tags}</div>`,
+  const root = $('#groups');
+  ensureNavSkeleton(root);
+
+  const core = root.querySelector('.nav-core');
+  for (const btn of core.children) {
+    const act = btn.dataset.action,
+      k = btn.dataset.key;
+    const count =
+      act === 'library' ? f.insights || 0 : f[k === 'archive' ? 'archived' : k] || 0;
+    const small = btn.querySelector('small');
+    if (small.textContent !== String(count)) small.textContent = String(count);
+    const active =
+      act === 'page' && v.view === k && !v.project && !v.tag && !v.source && !v.channel;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+
+  const projectItems = ordered(f.projects);
+  const projectsGroup = root.querySelector('[data-group="projects"]');
+  const projectList = projectsGroup.querySelector('.project-list');
+  const showProjects = projectItems.length > 0 || Boolean(f.archived);
+  projectsGroup.hidden = !showProjects;
+  if (showProjects) {
+    syncChildren(projectList, projectItems, (el, [key, n]) => {
+      if (!el) {
+        const wrap = document.createElement('div');
+        wrap.innerHTML = `<button class="nav-item" data-action="project" data-key="${esc(key)}"><span class="folder ${colorFor(key)}">${ico('Folder', 18)}</span><span class="clip">${esc(key)}</span><small>${n}</small></button>`;
+        el = wrap.firstElementChild;
+      } else {
+        const small = el.querySelector('small');
+        if (small.textContent !== String(n)) small.textContent = String(n);
+      }
+      const active = v.project === key;
+      el.classList.toggle('active', active);
+      if (active) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+      return el;
+    });
+  } else if (projectList.children.length) {
+    projectList.replaceChildren();
+  }
+
+  const selected = selectedSources();
+  const sourcesGroup = root.querySelector('[data-group="sources"]');
+  const sourceList = sourcesGroup.querySelector('.source-list');
+  const sourcesEnd = sourcesGroup.querySelector('.caption-end');
+
+  const updateSourceState = (el, key) => {
+    const on = selected.includes(key);
+    el.setAttribute('aria-pressed', String(on));
+    const check = el.querySelector('[data-check]');
+    if (on && !check) {
+      el.insertAdjacentHTML(
+        'beforeend',
+        `<svg class="glyph" data-check="1" aria-hidden="true" width="14" height="14"><use href="/icons.svg#Check"></use></svg>`,
+      );
+    } else if (!on && check) {
+      check.remove();
+    }
+  };
+
+  if (syncFacets || !sourcesGroup.dataset.ready) {
+    sourcesGroup.dataset.ready = '1';
+    const facets = st.options || f;
+    const platforms = ordered(facets.sources);
+    for (const k of selected) if (!platforms.some(([src]) => k === src)) platforms.push([k, 0]);
+    sourcesGroup.hidden = !platforms.length;
+    if (platforms.length) {
+      syncChildren(sourceList, platforms, (el, [key, n]) => {
+        if (!el) {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = `<button class="source-filter" data-action="source" data-key="${esc(key)}" aria-pressed="false">${sourceIcon(key)}<span class="clip">${esc(key)}</span><small>${n}</small></button>`;
+          el = wrap.firstElementChild;
+        } else {
+          const small = el.querySelector('small');
+          if (small.textContent !== String(n)) small.textContent = String(n);
+        }
+        updateSourceState(el, key);
+        return el;
+      });
+    } else if (sourceList.children.length) {
+      sourceList.replaceChildren();
+    }
+  } else {
+    for (const el of sourceList.children) updateSourceState(el, el.dataset.key);
+  }
+  const selMode = selected.length ? 'clear' : 'hint';
+  if (!sourcesGroup.hidden && sourcesEnd.dataset.mode !== selMode) {
+    sourcesEnd.dataset.mode = selMode;
+    sourcesEnd.innerHTML = selected.length
+      ? '<button data-action="reset-source">清空</button>'
+      : '<small>可多选</small>';
+  }
+
+  const tagsGroup = root.querySelector('[data-group="tags"]');
+  const tagList = tagsGroup.querySelector('.tag-list');
+  const tagsTitle = tagsGroup.querySelector('.caption-title');
+  const tagsEnd = tagsGroup.querySelector('.caption-end');
+
+  if (syncFacets || !tagsGroup.dataset.ready) {
+    tagsGroup.dataset.ready = '1';
+    const facets = st.options || f;
+    const labels = ordered(facets.tags),
+      top = labels.slice(0, 5);
+    if (v.tag && !top.some(([key]) => key === v.tag)) top.splice(4, 1, [v.tag, facets.tags[v.tag] || 0]);
+    tagsGroup.hidden = !top.length;
+    if (top.length) {
+      const titleText = labels.length > 5 ? '常用标签' : '标签';
+      if (tagsTitle.textContent !== titleText) tagsTitle.textContent = titleText;
+      const moreCount = labels.length > 5 ? String(labels.length) : '0';
+      if (tagsEnd.dataset.more !== moreCount) {
+        tagsEnd.dataset.more = moreCount;
+        tagsEnd.innerHTML =
           labels.length > 5
             ? `<button data-action="tags">全部 ${labels.length} ${ico('ChevronRight', 12)}</button>`
-            : '',
-        )
-      : '');
+            : '';
+      }
+      syncChildren(tagList, top, (el, [key, n]) => {
+        const title = `${key} · ${n} 条`;
+        if (!el) {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = `<button data-action="tag" class="tag" data-key="${esc(key)}"><span>#</span><b class="clip">${esc(key)}</b></button>`;
+          el = wrap.firstElementChild;
+        }
+        if (el.getAttribute('title') !== title) el.setAttribute('title', title);
+        const active = v.tag === key;
+        el.setAttribute('aria-pressed', String(active));
+        el.classList.toggle('selected', active);
+        return el;
+      });
+    } else if (tagList.children.length) {
+      tagList.replaceChildren();
+    }
+  } else {
+    for (const el of tagList.children) {
+      const active = v.tag === el.dataset.key;
+      el.setAttribute('aria-pressed', String(active));
+      el.classList.toggle('selected', active);
+    }
+  }
+
   drawStatus();
 }
 export function drawStatus() {
@@ -215,6 +335,11 @@ export function drawStatus() {
       : f.parts
         ? '向量索引就绪'
         : '等待导入';
+  const existing = $('#dbinfo small');
+  if (existing) {
+    if (existing.textContent !== label) existing.textContent = label;
+    return;
+  }
   $('#status').innerHTML =
     `<button data-action="status" id="dbinfo"><span class="dbicon">${ico('Database', 19)}</span><span><b>记忆库设置</b><small>${label}</small></span>${ico('Settings2', 17)}</button>`;
 }

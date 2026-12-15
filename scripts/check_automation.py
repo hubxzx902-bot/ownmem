@@ -16,16 +16,18 @@ def main(temp):
     tmp = Path(temp).resolve()
     repo = tmp / "project"
     repo.mkdir()
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp)}
+    key_file = tmp / "db" / "auth" / "settings.json"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp), "OWNMEM_ACCESS_FILE": str(key_file)}
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
     args = [str(binfile), "-port", str(port), "-data", str(tmp / "db"), "-ollama", ""]
 
-    def run(client, payload):
+    def run(client, payload, global_stop=False):
+        scope = ["-auto-capture", str(tmp / "db")] if global_stop else ["-workspace", str(repo)]
         proc = subprocess.run(
-            [str(binfile), "-workspace", str(repo), "-hook", client, "-port", str(port)],
+            [str(binfile), *scope, "-hook", client, "-port", str(port)],
             env=env,
             cwd=repo,
             input=json.dumps(payload),
@@ -51,6 +53,7 @@ def main(temp):
             headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
+                "Authorization": "Bearer " + json.loads(key_file.read_text())["access_token"],
             },
             method=method,
         )
@@ -193,6 +196,51 @@ def main(temp):
         print(
             "Verified workspace gate, Codex & Antigravity hook JSON, queue deduplication and evidence roles"
         )
+        # Global Stop must work without pre-registering a workspace or changing its files.
+        child = tmp / "fresh" / "src"
+        child.mkdir(parents=True)
+        (child.parent / ".git").mkdir()
+        def auto(client, sid, directory):
+            if client == "codex":
+                path = tmp / ".codex" / "sessions" / f"rollout-local-{sid}.jsonl"
+                rows = [{"type": "session_meta", "payload": {"id": sid, "cwd": directory}},
+                        {"type": "event_msg", "payload": {"type": "user_message", "message": sid}}]
+                payload = dict(session_id=sid, cwd=directory, transcript_path=str(path), hook_event_name="Stop")
+            else:
+                path = tmp / ".gemini" / "antigravity" / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+                rows = [{"type": "USER_INPUT", "content": sid}]
+                payload = dict(conversationId=sid, workspacePaths=[directory] if directory else [],
+                               transcriptPath=str(path), hookEventName="Stop")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+            assert run(client, payload, True) == {}
+            assert run(client, payload, True) == {}
+
+        auto("codex", "global-codex", str(child))
+        auto("antigravity", "global-antigravity", "")
+        auto("antigravity", "global-bound", str(repo))
+        def drain():
+            deadline = time.monotonic() + 12
+            while list((tmp / "db/pending-stops").glob("*.json")):
+                assert time.monotonic() < deadline, "global queue timeout"
+                time.sleep(.2)
+        drain()
+        import sqlite3
+        with sqlite3.connect(f"file:{tmp}/db/memories.sqlite?mode=ro", uri=True) as db:
+            def saved():
+                return dict(db.execute("SELECT title,project FROM memories WHERE title LIKE 'global-%'"))
+            assert saved() == {"global-codex":"fresh","global-antigravity":"未分类","global-bound":"Sample"}, saved()
+            assert not (child / ".local").exists()
+            fresh = next(x for x in request("/api/automation")["bindings"] if x["project"] == "fresh")
+            assert fresh["capture"] and fresh["extract"] and not fresh["recall"]
+            fresh["capture"] = False
+            request("/api/automation", fresh, "PUT")
+            auto("codex", "global-disabled", str(child))
+            drain()
+            assert "global-disabled" not in saved()
+            tool("memory_save", title="inferred", text="inferred", workspace=str(child))
+            assert db.execute("SELECT project FROM memories WHERE title='inferred'").fetchone() == ("fresh",)
+        print("Verified global Stop, Git subdirectory, fallback, existing binding, opt-out and MCP workspace")
     finally:
         app.terminate()
         app.wait(timeout=10)

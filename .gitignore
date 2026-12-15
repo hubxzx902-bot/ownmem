@@ -12,6 +12,10 @@ bin/
 /.codex/hooks.json
 /.aws/
 /settings.json
+**/auth/settings.json
+**/auth/account.json
+**/auth/grants.json
+**/auth/.create-*
 /.settings-*
 /.idea/
 node_modules/

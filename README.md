@@ -26,6 +26,14 @@
   ```
 - 脚本仅按需拉起本机 Ollama，不自动下载模型；按 `Ctrl+C` 停止。
 
+### 首次注册与登录
+
+每个数据目录只能注册一个账户。启动后打开首页，填写邮箱、新密码和确认密码，选择该数据目录中的 **`auth/settings.json`**，或粘贴其中的 `access_token`，点击「注册并进入」。这是首次注册的归属校验，邮箱仅作登录名，无需邮件验证码。已有库升级同样需要认领一次，不改变原文。
+
+- **密钥位置**　`make start` 默认使用 `data/auth/settings.json`，样例库通常是 `.local/demo/auth/settings.json`，个人体验库是 `.local/experience/auth/settings.json`。首次启动自动生成。已有私有密钥可在首次启动前将仅含 `access_token` 的文件放到该位置，目录权限 0700、文件权限 0600。不要使用模型设置文件。
+- **后续登录**　使用注册邮箱和密码。在「记忆库设置」中退出登录。浏览器会话有效期 24 小时，服务重启后需重新登录。没有开放第二个账户的注册、找回密码或通过 API 重置账户的入口。
+- **连接 AI**　打开「记忆库设置 → MCP 授权」，选择客户端，复制接入指令。首次连接时在浏览器核对并允许访问，Ownmem 按授权随机签发凭证，客户端自动保管。无需把注册密钥交给 AI。浏览器扩展和旧版脚本仍使用原有访问密钥。[客户端接入说明](docs/sources.md#本机访问凭据)
+
 **完整体验路径（使用样例库）**
 1. 在搜索框（`⌘K`）输入「冲突副本」，点击结果核对当时的用户决定、前后讨论与实施计划。
 2. 改搜「断网时跨端改动如何避免相互覆盖」验证混合语义检索（左下角可查看后台向量化进度，向量未就绪时全文检索仍可用）。
@@ -64,7 +72,7 @@ docker compose down
 
 `make docker` 按当前用户 UID/GID 启动非特权只读容器，默认仅发布到宿主机回环地址。支持环境变量 `DATA_DIR`、`PORT`、`OLLAMA_URL`、`EMBED_MODEL`。宿主机模型不可达时自动保留全文检索能力。
 
-> **安全边界**：当前服务面向受信任的单用户本机环境，**没有公网账号认证与 TLS**。请勿将 17836 端口直接暴露到公网，也不要让两个运行中的实例同时读写同一份数据库文件。
+> **安全边界**　服务启用单账户鉴权，MCP 支持本机 OAuth 授权和旧版 Bearer 密钥。只允许回环地址访问，没有公网 TLS。请勿将 17836 端口直接暴露到公网，也不要让两个运行中的实例同时读写同一份数据库文件。
 
 ---
 
@@ -91,16 +99,28 @@ docker compose down
 
 ## MCP 与自动记忆（Codex / Antigravity）
 
-项目内置 [.codex/config.toml](.codex/config.toml)，声明本地 Streamable HTTP 地址 `http://127.0.0.1:17836/mcp`（可用 `codex mcp get ownmem` 检查）。不同客户端可挂载 `/mcp/antigravity`、`/mcp/gemini`、`/mcp/claude`、`/mcp/chatgpt`、`/mcp/deepseek`、`/mcp/notebooklm`、`/mcp/other` 以记录默认写入来源。
+「复制提示词」用于整理对话。首次接入请点旁边的箭头 → **接入 Agent**，或在 **记忆库设置 → MCP 授权** 复制接入指令。将指令发给当前项目中的 Agent，在浏览器核对客户端、回调地址和权限，按需填写设备备注，点「允许访问」。提示词、服务地址、项目配置和 Hook 命令都不含令牌。
+
+| 场景 | 操作 |
+| --- | --- |
+| 本仓库 Codex 或需要 Hook 的本机接入 | 启动新版服务后运行 `./bin/ownmem -mcp-login -mcp-client codex -port 17836`，同意后重载项目。[内置配置](.codex/config.toml) 使用 stdio 转发器，自动读取和续期。Antigravity 把客户端名换成 `antigravity` |
+| 只连接 MCP | 复制「仅配置」并合并到客户端。Codex 使用不带密钥的 HTTP 地址后运行 `codex mcp login ownmem`。其他客户端需要支持本机 OAuth 回调，详见[接入说明](docs/sources.md#本机访问凭据) |
+| 查看与撤销 | 在「MCP 授权」检查最近访问、权限和有效期。撤销后该授权的访问和续期同时失效，其他授权保持有效。退出网页只结束本次网页登录 |
+
+旧版共享访问密钥继续兼容，不能按设备撤销。迁移后请移除客户端的旧密钥引用，保留服务端的 `auth/settings.json`。不要同时给同一客户端配置 HTTP 和 stdio 两条连接。撤销授权只停止对应的网络访问，关闭本机对话采集需另行停用 Stop Hook 或工作区的采集开关。
 
 | MCP 工具 | 用途与边界 |
 | --- | --- |
 | `memory_overview` | 列出项目概况，或按 `project`/`workspace` 返回常用标签、最多 6 条已确认背景与 12 个主题名；传 `include_discussions=true` 可附带参考讨论组 |
 | `memory_search` | `manual` 支持 512 字主动检索；`auto` 限 200 字且须指定项目/工作区、最多返回 3 条，无充分证据返回空。支持 `source`、`channel` 过滤，命中助手提议且存在后续确认时附带 `user_reply_link` |
 | `memory_get` | 按 `id`、`seq`、`offset` 回读原文，支持 `before=1..4` 取前文与 `next` 分页 |
-| `memory_save` | 仅在用户明确要求保存时调用；支持 `type`、`topic`、`status`、`locked`、`supersedes`、`occurred_at` |
+| `memory_save` | 仅在用户明确要求保存时调用；传当前工作区绝对路径 workspace，显式 project（或 proj）优先。首次保存自动创建项目，无法识别时归入「未分类」。支持 `type`、`topic`、`status`、`locked`、`supersedes`、`occurred_at` |
 
 ### 绑定工作区与 Hook
+
+可选的全局自动写入适用于 Codex 和 Antigravity。在各客户端全局 Stop Hook 中调用 `/绝对路径/ownmem -hook codex -auto-capture /记忆库绝对目录`，Antigravity 将 `codex` 换成 `antigravity`。启用后所有项目在每轮结束时采集，已有绑定及关闭开关优先。新工作区使用最近的 Git 根目录名或当前目录名，首次采集会开启采集和本地候选提炼，保留召回关闭。无法识别时写入「未分类」，不绑定主目录。关闭全局 Stop Hook 可停止全局采集，项目单独安装的 Hook 仍独立运行。
+
+本机 stdio 和相同客户端的 Hook 召回共用本次授权。客户端未传 workspace 时，适配器使用进程当前目录。Antigravity 使用 `-mcp-stdio -mcp-client antigravity`，共享进程的客户端应显式传当前工作区。重复绑定时，`-bind-project` 加 `-keep-binding` 会保留原有项目名和别名，启用三个自动记忆开关。
 
 在目标项目根目录构建并绑定工作区（使用个人体验库时将 `./data` 换为 `.local/experience`）：
 
@@ -112,7 +132,7 @@ python3 scripts/configure_hooks.py --port 17836
 
 `configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
-- **启动与按需召回**：`SessionStart` 注入少量已核实背景，`UserPromptSubmit` / `PreInvocation` 仅在命中回顾/决策意图时注入未展示过的已确认条目，全过程不调用模型、不访问网络。
+- **启动与按需召回**　`SessionStart` 注入少量已核实背景，`UserPromptSubmit` / `PreInvocation` 仅在命中回顾/决策意图时注入未展示过的已确认条目。只连接本机回环服务，不调用模型。
 - **异步采集**：`Stop` 事件仅将受校验的会话路径写入本地队列，后台协程跳过工具调用、凭据与围栏代码后入库（Antigravity 同时识别实施计划与设计文档）；自动提炼仅使用已配置的本地模型，结果进入「待核对」。
 
 ---
@@ -134,7 +154,26 @@ cp -n ./memory-backup.sqlite ./restored/memories.sqlite
 docker compose exec -T ownmem /ownmem -data /data -backup /data/memory-backup.sqlite
 ```
 
+**直接阅读原文**　主库和快照没有应用层加密。SQLite 文件是数据库格式，`memories.body` 保存 UTF-8 JSON 消息数组。无需运行 Ownmem，也不需要模型或解密密钥。用支持 JSON 函数的 SQLite 客户端只读打开快照，下面的示例按顺序显示最近保存的一段未归档对话。
+
+```sh
+sqlite3 -readonly ./memory-backup.sqlite <<'SQL'
+WITH latest AS (
+  SELECT title, source, body FROM memories
+  WHERE archived = 0 ORDER BY saved DESC, id LIMIT 1
+)
+SELECT m.title, m.source, json_extract(msg.value, '$.at'),
+       json_extract(msg.value, '$.role'), json_extract(msg.value, '$.text')
+FROM latest AS m, json_each(CAST(m.body AS TEXT)) AS msg
+ORDER BY CAST(msg.key AS INTEGER);
+SQL
+```
+
+任何取得快照的人也能直接读取其中的原文、历史版本和附件。请把快照放在仅本人可访问的目录，避免放进公开链接、代码仓库或网页目录。[个人登录与备份设计](deploy/lightsail/next-stage.md)
+
 迁移到新机器后按需安装同名向量模型，先在独立目录与端口核对条数和原文再切换。
+
+快照不包含 `auth/`。仅恢复 SQLite 到新的空数据目录时，服务会生成新的访问密钥，需在新机认领唯一账户并重新授权客户端。保留原数据目录和访问地址升级、重启或在原目录恢复时，已有账户、密钥和未过期的客户端授权继续生效。
 
 ---
 
@@ -144,7 +183,8 @@ docker compose exec -T ownmem /ownmem -data /data -backup /data/memory-backup.sq
 make check                                      # go vet + go test + 前端 JS 语法检查
 go test -race ./...                             # 竞态检测
 python3 scripts/check_automation.py             # Codex & Antigravity Hook 集成检查
-python3 scripts/check_codex.py --expect 保留冲突副本  # 需已安装 Codex 且样例库运行中
+OWNMEM_ACCESS_FILE=/path/to/test/auth/settings.json python3 scripts/check_codex.py --port 17837 --expect 保留冲突副本  # 仅在隔离样例库运行
 node scripts/check_ui.cjs                       # 浏览器端到端回归（需 Playwright + Chrome）
+node scripts/check_mcp_auth.cjs                 # 临时账户授权、回调、续期、撤销及 Hook（需 Playwright + Chrome）
 python3 scripts/check_summary.py --ollama-port 11478  # 本地 Qwen3 4B 提炼检查
 ```

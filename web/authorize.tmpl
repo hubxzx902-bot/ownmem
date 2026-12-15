@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>授权本机客户端 · Ownmem</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/login.css" />
+    <script type="module" src="/authorize.js"></script>
+  </head>
+  <body>
+    <main class="authorize">
+      <div class="brand"><img src="/mark.svg" alt="" width="24" height="24" />Ownmem</div>
+      <h1>允许 {{.Name}} 访问记忆库？</h1>
+      <p>{{.Email}}</p>
+      <ul>
+        <li>搜索和阅读所有项目的记忆、原文及已整理的要点。</li>
+        <li>使用 MCP 保存新记忆。</li>
+        {{if .Hooks}}<li>通过本机 Hook 召回已确认的项目背景。</li>{{end}}
+        {{if .Offline}}<li>退出网页后仍可自动续期，可随时在「MCP 授权」撤销。</li>{{else}}<li>授权有效期为 1 小时。</li>{{end}}
+      </ul>
+      <p>名称由客户端提供。请核对本次连接是你发起的，授权后将返回本机客户端。</p>
+      <dl>
+        <dt>访问地址</dt><dd>{{.Resource}}</dd>
+        <dt>返回地址</dt><dd>{{.Callback}}</dd>
+      </dl>
+      <form method="post" data-id="{{.ID}}">
+        <label>授权备注<input id="name" value="{{.Name}}" maxlength="64" required autocomplete="off" /></label>
+        <div class="decisions">
+          <button type="button" id="deny">拒绝</button>
+          <button type="submit" id="allow" class="submit">允许访问</button>
+        </div>
+      </form>
+      <p role="alert" id="error"></p>
+      <noscript>请启用 JavaScript 后再授权。</noscript>
+    </main>
+  </body>
+</html>
