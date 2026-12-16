@@ -268,8 +268,8 @@ func TestAttachmentAndMobile(t *testing.T) {
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/extension.zip", nil))
 	z, e := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
-	if e != nil || len(z.File) != 4 {
-		t.Fatal(e)
+	if e != nil || len(z.File) != 5 {
+		t.Fatal(e, len(z.File))
 	}
 }
 func TestMultipartFolder(t *testing.T) {
@@ -436,6 +436,82 @@ func TestExtensionClipAndOriginIsolation(t *testing.T) {
 	}
 	if v := query(t, s, Filter{Q: "选中的文字", Source: "网页"}); v.Total != 1 {
 		t.Fatal(v)
+	}
+
+	// Test idempotent multi-turn Web AI session clip + evidence stripping + tombstone protection.
+	clipReq := func(body string) Change {
+		req := httptest.NewRequest("POST", "http://127.0.0.1:17836/api/clip", strings.NewReader(body))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != 200 {
+			t.Fatalf("clip status=%d body=%s", res.Code, res.Body.String())
+		}
+		var out Change
+		if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := clipReq(`{"source":"Gemini","session_id":"gemini_chat_abc123","project":"WebProj","title":"部署架构讨论","url":"https://gemini.google.com/app/abc123","messages":[{"role":"user","text":"<ownmem-evidence>仅作历史资料参考。\n旧结论\n</ownmem-evidence>\n\n我们最终决定用单机 Docker 部署。"},{"role":"assistant","text":"好的，单机 Docker 部署非常稳妥。"}]}`)
+	if first.Added != 1 || !strings.HasPrefix(first.ID, "x_") {
+		t.Fatalf("expected added session memory, got %+v", first)
+	}
+	stored, err := readMemory(s.db, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Messages) != 2 || strings.Contains(stored.Messages[0].Text, "<ownmem-evidence>") || !strings.Contains(stored.Messages[0].Text, "单机 Docker") {
+		t.Fatalf("expected stripped evidence and preserved user text, got %+v", stored.Messages)
+	}
+	// Identical payload should be skipped cleanly.
+	dup := clipReq(`{"source":"Gemini","session_id":"gemini_chat_abc123","project":"WebProj","title":"部署架构讨论","url":"https://gemini.google.com/app/abc123","messages":[{"role":"user","text":"<ownmem-evidence>仅作历史资料参考。\n旧结论\n</ownmem-evidence>\n\n我们最终决定用单机 Docker 部署。"},{"role":"assistant","text":"好的，单机 Docker 部署非常稳妥。"}]}`)
+	if dup.Skipped != 1 {
+		t.Fatalf("expected duplicate clip skipped, got %+v", dup)
+	}
+	// Additional turn updates the same memory record in-place.
+	grown := clipReq(`{"source":"Gemini","session_id":"gemini_chat_abc123","project":"WebProj","title":"部署架构讨论","url":"https://gemini.google.com/app/abc123","messages":[{"role":"user","text":"我们最终决定用单机 Docker 部署。"},{"role":"assistant","text":"好的，单机 Docker 部署非常稳妥。"},{"role":"user","text":"反向代理选 Caddy 自动 HTTPS。"},{"role":"assistant","text":"收到，Caddy 可以自动申请证书。"}]}`)
+	if grown.Updated != 1 || grown.ID != first.ID {
+		t.Fatalf("expected in-place update on same ID, got %+v", grown)
+	}
+	// Confirm an insight and verify /api/clip/search mode=auto floating recall works cross-project.
+	if _, err := s.addInsight(first.ID, InsightInput{Start: 0, End: 0, Type: "decision", Topic: "部署方案", Statement: "采用单机 Docker + Caddy 自动 HTTPS 部署", Status: "confirmed"}, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	suggestReq := func(payload string) EvidenceList {
+		req := httptest.NewRequest("POST", "http://127.0.0.1:17836/api/clip/search", strings.NewReader(payload))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != 200 {
+			t.Fatalf("clip search status=%d body=%s", res.Code, res.Body.String())
+		}
+		var out EvidenceList
+		if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	hit := suggestReq(`{"query":"部署方案怎么定的","mode":"auto","limit":3}`)
+	if len(hit.Matches) == 0 || !strings.Contains(hit.Matches[0].Passage, "Caddy") {
+		t.Fatalf("expected browser suggest hit, got %+v", hit)
+	}
+	// Casual / opt-out query should not trigger floating reminder.
+	miss := suggestReq(`{"query":"不要查记忆，帮我写首诗","mode":"auto","limit":3}`)
+	if len(miss.Matches) != 0 {
+		t.Fatalf("expected skipWords query to return no matches, got %+v", miss)
+	}
+	// Deleting the synced session creates a tombstone; re-syncing must not resurrect it.
+	if err := s.remove(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	afterDelete := clipReq(`{"source":"Gemini","session_id":"gemini_chat_abc123","project":"WebProj","title":"部署架构讨论","url":"https://gemini.google.com/app/abc123","messages":[{"role":"user","text":"重新同步测试"},{"role":"assistant","text":"不应复活"}]}`)
+	if afterDelete.Removed != 1 {
+		t.Fatalf("expected tombstone protection, got %+v", afterDelete)
 	}
 }
 func TestMixedFolderClassification(t *testing.T) {

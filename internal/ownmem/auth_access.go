@@ -28,7 +28,7 @@ import (
 
 const (
 	passwordIterations = 600_000
-	sessionLifetime    = 24 * time.Hour
+	sessionLifetime    = 30 * 24 * time.Hour
 	sessionCookie      = "ownmem_session"
 	staticCookie       = "ownmem_static"
 	maxSessions        = 32
@@ -55,11 +55,18 @@ type browserSession struct {
 	expires time.Time
 }
 
+type sessionRecord struct {
+	Digest  string    `json:"digest"`
+	Host    string    `json:"host"`
+	Expires time.Time `json:"expires"`
+}
+
 // Only digests are held for bearer keys and session IDs. No authentication
 // material goes into the memory database, snapshots or the settings API.
 type accessControl struct {
 	key          [32]byte
 	ownerPath    string
+	sessionsPath string
 	limiter      *rate.Limiter
 	ipLimiters   map[string]*ipRateEntry
 	mu           sync.Mutex
@@ -190,11 +197,13 @@ func openAccess(data string) (*accessControl, error) {
 		return nil, errors.New("认证目录必须私有（权限 0700）")
 	}
 	a := &accessControl{
-		ownerPath:  filepath.Join(dir, "account.json"),
-		limiter:    rate.NewLimiter(rate.Every(250*time.Millisecond), 64),
-		ipLimiters: make(map[string]*ipRateEntry),
-		sessions:   make(map[[32]byte]browserSession),
+		ownerPath:    filepath.Join(dir, "account.json"),
+		sessionsPath: filepath.Join(dir, "sessions.json"),
+		limiter:      rate.NewLimiter(rate.Every(250*time.Millisecond), 64),
+		ipLimiters:   make(map[string]*ipRateEntry),
+		sessions:     make(map[[32]byte]browserSession),
 	}
+	a.loadSessions()
 	var owner ownerRecord
 	err = readPrivate(a.ownerPath, &owner)
 	if err == nil {
@@ -283,6 +292,47 @@ func (a *accessControl) staticSession(r *http.Request) bool {
 	return err == nil && len(b) == sha256.Size && a.validSession([32]byte(b), r.Host, false)
 }
 
+func (a *accessControl) loadSessions() {
+	if a.sessionsPath == "" {
+		return
+	}
+	var saved []sessionRecord
+	if err := readPrivateLimit(a.sessionsPath, &saved, 65536); err != nil {
+		return
+	}
+	now := time.Now()
+	for _, rec := range saved {
+		if len(a.sessions) >= maxSessions || rec.Host == "" || !now.Before(rec.Expires) {
+			continue
+		}
+		b, err := base64.RawURLEncoding.DecodeString(rec.Digest)
+		if err != nil || len(b) != sha256.Size {
+			continue
+		}
+		a.sessions[[32]byte(b)] = browserSession{host: rec.Host, expires: rec.Expires}
+	}
+}
+
+func (a *accessControl) persistSessionsLocked() {
+	if a.sessionsPath == "" {
+		return
+	}
+	now := time.Now()
+	list := make([]sessionRecord, 0, len(a.sessions))
+	for id, s := range a.sessions {
+		if !now.Before(s.expires) {
+			delete(a.sessions, id)
+			continue
+		}
+		list = append(list, sessionRecord{
+			Digest:  base64.RawURLEncoding.EncodeToString(id[:]),
+			Host:    s.host,
+			Expires: s.expires,
+		})
+	}
+	_ = writePrivate(a.sessionsPath, list, true)
+}
+
 func (a *accessControl) validSession(id [32]byte, host string, remove bool) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -293,6 +343,7 @@ func (a *accessControl) validSession(id [32]byte, host string, remove bool) bool
 	expired := !time.Now().Before(s.expires)
 	if remove || expired {
 		delete(a.sessions, id)
+		a.persistSessionsLocked()
 	}
 	return !expired
 }
@@ -330,6 +381,7 @@ func (a *accessControl) grant(w http.ResponseWriter, r *http.Request) {
 		delete(a.sessions, oldest)
 	}
 	a.sessions[sha256.Sum256([]byte(raw))] = browserSession{r.Host, now.Add(sessionLifetime)}
+	a.persistSessionsLocked()
 	a.mu.Unlock()
 	setSession(w, r, raw, int(sessionLifetime/time.Second), strings.HasPrefix(a.requestOrigin(r), "https://"))
 	respond(w, true, nil)

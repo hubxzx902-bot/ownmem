@@ -36,16 +36,22 @@ function cleanBase(raw) {
 }
 
 async function getConfig() {
-  const [{ token }, { server }] = await Promise.all([
+  const [sess, loc] = await Promise.all([
     chrome.storage.session.get('token'),
-    chrome.storage.local.get('server'),
+    chrome.storage.local.get(['server', 'persistedToken']),
   ]);
-  return { token: token || '', base: cleanBase(server) };
+  return {
+    token: sess.token || loc.persistedToken || '',
+    base: cleanBase(loc.server),
+  };
 }
 
-async function apiPost(path, body) {
+async function apiPost(path, body, { silent = false } = {}) {
   const { token, base } = await getConfig();
-  if (!token) throw Error('请在扩展弹窗中设置本次浏览器会话的访问密钥。');
+  if (!token) {
+    if (silent) return null;
+    throw Error('请在扩展弹窗中设置访问密钥。');
+  }
   const response = await fetch(base + path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -69,6 +75,11 @@ async function report(ok, text) {
   await chrome.storage.local.set({ status: text });
 }
 
+function nowHM() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== 'ownmem-save' || !info.selectionText) return;
   try {
@@ -90,12 +101,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-// Extract visible multi-turn chat messages from supported Web AI DOMs.
+// Fallback scraper for generic pages where content.js is not injected.
 function scrapeActivePage() {
   const host = location.hostname;
   const turns = [];
   const push = (role, text) => {
-    const clean = (text || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    const clean = (text || '')
+      .replace(/<(?:ownmem|supersleep)-evidence>[\s\S]*?<\/(?:ownmem|supersleep)-evidence>/g, '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
     if (clean) turns.push({ role, text: clean });
   };
   if (host.includes('chatgpt.com') || host.includes('chat.openai.com')) {
@@ -163,10 +178,57 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       .catch((e) => reply({ status: e.message || '保存失败', error: true }));
     return true;
   }
+  if (msg.type === 'suggest') {
+    apiPost('/api/clip/search', { query: msg.query, project: msg.project || '', mode: 'auto', limit: 3 }, { silent: true })
+      .then((data) => reply({ matches: data?.matches || [] }))
+      .catch(() => reply({ matches: [] }));
+    return true;
+  }
+  if (msg.type === 'auto_sync') {
+    (async () => {
+      const { token } = await getConfig();
+      if (!token) {
+        await chrome.storage.local.set({ lastAutoSync: `${nowHM()} 未设置访问密钥，自动同步已暂停` });
+        reply({ ok: false, error: '未设置访问密钥' });
+        return;
+      }
+      const data = await apiPost('/api/clip', msg.payload);
+      const turns = msg.payload.messages?.length || 0;
+      const verb = data.added > 0 ? '已保存' : data.updated > 0 ? '已更新' : '已是最新';
+      const summary = `${nowHM()} 自动同步 ${msg.payload.source}（${turns} 段，${verb}）`;
+      await chrome.storage.local.set({ lastAutoSync: summary });
+      if (data.added > 0 || data.updated > 0) {
+        await chrome.action.setBadgeText({ text: '✓' });
+        await chrome.action.setBadgeBackgroundColor({ color: '#22763e' });
+      }
+      reply({ ok: true, added: data.added || 0, updated: data.updated || 0, skipped: data.skipped || 0 });
+    })().catch(async (e) => {
+      const errMsg = e?.message || '网络或权限受限';
+      await chrome.storage.local.set({ lastAutoSync: `${nowHM()} 自动同步失败：${errMsg}` });
+      await chrome.action.setBadgeText({ text: '!' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#bd334d' });
+      reply({ ok: false, error: errMsg });
+    });
+    return true;
+  }
   if (msg.type === 'capture_tab') {
     (async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) throw Error('当前标签页不支持抓取');
+      // Prefer structured session extraction from content.js on supported AI sites.
+      try {
+        const extracted = await chrome.tabs.sendMessage(tab.id, { type: 'extract_session' });
+        if (extracted?.snap?.payload) {
+          const payload = { ...extracted.snap.payload };
+          if (msg.project) payload.project = msg.project;
+          const status = await storeClip(payload);
+          await report(true, status);
+          reply({ status: `${status}（${payload.messages.length} 段）` });
+          return;
+        }
+      } catch {
+        // Not a content-script AI site; fall back to generic page scraper.
+      }
       const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: scrapeActivePage });
       if (!result?.text) throw Error('未在当前页面识别到正文');
       const status = await storeClip({
@@ -183,7 +245,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg.type === 'search') {
-    apiPost('/api/clip/search', { query: msg.query, project: msg.project || '', limit: 5 })
+    apiPost('/api/clip/search', { query: msg.query, project: msg.project || '', mode: 'manual', limit: 5 })
       .then((data) => reply({ data }))
       .catch((e) => reply({ error: e.message || '检索失败' }));
     return true;
@@ -192,6 +254,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     (async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) throw Error('找不到当前标签页');
+      try {
+        const res = await chrome.tabs.sendMessage(tab.id, { type: 'inject_direct', snippet: msg.snippet });
+        if (res?.injected) {
+          reply({ injected: true });
+          return;
+        }
+      } catch {}
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectIntoActiveInput,

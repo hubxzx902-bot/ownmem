@@ -175,6 +175,14 @@ func TestSingleOwnerAndSessions(t *testing.T) {
 	if cc.Value == c.Value {
 		t.Fatal("session reused")
 	}
+	// Active browser session digests persist across service restarts/redeploys.
+	restarted, err := openAccess(s.cfg.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authDo(s.serverHandler(localBase, restarted), "GET", "/api/status", "", "", cc).Code != 200 {
+		t.Fatal("valid session should survive restart")
+	}
 	again.sessions[sha256.Sum256([]byte(cc.Value))] = browserSession{strings.TrimPrefix(localBase, "http://"), time.Now().Add(-time.Second)}
 	if authDo(h, "GET", "/api/status", "", "", cc).Code != 401 {
 		t.Fatal("expired session")

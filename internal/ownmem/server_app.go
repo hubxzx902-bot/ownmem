@@ -284,10 +284,15 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 			respond(w, nil, err)
 			return
 		}
-		in.Mode = "manual"
 		if in.Limit <= 0 || in.Limit > 8 {
 			in.Limit = 5
 		}
+		if in.Mode == "auto" {
+			result, err := s.browserSuggest(r.Context(), base, in)
+			respond(w, result, err)
+			return
+		}
+		in.Mode = "manual"
 		result, err := s.evidence(r.Context(), base, in)
 		respond(w, result, err)
 	})

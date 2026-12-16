@@ -6,19 +6,30 @@ import os
 import shlex
 import tempfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def definition(client, port):
+def target_args(port, server):
+    if server:
+        u = urlparse(server.strip())
+        if u.scheme != "https" or not u.netloc or u.path not in ("", "/"):
+            raise RuntimeError("Remote --server must be an https://<host> origin")
+        return ["-server", f"{u.scheme}://{u.netloc}"]
+    if not 1 <= port <= 65535:
+        raise RuntimeError("Select a valid --port (1-65535)")
+    return ["-port", str(port)]
+
+
+def definition(client, target, include_stop=True):
     cmd = shlex.join(
-        [str(ROOT / "bin/ownmem"), "-hook", client, "-workspace", str(ROOT), "-port", str(port)]
+        [str(ROOT / "bin/ownmem"), "-hook", client, "-workspace", str(ROOT), *target]
     )
-    keys = [
-        "SessionStart",
-        "Stop",
-        "PreInvocation" if client == "antigravity" else "UserPromptSubmit",
-    ]
+    keys = ["SessionStart"]
+    if include_stop:
+        keys.append("Stop")
+    keys.append("PreInvocation" if client == "antigravity" else "UserPromptSubmit")
     handlers = {}
     for event in keys:
         spec = {"type": "command", "command": cmd, "timeout": 2}
@@ -26,26 +37,37 @@ def definition(client, port):
     return handlers
 
 
-def merge(client, port):
+def merge(client, target, replace=False, include_stop=True):
     folder = ".codex" if client == "codex" else ".agents"
     dst = ROOT / folder / "hooks.json"
     if dst.is_symlink() or dst.parent.is_symlink():
         raise RuntimeError("Refusing to follow a hook configuration symlink")
     data = json.loads(dst.read_text()) if dst.exists() else {}
-    handlers = definition(client, port)
+    handlers = definition(client, target, include_stop=include_stop)
     if client == "codex":
         events = data.setdefault("hooks", {})
+        if replace:
+            for event in list(events.keys()):
+                filtered = [
+                    entry
+                    for entry in events[event]
+                    if "ownmem -hook" not in json.dumps(entry)
+                ]
+                if filtered:
+                    events[event] = filtered
+                else:
+                    del events[event]
         for event, values in handlers.items():
             group = events.setdefault(event, [])
             if values[0] not in group:
                 if any("ownmem -hook" in json.dumps(entry) for entry in group):
                     raise RuntimeError(
-                        f"Existing Ownmem hook differs in {dst}. Check before changing ports."
+                        f"Existing Ownmem hook differs in {dst}. Pass --replace to switch targets."
                     )
                 group.extend(values)
-    elif "ownmem" in data and data["ownmem"] != handlers:
+    elif "ownmem" in data and data["ownmem"] != handlers and not replace:
         raise RuntimeError(
-            f"Existing Ownmem hook differs in {dst}. Check before changing ports."
+            f"Existing Ownmem hook differs in {dst}. Pass --replace to switch targets."
         )
     else:
         data["ownmem"] = handlers
@@ -63,8 +85,15 @@ def merge(client, port):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("--port", type=int, default=17836)
+    cli.add_argument("--server", default="", help="Remote https:// Ownmem origin")
+    cli.add_argument("--replace", action="store_true", help="Replace existing Ownmem hook target")
+    cli.add_argument("--no-stop", action="store_true", help="Omit local Stop hook (recommended when using cloud -sync)")
     args = cli.parse_args()
-    if not 1 <= args.port <= 65535 or not (ROOT / "bin/ownmem").is_file():
-        cli.error("Build bin/ownmem and select a valid port first.")
+    if not (ROOT / "bin/ownmem").is_file():
+        cli.error("Build bin/ownmem first.")
+    try:
+        targs = target_args(args.port, args.server)
+    except RuntimeError as exc:
+        cli.error(str(exc))
     for client in ["codex", "antigravity"]:
-        merge(client, args.port)
+        merge(client, targs, replace=args.replace, include_stop=not args.no_stop)

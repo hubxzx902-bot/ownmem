@@ -27,7 +27,7 @@
 | --- | --- | --- | --- |
 | **1. 本地 Coding Agent** | Codex、Antigravity、Claude Code、Gemini CLI | **本机增量同步器 `ownmem -sync`**（支持 Codex / Antigravity / Claude Code 持久化游标断点续传，同时兼容本地和云端 HTTPS Ownmem）+ 项目 Stop Hook | **stdio / HTTP MCP + Hook**（`SessionStart` 项目核心记忆 + `PrePrompt` 小表语义召回 + 按需 `memory_search` / `memory_get`） |
 | **2. 云端 Remote MCP 客户端** | ChatGPT、Claude Web/Desktop | 升级版 Chrome 扩展**一键抓取当前网页整段对话**（辅以对话中显式 `memory_save`） | 云端 Ownmem 启用 `-public-url https://<域名>`，通过 **HTTPS + OAuth2 PKCE** 原生直连 `/mcp/chatgpt` 或 `/mcp/claude` |
-| **3. 无 Remote MCP 的网页 AI** | Gemini Web、DeepSeek Web、NotebookLM | 升级版 Chrome 扩展**一键抓取当前页面多轮对话**（NotebookLM 辅以导出包/自动收件箱） | 升级版 Chrome 扩展内置 **「快捷召回 → 一键插入输入框」**，直接检索云端/本地 Ownmem 并把 `<ownmem-evidence>` 塞进当前聊天框 |
+| **3. 无 Remote MCP 的网页 AI** | Gemini Web、DeepSeek Web、NotebookLM | Chrome 扩展**对话结束后自动静默同步**（按会话 URL 幂等更新，自动清洗已注入证据块；NotebookLM 辅以导出包/自动收件箱） | Chrome 扩展**输入时自动浮出记忆提醒（点击一键塞入输入框）**，后端复用小表语义向量与防误触护栏，也可在弹窗「快捷召回」手动搜索 |
 | **4. 手机 / 平板碎片输入** | iOS / Android | 云端启用 HTTPS 后，直接浏览器访问 PWA 页面或用快捷指令 `POST /api/clip`（无云端时用离线 `capture.html`） | 手机浏览器直接登录 Ownmem 查阅项目概览与复制背景 |
 
 ---

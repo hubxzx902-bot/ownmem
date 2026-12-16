@@ -686,6 +686,157 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 	return out, nil
 }
 
+// browserSuggest provides fast, guardrailed memory suggestions for Web AI inputs
+// where no local workspace binding exists. It prioritizes active structured
+// insights (literal + in-memory Int8 semantic vectors) and only falls back to
+// strict lexical search when the user expresses clear recall intent.
+func (s *Store) browserSuggest(ctx context.Context, base string, in SearchInput) (EvidenceList, error) {
+	out := EvidenceList{Matches: []Evidence{}, Mode: "none", Policy: "auto"}
+	in.Query = strings.TrimSpace(in.Query)
+	runes := utf8.RuneCountInString(in.Query)
+	if runes < 4 || runes > 400 || !validateText(in.Query) || skipWords.MatchString(in.Query) || privateText(in.Query) ||
+		strings.Contains(in.Query, "<ownmem-") || strings.Contains(in.Query, "<supersleep-") {
+		out.Reason = "no_history_intent"
+		return out, nil
+	}
+	limit := in.Limit
+	if limit <= 0 || limit > 5 {
+		limit = 3
+	}
+	hasIntent := recallIntent(in.Query)
+	filter := Filter{Source: in.Source, Channel: in.Channel}
+
+	var (
+		project      string
+		matched      []Insight
+		semanticUsed bool
+		err          error
+	)
+	if strings.TrimSpace(in.Project) != "" {
+		project, err = s.resolve(OverviewInput{Project: in.Project})
+		if err != nil {
+			return out, err
+		}
+		if project == "" {
+			out.Reason = "unresolved_project"
+			return out, nil
+		}
+		if s.projectRecallDisabled(ctx, project) {
+			out.Reason = "disabled"
+			return out, nil
+		}
+		out.Project = project
+		var routed string
+		matched, semanticUsed, routed, err = s.matchAutoInsights(ctx, project, filter, in.Query, hasIntent, 450*time.Millisecond, true)
+		if err != nil {
+			return out, err
+		}
+		if routed != "" && len(matched) > 0 {
+			out.Project = routed
+		}
+	} else {
+		// Step 1: Check explicit project mention in query first.
+		if mentioned, terms := s.detectMentionedProject(in.Query, nil); mentioned != "" && !s.projectRecallDisabled(ctx, mentioned) {
+			mfs, mErr := s.activeInsights(mentioned, filter, false)
+			if mErr == nil && len(mfs) > 0 {
+				routedQuery := stripProjectTerms(in.Query, terms)
+				matched = matchesFor(routedQuery, mfs, true)
+				if len(matched) == 0 && routedQuery != in.Query {
+					matched = matchesFor(in.Query, mfs, true)
+				}
+				if len(matched) == 0 && s.embedder() != nil && (hasIntent || utf8.RuneCountInString(routedQuery) >= 4) {
+					matched = s.semanticInsightMatches(ctx, routedQuery, mfs, true, 450*time.Millisecond, 0.64)
+					semanticUsed = len(matched) > 0
+				}
+				if len(matched) > 0 {
+					out.Project = mentioned
+				}
+			}
+		}
+		// Step 2: Search active structured insights across all recall-enabled projects.
+		if len(matched) == 0 {
+			cond, args := filter.where()
+			fs, qErr := insights(s.db, "i.status IN ('confirmed','inferred') AND i.valid AND i.stale=0 AND "+
+				"NOT (EXISTS(SELECT 1 FROM bindings b WHERE b.project=m.project) AND NOT EXISTS(SELECT 1 FROM bindings b WHERE b.project=m.project AND b.recall=1)) AND "+
+				cond+" ORDER BY (i.status='confirmed') DESC,i.locked DESC,i.support_count DESC,i.saved DESC LIMIT 1500", args...)
+			if qErr != nil {
+				return out, qErr
+			}
+			matched = matchesFor(in.Query, fs, true)
+			if len(matched) == 0 && len(fs) > 0 && s.embedder() != nil && (hasIntent || runes >= 6) {
+				matched = s.semanticInsightMatches(ctx, in.Query, fs, true, 450*time.Millisecond, 0.65)
+				semanticUsed = len(matched) > 0
+			}
+		}
+	}
+
+	seen := map[string]bool{}
+	var matchedInsightIDs []string
+	for _, f := range matched {
+		item := factEvidence(base, f)
+		if semanticUsed {
+			item.Match = "semantic_structured"
+		}
+		item.Passage = excerpt(item.Passage, 160)
+		item.Title = excerpt(item.Title, 60)
+		out.Matches = append(out.Matches, item)
+		out.Mode = "structured"
+		seen[f.Memory] = true
+		matchedInsightIDs = append(matchedInsightIDs, f.ID)
+		if len(out.Matches) >= limit {
+			break
+		}
+	}
+	if len(matchedInsightIDs) > 0 {
+		s.recordInsightAccess(matchedInsightIDs)
+		return out, nil
+	}
+	if !hasIntent {
+		out.Reason = "no_history_intent"
+		return out, nil
+	}
+	if decisionWords.MatchString(in.Query) || asksOwner.MatchString(in.Query) {
+		out.Reason = "no_confirmed_evidence"
+		return out, nil
+	}
+	timed, cancel := context.WithTimeout(ctx, 240*time.Millisecond)
+	defer cancel()
+	results, err := s.search(timed, Filter{Strict: true, NoRerank: true, Q: in.Query, Project: project, Source: in.Source, Channel: in.Channel, Limit: limit + 2, Lexical: true})
+	if err != nil {
+		if timed.Err() != nil {
+			out.Reason = "time_budget"
+			return out, nil
+		}
+		return out, err
+	}
+	out.Mode = results.Mode
+	for _, h := range results.Hits {
+		if seen[h.ID] || h.Field != "text" || h.Role == "assistant" {
+			continue
+		}
+		if project == "" && s.projectRecallDisabled(ctx, h.Project) {
+			continue
+		}
+		var disputed bool
+		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM insights WHERE memory=? AND (status IN ('superseded','rejected') OR valid=0))", h.ID).Scan(&disputed); err != nil || disputed {
+			continue
+		}
+		item := Evidence{Count: h.Count, ID: h.ID, Title: excerpt(h.Title, 60), Project: h.Project, Source: h.Source, At: h.At, ConversationAt: h.At, TimeSource: h.TimeSource, Saved: h.Saved, Channel: h.Channel, Writer: h.Writer,
+			Seq: h.Seq, StartSeq: h.Seq, EndSeq: h.Seq, Role: h.Role, File: h.File, Offset: h.Offset, Field: h.Field, Passage: excerpt(h.Preview, 140), Link: link(base, h.ID, h.Seq, h.Offset), Match: h.Match, Confidence: "high", Status: "reference"}
+		if h.MessageAt != "" {
+			item.At, item.TimeSource = h.MessageAt, "message"
+		}
+		out.Matches = append(out.Matches, item)
+		if len(out.Matches) >= limit {
+			break
+		}
+	}
+	if len(out.Matches) == 0 {
+		out.Reason = "weak_evidence"
+	}
+	return out, nil
+}
+
 // Byte length is a conservative upper bound for byte-based tokenizers.
 // An injected line is always whole, so links and source IDs stay usable.
 func contextBlock(items []Evidence, budget int) (string, []string) {

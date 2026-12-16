@@ -42,7 +42,7 @@ ownmem/
 │       └── *_test.go         # 全量 Go 单元与集成测试
 ├── web/
 │   ├── embed.go              # `package web` 导出 `web.Files` (embed.FS)
-│   ├── extension/            # 双向 Chrome 扩展（固定扩展 ID）
+│   ├── extension/            # 双向 Chrome 扩展（固定扩展 ID，含页面内浮出提醒与静默同步 `content.js`）
 │   ├── vendor/               # 离线内嵌 markdown-it
 │   └── *.html / *.tmpl / *.js / *.css / *.svg / *.txt
 ├── deploy/

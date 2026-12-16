@@ -302,8 +302,8 @@ func TestOAuthGrantLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := f.store.serverHandler(localBase, reopened)
-	if mcpStatus(h, "/mcp", one.Access) != 401 || mcpStatus(h, "/mcp", two.Access) != 200 || authDo(h, "GET", "/api/auth/grants", "", "", f.cookie).Code != 401 {
-		t.Fatal("restart lost revocation or retained browser login")
+	if mcpStatus(h, "/mcp", one.Access) != 401 || mcpStatus(h, "/mcp", two.Access) != 200 || authDo(h, "GET", "/api/auth/grants", "", "", f.cookie).Code != 200 {
+		t.Fatal("restart lost revocation or valid browser login")
 	}
 	form := url.Values{"client_id": {client}, "grant_type": {"refresh_token"}, "resource": {localBase + "/mcp"}, "refresh_token": {one.Refresh}}
 	if oauthPost(h, form).Code != 400 {

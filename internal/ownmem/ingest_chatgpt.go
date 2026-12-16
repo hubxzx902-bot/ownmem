@@ -8,27 +8,36 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
+var evidenceBlockPattern = regexp.MustCompile(`(?s)<(?:ownmem|supersleep)-evidence>.*?</(?:ownmem|supersleep)-evidence>`)
+
+func stripEvidenceBlocks(t string) string {
+	return strings.TrimSpace(evidenceBlockPattern.ReplaceAllString(t, ""))
+}
+
 type Capture struct {
 	channel, writer string
-	OccurredAt      string   `json:"occurred_at,omitempty" jsonschema:"原始对话或事实发生时间，例如 2026-05-10T18:30:00+08:00。只有日期时传 YYYY-MM-DD。未知请省略，禁止用当前写入时间代替"`
-	CreatedAt       string   `json:"created_at,omitempty" jsonschema:"来源创建时间，兼容部分导出格式，与 occurred_at 二选一"`
-	UpdatedAt       string   `json:"updated_at,omitempty" jsonschema:"原始资料实际更新时间，未知请省略"`
-	Type            string   `json:"type,omitempty" jsonschema:"仅在用户明确要求时标为 decision preference fact event knowledge goal"`
-	Topic           string   `json:"topic,omitempty"`
-	Status          string   `json:"status,omitempty" jsonschema:"默认 candidate，仅明确的用户决定可传 confirmed"`
-	Locked          bool     `json:"locked,omitempty"`
-	Supersedes      string   `json:"supersedes,omitempty"`
-	Scope           string   `json:"scope,omitempty"`
-	Title           string   `json:"title" jsonschema:"原文的简短标题"`
-	Text            string   `json:"text" jsonschema:"用户明确要求保存的原文片段"`
-	Project         string   `json:"project,omitempty"`
-	Tags            []string `json:"tags,omitempty"`
-	Kind            string   `json:"kind,omitempty" jsonschema:"开发、研究或日常"`
-	Source          string   `json:"source,omitempty" jsonschema:"原始资料的平台。默认按连接客户端识别。可传 ChatGPT Codex Gemini Antigravity DeepSeek NotebookLM Claude 网页 文档 等"`
-	URL             string   `json:"url,omitempty"`
+	OccurredAt      string    `json:"occurred_at,omitempty" jsonschema:"原始对话或事实发生时间，例如 2026-05-10T18:30:00+08:00。只有日期时传 YYYY-MM-DD。未知请省略，禁止用当前写入时间代替"`
+	CreatedAt       string    `json:"created_at,omitempty" jsonschema:"来源创建时间，兼容部分导出格式，与 occurred_at 二选一"`
+	UpdatedAt       string    `json:"updated_at,omitempty" jsonschema:"原始资料实际更新时间，未知请省略"`
+	Type            string    `json:"type,omitempty" jsonschema:"仅在用户明确要求时标为 decision preference fact event knowledge goal"`
+	Topic           string    `json:"topic,omitempty"`
+	Status          string    `json:"status,omitempty" jsonschema:"默认 candidate，仅明确的用户决定可传 confirmed"`
+	Locked          bool      `json:"locked,omitempty"`
+	Supersedes      string    `json:"supersedes,omitempty"`
+	Scope           string    `json:"scope,omitempty"`
+	Title           string    `json:"title" jsonschema:"原文的简短标题"`
+	Text            string    `json:"text" jsonschema:"用户明确要求保存的原文片段"`
+	Project         string    `json:"project,omitempty"`
+	Tags            []string  `json:"tags,omitempty"`
+	Kind            string    `json:"kind,omitempty" jsonschema:"开发、研究或日常"`
+	Source          string    `json:"source,omitempty" jsonschema:"原始资料的平台。默认按连接客户端识别。可传 ChatGPT Codex Gemini Antigravity DeepSeek NotebookLM Claude 网页 文档 等"`
+	URL             string    `json:"url,omitempty"`
+	SessionID       string    `json:"session_id,omitempty"`
+	Messages        []Message `json:"messages,omitempty"`
 }
 
 func (s *Store) capture(in Capture) (Change, error) {
@@ -44,13 +53,6 @@ func (s *Store) capture(in Capture) (Change, error) {
 	}
 	if !validSource(in.Source) {
 		return result, errors.New("来源无效")
-	}
-	t := trimContent(in.Text, in.Kind)
-	if t == "" || len(t) > 1024*1024 {
-		return result, errors.New("请输入 1 MB 以内的正文，开发记录不保留代码块")
-	}
-	if in.Title == "" {
-		in.Title = excerpt(strings.Split(t, "\n")[0], 48)
 	}
 	if in.Kind == "" {
 		in.Kind = "研究"
@@ -76,6 +78,95 @@ func (s *Store) capture(in Capture) (Change, error) {
 		in.channel = "manual"
 	}
 	in.Project = strings.TrimSpace(in.Project)
+
+	if in.SessionID != "" || len(in.Messages) > 0 {
+		in.SessionID = strings.TrimSpace(in.SessionID)
+		if !safeSession.MatchString(in.SessionID) {
+			return result, errors.New("会话标识无效")
+		}
+		if len(in.Messages) == 0 || len(in.Messages) > 500 {
+			return result, errors.New("对话消息数需在 1 到 500 条之间")
+		}
+		cleaned := make([]Message, 0, len(in.Messages))
+		totalBytes := 0
+		for _, msg := range in.Messages {
+			if msg.Role != "user" && msg.Role != "assistant" && msg.Role != "excerpt" {
+				continue
+			}
+			text := stripEvidenceBlocks(msg.Text)
+			if in.Kind == "开发" {
+				text = trimContent(text, in.Kind)
+			} else {
+				text = strings.TrimSpace(text)
+			}
+			if text == "" || privateText(text) || !validateText(text) {
+				continue
+			}
+			totalBytes += len(text)
+			if totalBytes > 1024*1024 {
+				break
+			}
+			if msg.At != "" {
+				if norm, _ := parseTime(msg.At); norm != "" {
+					msg.At = norm
+				} else {
+					msg.At = ""
+				}
+			}
+			msg.Text = text
+			cleaned = append(cleaned, msg)
+		}
+		if len(cleaned) == 0 {
+			result.Skipped = 1
+			return result, nil
+		}
+		if in.Title == "" {
+			for _, msg := range cleaned {
+				if msg.Role == "user" {
+					in.Title = excerpt(strings.Split(msg.Text, "\n")[0], 48)
+					break
+				}
+			}
+			if in.Title == "" {
+				in.Title = excerpt(strings.Split(cleaned[0].Text, "\n")[0], 48)
+			}
+		}
+		if in.Project == "" || in.Project == defaultProject {
+			in.Project = s.inferProject(context.Background(), in.Title, cleaned, true)
+		} else {
+			in.Project = s.loadProjectMatcher().canonicalAlias(in.Project)
+		}
+		m := Memory{
+			Meta:     Meta{ID: "x_" + digest(in.Source+"\x00"+in.SessionID)[:32], Source: in.Source, Title: in.Title, Project: in.Project, Kind: in.Kind, Tags: in.Tags, URL: in.URL, File: in.SessionID, At: at, UpdatedAt: updated, Channel: in.channel, Writer: in.writer},
+			Messages: cleaned,
+			revision: float64(time.Now().UTC().UnixMicro()) / 1e6,
+		}
+		err = s.transact(func(tx *sql.Tx) error {
+			if err := saveMemory(tx, &m, &result); err != nil {
+				return err
+			}
+			if result.Removed > 0 {
+				return nil
+			}
+			result.ID = m.ID
+			if s.autoExtractEnabled() && (result.Added > 0 || result.Updated > 0) && !projectExtractDisabledTx(tx, m.Project) {
+				if err := deriveRules(tx, m); err != nil {
+					return err
+				}
+				return queueKnowledge(tx, m.ID)
+			}
+			return nil
+		})
+		return result, err
+	}
+
+	t := trimContent(in.Text, in.Kind)
+	if t == "" || len(t) > 1024*1024 {
+		return result, errors.New("请输入 1 MB 以内的正文，开发记录不保留代码块")
+	}
+	if in.Title == "" {
+		in.Title = excerpt(strings.Split(t, "\n")[0], 48)
+	}
 	if in.Project == "" || in.Project == defaultProject {
 		in.Project = s.inferProject(context.Background(), in.Title, []Message{{Role: "excerpt", Text: t}}, true)
 	} else {

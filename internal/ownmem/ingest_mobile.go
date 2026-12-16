@@ -82,7 +82,7 @@ func extensionZIP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "attachment; filename=ownmem-extension.zip")
 	archive := zip.NewWriter(w)
 	defer archive.Close()
-	for _, name := range []string{"manifest.json", "background.js", "popup.html", "popup.js"} {
+	for _, name := range []string{"manifest.json", "background.js", "content.js", "popup.html", "popup.js"} {
 		data, err := fs.ReadFile(webFiles, "extension/"+name)
 		if err != nil {
 			return
