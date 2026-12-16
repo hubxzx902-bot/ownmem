@@ -42,11 +42,14 @@ type Meta struct {
 	Writer     string   `json:"writer,omitempty"`
 	URL        string   `json:"url"`
 	File       string   `json:"file,omitempty"`
-	Favorite    bool     `json:"favorite"`
-	Archived    bool     `json:"archived"`
-	Count       int      `json:"count"`
-	Tier        string   `json:"tier,omitempty"`
-	AccessCount int      `json:"access_count,omitempty"`
+	Favorite        bool     `json:"favorite"`
+	Archived        bool     `json:"archived"`
+	Count           int      `json:"count"`
+	Tier            string   `json:"tier,omitempty"`
+	AccessCount     int      `json:"access_count,omitempty"`
+	Retention       string   `json:"retention,omitempty"`
+	RetentionReason string   `json:"retention_reason,omitempty"`
+	AutoArchived    bool     `json:"auto_archived,omitempty"`
 }
 
 type Memory struct {
@@ -138,7 +141,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	// A single connection keeps sqlite pragmas and write order deterministic.
 	db.SetMaxOpenConns(1)
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 9 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 10 {
 		err = errors.New("数据库版本较新，请升级应用后再打开")
 	}
 	if err == nil {
@@ -167,6 +170,9 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	}
 	if err == nil && v < 9 {
 		err = initV9(db)
+	}
+	if err == nil && v < 10 {
+		err = initV10(db)
 	}
 	if err != nil {
 		db.Close()
@@ -360,7 +366,7 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 		if old.TimeSource == "manual" || m.At == "" || (old.At != "" && m.TimeSource == "message") {
 			m.At, m.TimeSource = old.At, old.TimeSource
 		}
-		_, err = tx.Exec("UPDATE memories SET title=?,at=?,count=?,body=?,digest=?,revision=?,fingerprint=?,saved=?,url=?,file=?,source_updated=?,time_source=?,channel=?,writer=? WHERE id=?", m.Title, m.At, m.Count, body, hash, m.revision, fp, stamp(), m.URL, m.File, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, m.ID)
+		_, err = tx.Exec("UPDATE memories SET title=?,at=?,count=?,body=?,digest=?,revision=?,fingerprint=?,saved=?,url=?,file=?,source_updated=?,time_source=?,channel=?,writer=?,retention=CASE WHEN retention='ephemeral' THEN '' ELSE retention END,retention_reason=CASE WHEN retention='ephemeral' THEN '' ELSE retention_reason END,retention_at=CASE WHEN retention='ephemeral' THEN '' ELSE retention_at END WHERE id=?", m.Title, m.At, m.Count, body, hash, m.revision, fp, stamp(), m.URL, m.File, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, m.ID)
 		change.Updated++
 	}
 	if err != nil {
@@ -423,11 +429,11 @@ func reindex(tx *sql.Tx, m *Memory) error {
 	return err
 }
 
-const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer,tier,access_count"
+const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer,tier,access_count,retention,retention_reason,auto_archived"
 
 func (m *Meta) scan(row interface{ Scan(...any) error }, more ...any) error {
 	var tags string
-	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer, &m.Tier, &m.AccessCount}
+	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer, &m.Tier, &m.AccessCount, &m.Retention, &m.RetentionReason, &m.AutoArchived}
 	if err := row.Scan(append(cols, more...)...); err != nil {
 		return err
 	}
@@ -493,15 +499,25 @@ func (s *Store) edit(id string, e Edit) error {
 		}
 		if e.Favorite != nil {
 			m.Favorite = *e.Favorite
+			if m.Favorite && m.Retention == "ephemeral" {
+				m.Retention = ""
+				m.RetentionReason = ""
+			}
 		}
 		if e.Archived != nil {
 			m.Archived = *e.Archived
+			m.AutoArchived = false
+			if !m.Archived {
+				// Manually restoring from archive permanently exempts the memory from auto-archiving.
+				m.Retention = "pinned"
+				m.RetentionReason = ""
+			}
 		}
 		if err = m.validate(); err != nil {
 			return err
 		}
 		tags, _ := json.Marshal(m.Tags)
-		_, err = tx.Exec("UPDATE memories SET title=?,project=?,tags=?,favorite=?,archived=?,edited=max(edited,?),at=?,time_source=?,source=? WHERE id=?", m.Title, m.Project, string(tags), m.Favorite, m.Archived, e.Title != nil, m.At, m.TimeSource, m.Source, id)
+		_, err = tx.Exec("UPDATE memories SET title=?,project=?,tags=?,favorite=?,archived=?,auto_archived=?,retention=?,retention_reason=?,edited=max(edited,?),at=?,time_source=?,source=? WHERE id=?", m.Title, m.Project, string(tags), m.Favorite, m.Archived, m.AutoArchived, m.Retention, m.RetentionReason, e.Title != nil, m.At, m.TimeSource, m.Source, id)
 		if err != nil {
 			return err
 		}
@@ -530,6 +546,90 @@ func (s *Store) remove(id string) error {
 		s.vcache.invalidate()
 	}
 	return err
+}
+
+type BatchMemoryRequest struct {
+	Action string   `json:"action"` // archive, unarchive, delete
+	IDs    []string `json:"ids"`
+}
+
+func (s *Store) batchMemories(req BatchMemoryRequest) (int, error) {
+	act := strings.ToLower(strings.TrimSpace(req.Action))
+	if act != "archive" && act != "unarchive" && act != "delete" {
+		return 0, errors.New("批量操作必须为 archive、unarchive 或 delete")
+	}
+	seen := make(map[string]bool, len(req.IDs))
+	ids := make([]string, 0, len(req.IDs))
+	for _, raw := range req.IDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 || len(ids) > 200 {
+		return 0, errors.New("每次批量操作请选择 1 到 200 条记忆")
+	}
+	affected := 0
+	err := s.transact(func(tx *sql.Tx) error {
+		for _, id := range ids {
+			var res sql.Result
+			var err error
+			switch act {
+			case "archive":
+				res, err = tx.Exec("UPDATE memories SET archived=1,auto_archived=0 WHERE id=? AND archived=0", id)
+			case "unarchive":
+				res, err = tx.Exec("UPDATE memories SET archived=0,auto_archived=0,retention='pinned',retention_reason='' WHERE id=? AND archived=1", id)
+			case "delete":
+				var exists bool
+				if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?)", id).Scan(&exists); err != nil {
+					return err
+				}
+				if !exists {
+					continue
+				}
+				if !strings.HasPrefix(id, "m_") {
+					if _, err = tx.Exec("INSERT OR IGNORE INTO removed VALUES(?)", id); err != nil {
+						return err
+					}
+				}
+				res, err = tx.Exec("DELETE FROM memories WHERE id=?", id)
+			}
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				affected += int(n)
+			}
+		}
+		return nil
+	})
+	if err == nil && affected > 0 {
+		s.vcache.invalidate()
+	}
+	return affected, err
+}
+
+func (s *Store) purgeAutoArchived() (int, error) {
+	deleted := 0
+	err := s.transact(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO removed(id) SELECT id FROM memories WHERE archived=1 AND auto_archived=1 AND id NOT LIKE 'm_%'`); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM memories WHERE archived=1 AND auto_archived=1`)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			deleted = int(n)
+		}
+		return nil
+	})
+	if err == nil && deleted > 0 {
+		s.vcache.invalidate()
+	}
+	return deleted, err
 }
 
 func (s *Store) backup(path string) error {

@@ -48,9 +48,9 @@ function dateParts(at) {
   const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString();
   return [local.slice(0, 10), local.slice(11, 19)];
 }
-function saveForm(edit) {
+function saveForm(edit, target = st.doc) {
   const m = edit
-    ? st.doc
+    ? target
     : {
         title: '',
         tags: [],
@@ -74,7 +74,7 @@ function error(e) {
 }
 export async function showDialog(type, actions) {
   const f = st.facets,
-    m = st.doc,
+    m = actions.memory || st.doc,
     q = st.filter;
   let batches = [];
   switch (type) {
@@ -241,7 +241,7 @@ export async function showDialog(type, actions) {
       break;
     case 'save':
     case 'edit':
-      frame(type === 'edit' ? '编辑记忆信息' : '保存记忆', saveForm(type === 'edit'));
+      frame(type === 'edit' ? '编辑记忆信息' : '保存记忆', saveForm(type === 'edit', m));
       $('#modal [name=date]').onchange = (ev) => {
         if (!ev.target.value) $('#modal [name=clock]').value = '';
       };
@@ -387,6 +387,28 @@ export async function showDialog(type, actions) {
       );
       $('[type=submit]').classList.add('danger');
       break;
+    case 'batch-remove': {
+      const count = (actions.ids || []).length;
+      if (!count) return;
+      frame(
+        `删除已选 ${count} 条记忆？`,
+        `<p class="warning">将永久删除这 ${count} 条记忆的原文、附件、版本和索引，无法撤销。自动采集的会话会写入删除记录，避免下次同步复活。</p>${footer('确认批量删除')}`,
+        true,
+      );
+      $('[type=submit]').classList.add('danger');
+      break;
+    }
+    case 'purge-auto-archived': {
+      const count = f?.auto_archived || 0;
+      if (!count) return;
+      frame(
+        `清空 ${count} 条自动归档？`,
+        `<p class="warning">将永久删除全部 ${count} 条由系统自动归档的一次性低价值对话，无法撤销，并阻止同一会话再次同步入库。手动归档的记忆不受影响。</p>${footer('确认清空')}`,
+        true,
+      );
+      $('[type=submit]').classList.add('danger');
+      break;
+    }
     default:
       return;
   }
@@ -523,7 +545,7 @@ export async function showDialog(type, actions) {
       } else if (type === 'summary') {
         await api('memories/' + m.id + '/summary', 'POST', {});
         dialog.close();
-        await actions.afterChange(m.id);
+        await actions.afterChange(m.id === st.active ? m.id : st.active || null);
         notify('要点已生成');
       } else if (type === 'save') {
         const c = await api('memories', 'POST', payload);
@@ -533,13 +555,28 @@ export async function showDialog(type, actions) {
       } else if (type === 'edit') {
         await api('memories/' + m.id, 'PATCH', payload);
         dialog.close();
-        await actions.afterChange(m.id, true);
+        if (!actions.memory || m.id === st.active) await actions.afterChange(m.id, true);
+        else await actions.afterChange(st.active || null);
         notify('修改已保存');
       } else if (type === 'remove') {
         await api('memories/' + m.id, 'DELETE');
         dialog.close();
-        await actions.afterChange(null);
+        const nextKeep = m.id === st.active ? null : st.active || null;
+        await actions.afterChange(nextKeep);
         notify('已删除记忆');
+      } else if (type === 'batch-remove') {
+        const ids = actions.ids || [];
+        const res = await api('memories/batch', 'POST', { action: 'delete', ids });
+        dialog.close();
+        if (actions.onDone) actions.onDone();
+        const nextKeep = st.active && !ids.includes(st.active) ? st.active : null;
+        await actions.afterChange(nextKeep);
+        notify(`已删除 ${res.affected} 条记忆`);
+      } else if (type === 'purge-auto-archived') {
+        const res = await api('memories/purge-auto-archived', 'POST', {});
+        dialog.close();
+        await actions.afterChange(null);
+        notify(`已清空 ${res.deleted} 条自动归档记忆`);
       }
     } catch (ex) {
       error(ex);

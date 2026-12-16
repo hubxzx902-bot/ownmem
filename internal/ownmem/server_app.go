@@ -404,6 +404,19 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	mux.HandleFunc("DELETE /api/memories/{id}", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, true, s.remove(r.PathValue("id")))
 	})
+	mux.HandleFunc("POST /api/memories/batch", func(w http.ResponseWriter, r *http.Request) {
+		var in BatchMemoryRequest
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		n, err := s.batchMemories(in)
+		respond(w, map[string]int{"affected": n}, err)
+	})
+	mux.HandleFunc("POST /api/memories/purge-auto-archived", func(w http.ResponseWriter, r *http.Request) {
+		n, err := s.purgeAutoArchived()
+		respond(w, map[string]int{"deleted": n}, err)
+	})
 	mux.HandleFunc("POST /api/transcripts", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxArchive+(2<<20))
 		parts, err := r.MultipartReader()

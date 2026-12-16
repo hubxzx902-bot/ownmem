@@ -55,7 +55,7 @@ func TestSchemaV5ToV6Migration(t *testing.T) {
 	}
 	defer s.db.Close()
 	var ver int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 9 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 10 {
 		t.Fatalf("user_version=%d err=%v", ver, err)
 	}
 	var mfTable string
@@ -560,5 +560,233 @@ func TestCrossDeviceSyncAndClaudeCodeScanner(t *testing.T) {
 	resp.Body.Close()
 	if len(evList.Matches) == 0 || !strings.Contains(evList.Matches[0].Passage, "幂等批次接口") {
 		t.Fatalf("unexpected clip search result: %+v", evList)
+	}
+}
+
+func TestScratchWorkspaceNames(t *testing.T) {
+	scratch := []string{
+		"new-chat", "new-chat-1", "new-chat-3", "new_chat_2", "newchat",
+		"chat", "chat-2", "chats", "tmp", "tmp-01", "temp_3",
+		"scratch", "scratch-2", "untitled", "untitled (2)", "draft-1",
+		"workspace", "default", "session-9", "conv_4",
+	}
+	for _, name := range scratch {
+		if !isScratchWorkspaceName(name) {
+			t.Fatalf("expected %q to be scratch workspace name", name)
+		}
+		if _, ok := autoBindRoot("/Users/dev/work/" + name); ok {
+			t.Fatalf("expected autoBindRoot to skip scratch workspace %q", name)
+		}
+	}
+	real := []string{"finance", "ownmem", "chat-engine", "my-workspace", "tmp-tools", "project-1"}
+	for _, name := range real {
+		if isScratchWorkspaceName(name) {
+			t.Fatalf("expected %q NOT to be scratch workspace name", name)
+		}
+		if root, ok := autoBindRoot("/Users/dev/work/" + name); !ok || root == "" {
+			t.Fatalf("expected autoBindRoot to accept real project %q", name)
+		}
+	}
+}
+
+func TestEphemeralAutoArchiveAndRestorePin(t *testing.T) {
+	s := testStore(t, nil)
+
+	// Mock external consolidation model returning ephemeral for a stock lookup and keep for a decision.
+	ai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := json.Marshal(body)
+		segment := string(raw)
+		if _, after, ok := strings.Cut(segment, "本次对话片段"); ok {
+			segment = after
+		}
+		resp := `{"items":[],"retention":"ephemeral","retention_reason":"一次性当日行情查询"}`
+		if strings.Contains(segment, "长期定投") {
+			resp = `{"items":[{"action":"add","seq":0,"type":"decision","topic":"投资策略","statement":"坚持指数长期定投"}],"retention":"ephemeral","retention_reason":"误标测试"}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": resp}}},
+		})
+	}))
+	defer ai.Close()
+	cfg := s.cfg.active.Load().Settings
+	cfg.Summary.Mode = "external"
+	cfg.Summary.ExternalBase = ai.URL
+	cfg.Summary.ExternalModel = "mock-consolidator"
+	cfg.Summary.Key = "sk-test"
+	cfg.Summary.InputRate = 1.0
+	cfg.Summary.OutputRate = 2.0
+	cfg.AutoConsolidate = true
+	if err := s.apply(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+
+	oldAt := time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339)
+	recentAt := time.Now().UTC().Add(-6 * time.Hour).Format(time.RFC3339)
+
+	// 1. Old hook-synced ephemeral market lookup -> should be tagged ephemeral and auto-archived by compact.
+	rOld, err := s.syncSession(t.Context(), SyncSessionRequest{
+		Device: "mac", BatchKey: "ep-1", Client: "Codex", SessionID: "ep-old-1",
+		Project: "finance", Title: "小米今天咋回事", At: oldAt,
+		Messages: []Message{
+			{Role: "user", Text: "小米今天咋回事", At: oldAt},
+			{Role: "assistant", Text: strings.Repeat("今日港股震荡回调，资金面承压。", 40), At: oldAt},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2. Recent hook-synced ephemeral lookup (< 3 days) -> tagged ephemeral, stays active during cooldown.
+	rRecent, err := s.syncSession(t.Context(), SyncSessionRequest{
+		Device: "mac", BatchKey: "ep-2", Client: "Codex", SessionID: "ep-recent-2",
+		Project: "finance", Title: "黄金大涨，突破了吗", At: recentAt,
+		Messages: []Message{
+			{Role: "user", Text: "黄金大涨，突破了吗", At: recentAt},
+			{Role: "assistant", Text: "现货黄金今日突破关键阻力位。", At: recentAt},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3. Old hook-synced conversation that yields an insight -> forced to retention='keep', never auto-archived.
+	rDecision, err := s.syncSession(t.Context(), SyncSessionRequest{
+		Device: "mac", BatchKey: "ep-3", Client: "Codex", SessionID: "ep-keep-3",
+		Project: "finance", Title: "长期定投原则", At: oldAt,
+		Messages: []Message{
+			{Role: "user", Text: "我决定以后坚持指数长期定投", At: oldAt},
+			{Role: "assistant", Text: "好的，已记录。", At: oldAt},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 4. Old manual memory even if marked ephemeral -> never auto-archived because channel='manual'.
+	manualChange, err := s.capture(Capture{
+		Project: "finance", Title: "手动记录行情备注", Text: "手动记一下当天观察", OccurredAt: oldAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE memories SET retention='ephemeral',retention_reason='测试' WHERE id=?", manualChange.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Process all queued consolidation jobs.
+	for i := 0; i < 4; i++ {
+		if err := s.workKnowledge(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mOld, _ := readMemory(s.db, rOld.ID)
+	mRecent, _ := readMemory(s.db, rRecent.ID)
+	mDec, _ := readMemory(s.db, rDecision.ID)
+	if mOld.Retention != "ephemeral" || mOld.RetentionReason == "" {
+		t.Fatalf("expected old lookup to be ephemeral, got %+v", mOld)
+	}
+	if mRecent.Retention != "ephemeral" {
+		t.Fatalf("expected recent lookup to be ephemeral, got %+v", mRecent)
+	}
+	if mDec.Retention != "keep" {
+		t.Fatalf("expected memory with insights to be forced keep, got %+v", mDec)
+	}
+
+	rep, err := s.compact(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.AutoArchived != 1 {
+		t.Fatalf("expected exactly 1 auto-archived memory, got %+v", rep)
+	}
+	mOld, _ = readMemory(s.db, rOld.ID)
+	mRecent, _ = readMemory(s.db, rRecent.ID)
+	mManual, _ := readMemory(s.db, manualChange.ID)
+	if !mOld.Archived || !mOld.AutoArchived {
+		t.Fatalf("expected old ephemeral memory to be auto-archived, got archived=%v auto=%v", mOld.Archived, mOld.AutoArchived)
+	}
+	if mRecent.Archived || mManual.Archived {
+		t.Fatalf("recent or manual memory should not be auto-archived: recent=%v manual=%v", mRecent.Archived, mManual.Archived)
+	}
+
+	// Restore manually -> retention becomes 'pinned' and subsequent compact will never re-archive it.
+	unarchive := false
+	if err := s.edit(rOld.ID, Edit{Archived: &unarchive}); err != nil {
+		t.Fatal(err)
+	}
+	mOld, _ = readMemory(s.db, rOld.ID)
+	if mOld.Archived || mOld.AutoArchived || mOld.Retention != "pinned" {
+		t.Fatalf("expected restored memory to be pinned, got %+v", mOld)
+	}
+	rep2, err := s.compact(t.Context())
+	if err != nil || rep2.AutoArchived != 0 {
+		t.Fatalf("pinned memory should not be re-archived: rep=%+v err=%v", rep2, err)
+	}
+}
+
+func TestBatchMemoriesAndPurgeAutoArchived(t *testing.T) {
+	s := testStore(t, nil)
+
+	r1, err := s.syncSession(t.Context(), SyncSessionRequest{
+		Device: "mac", BatchKey: "b-1", Client: "Codex", SessionID: "batch-1",
+		Project: "finance", Title: "噪音一",
+		Messages: []Message{{Role: "user", Text: "临时问一句1"}, {Role: "assistant", Text: "回答1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.syncSession(t.Context(), SyncSessionRequest{
+		Device: "mac", BatchKey: "b-2", Client: "Codex", SessionID: "batch-2",
+		Project: "finance", Title: "噪音二",
+		Messages: []Message{{Role: "user", Text: "临时问一句2"}, {Role: "assistant", Text: "回答2"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3, err := s.syncSession(t.Context(), SyncSessionRequest{
+		Device: "mac", BatchKey: "b-3", Client: "Codex", SessionID: "batch-3",
+		Project: "finance", Title: "手动归档保留",
+		Messages: []Message{{Role: "user", Text: "需要手动归档"}, {Role: "assistant", Text: "收到"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark r1 as auto-archived, batch-archive r2 and r3 manually.
+	if _, err := s.db.Exec("UPDATE memories SET archived=1,auto_archived=1,retention='ephemeral' WHERE id=?", r1.ID); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.batchMemories(BatchMemoryRequest{Action: "archive", IDs: []string{r2.ID, r3.ID}})
+	if err != nil || n != 2 {
+		t.Fatalf("batch archive affected=%d err=%v", n, err)
+	}
+	f, err := s.facets()
+	if err != nil || f.Archived != 3 || f.AutoArchived != 1 {
+		t.Fatalf("unexpected facets: %+v err=%v", f, err)
+	}
+
+	// Purge auto-archived -> only r1 deleted and tombstoned; r2 & r3 preserved.
+	deleted, err := s.purgeAutoArchived()
+	if err != nil || deleted != 1 {
+		t.Fatalf("purgeAutoArchived deleted=%d err=%v", deleted, err)
+	}
+	var tomb bool
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM removed WHERE id=?)", r1.ID).Scan(&tomb); err != nil || !tomb {
+		t.Fatalf("expected tombstone for purged auto-archived memory %s", r1.ID)
+	}
+
+	// Batch unarchive r3 -> pinned, batch delete r2 -> deleted + tombstoned.
+	if n, err = s.batchMemories(BatchMemoryRequest{Action: "unarchive", IDs: []string{r3.ID}}); err != nil || n != 1 {
+		t.Fatalf("batch unarchive affected=%d err=%v", n, err)
+	}
+	m3, _ := readMemory(s.db, r3.ID)
+	if m3.Archived || m3.Retention != "pinned" {
+		t.Fatalf("expected r3 pinned after batch unarchive, got %+v", m3)
+	}
+	if n, err = s.batchMemories(BatchMemoryRequest{Action: "delete", IDs: []string{r2.ID}}); err != nil || n != 1 {
+		t.Fatalf("batch delete affected=%d err=%v", n, err)
+	}
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM removed WHERE id=?)", r2.ID).Scan(&tomb); err != nil || !tomb {
+		t.Fatalf("expected tombstone for batch-deleted memory %s", r2.ID)
 	}
 }

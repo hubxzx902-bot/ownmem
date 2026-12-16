@@ -67,6 +67,13 @@
           <span class="flex"></span>
           <button
             class="icon"
+            data-action="batch-toggle"
+            data-icon="CircleCheck"
+            aria-label="批量管理"
+            title="批量管理"
+          ></button>
+          <button
+            class="icon"
             data-action="refresh"
             data-icon="RefreshCw"
             aria-label="刷新"
@@ -88,6 +95,8 @@
           ></button>
         </div>
         <div id="choices"></div>
+        <div id="batch-bar" class="batch-bar" hidden></div>
+        <div id="archive-bar" class="archive-bar" hidden></div>
         <div id="handoffs" class="handoff-strip" hidden></div>
         <button class="project-home" type="button" data-action="overview" hidden>
           <span data-icon="BookOpen"></span>项目概览<span class="flex"></span><span data-icon="ChevronRight"></span>
@@ -97,6 +106,7 @@
       <section id="reader" aria-label="原文阅读"></section>
     </div>
     <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+    <div id="entry-popover" class="entry-popover" role="menu" hidden></div>
     <div id="notice" role="status" hidden></div>
     <noscript>请启用 JavaScript 以使用个人记忆库。</noscript>
   </body>

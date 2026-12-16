@@ -52,6 +52,9 @@ export const st = {
   mode: 'browse',
   rerank: '',
   total: 0,
+  batchMode: false,
+  selectedIds: new Set(),
+  menuId: '',
 };
 let noticeTimer;
 const sessions = typeof BroadcastChannel === 'function' ? new BroadcastChannel('ownmem-session') : null;
@@ -85,11 +88,23 @@ export async function api(path, method = 'GET', data, signal) {
   if (!r.ok) throw Error(payload.error || '操作失败');
   return payload;
 }
-export function notify(text) {
+export function notify(text, undo = null) {
   clearTimeout(noticeTimer);
-  $('#notice').textContent = text;
-  $('#notice').hidden = false;
-  noticeTimer = setTimeout(() => ($('#notice').hidden = true), 3400);
+  const el = $('#notice');
+  if (undo && typeof undo.onClick === 'function') {
+    el.innerHTML = `<span>${esc(text)}</span><button type="button" class="notice-undo">${esc(undo.label || '撤销')}</button>`;
+    el.querySelector('.notice-undo').onclick = () => {
+      clearTimeout(noticeTimer);
+      el.hidden = true;
+      Promise.resolve(undo.onClick()).catch((e) => notify(e.message));
+    };
+    el.hidden = false;
+    noticeTimer = setTimeout(() => (el.hidden = true), 5600);
+    return;
+  }
+  el.textContent = text;
+  el.hidden = false;
+  noticeTimer = setTimeout(() => (el.hidden = true), 3400);
 }
 export async function copyText(text) {
   await navigator.clipboard.writeText(text);
@@ -423,6 +438,43 @@ export function drawHandoffs() {
     <div class="handoff-list">${rows}${aliasRows}</div>
   </details>`;
 }
+export function drawBatchBar() {
+  const bar = $('#batch-bar');
+  const toggle = $('[data-action=batch-toggle]');
+  if (toggle) {
+    toggle.classList.toggle('tinted', st.batchMode);
+    toggle.setAttribute('aria-pressed', String(st.batchMode));
+  }
+  if (!bar) return;
+  if (!st.batchMode) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  const n = st.selectedIds.size;
+  const allChecked = st.hits.length > 0 && st.hits.every((h) => st.selectedIds.has(h.id));
+  const inArchive = st.filter.view === 'archive';
+  bar.hidden = false;
+  bar.innerHTML = `<span class="batch-count">已选 <b>${n}</b> 条</span>
+    <span class="flex"></span>
+    <button type="button" class="btn small" data-action="batch-select-all">${allChecked ? '取消全选' : '全选'}</button>
+    <button type="button" class="btn small" data-action="batch-archive" ${n ? '' : 'disabled'}>${inArchive ? '移出归档' : '归档'}</button>
+    <button type="button" class="btn small danger" data-action="batch-delete" ${n ? '' : 'disabled'}>删除</button>
+    <button type="button" class="btn small" data-action="batch-toggle">完成</button>`;
+}
+export function drawArchiveBar() {
+  const bar = $('#archive-bar');
+  if (!bar) return;
+  const count = st.facets?.auto_archived || 0;
+  if (st.filter.view !== 'archive' || !count || st.batchMode) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = `<span class="clip">含 <b>${count}</b> 条系统自动归档的一次性对话</span>
+    <button type="button" class="btn small danger" data-action="purge-auto-archived">清空自动归档</button>`;
+}
 export function drawList() {
   const f = st.filter;
   const overview = $('.project-home');
@@ -433,6 +485,8 @@ export function drawList() {
   $('#apply-nav').textContent = '查看 ' + st.total + ' 条记忆';
   $('[data-action=order]').hidden = Boolean(f.q);
   $('[data-action=filters]').classList.toggle('tinted', Boolean(f.source || f.channel || f.mode));
+  drawBatchBar();
+  drawArchiveBar();
   const ranking = st.rerank === 'applied' ? ' · 本地重排' : st.rerank ? ' · 已回退' : '';
   $('#choices').innerHTML =
     (f.q ? `<span class="hint">${st.mode === 'hybrid' ? '混合检索' + ranking : '关键词检索'}</span>` : '') +
@@ -451,16 +505,39 @@ export function drawList() {
       .join('');
   $('#entries').innerHTML =
     st.hits
-      .map(
-        (
-          h,
-        ) => `<button data-action="open" data-id="${h.id}" class="entry ${h.id === st.active ? 'selected' : ''}" aria-current="${h.id === st.active}">
-    <span class="meta">${sourceIcon(h.source)} ${esc(h.source)} ${h.favorite ? `<span class="gold">${ico('Star', 13)}</span>` : ''}<time title="${esc('原始时间 ' + precise(h.at) + ' · 保存于 ' + precise(h.saved))}">${!f.q && f.sort === 'saved' ? '保存于 ' + shortDate(h.saved) : h.at ? shortDate(h.at) : '时间未知'}</time></span>
-    <strong class="clip">${highlight(cleanReferences(h.title, true))}</strong>
-    <span class="clip extract">${highlight(cleanReferences(h.preview, true).replace(/\*\*|#{1,6}\s|\s---\s/g, ' '))}</span>
-    <span class="foot"><i class="${colorFor(h.project)}"></i><span class="clip">${esc(h.project)}</span>${h.match ? `<small>${{ insight: '已确认', title: '标题命中', text: '原文命中', metadata: '分类命中' }[h.field] || { structured: '已确认', context: '用户原话', semantic: '语义匹配', keyword: '关键词匹配', hybrid: '混合匹配' }[h.match]}</small>` : ''}</span>
-  </button>`,
-      )
+      .map((h) => {
+        const selected = !st.batchMode && h.id === st.active;
+        const checked = st.batchMode && st.selectedIds.has(h.id);
+        const menuOpen = st.menuId === h.id;
+        const archLabel = h.archived ? '移出归档' : '快速归档';
+        const archTitle = h.archived ? '移出归档（保留不再自动归档）' : '快速归档';
+        const matchLabel = h.match
+          ? { insight: '已确认', title: '标题命中', text: '原文命中', metadata: '分类命中' }[h.field] ||
+            { structured: '已确认', context: '用户原话', semantic: '语义匹配', keyword: '关键词匹配', hybrid: '混合匹配' }[h.match]
+          : '';
+        const ephemeralBadge =
+          !h.archived && h.retention === 'ephemeral' && !matchLabel
+            ? `<small class="ephemeral-tag" title="${esc(h.retention_reason || '一次性低价值对话，满 3 天未回看将自动归档')}">一次性</small>`
+            : '';
+        return `<div data-action="open" data-id="${h.id}" role="button" tabindex="0" class="entry ${selected ? 'selected' : ''} ${st.batchMode ? 'batch-mode' : ''} ${checked ? 'batch-checked' : ''} ${menuOpen ? 'menu-open' : ''}" aria-current="${selected}">
+    ${st.batchMode ? `<span class="entry-check ${checked ? 'checked' : ''}" aria-hidden="true">${checked ? ico('Check', 12) : ''}</span>` : ''}
+    <div class="entry-body">
+      <span class="meta">${sourceIcon(h.source)} <span class="clip">${esc(h.source)}</span>${h.favorite ? `<span class="gold">${ico('Star', 13)}</span>` : ''}${h.auto_archived ? `<span class="auto-badge" title="${esc(h.retention_reason || '系统自动归档')}">自动归档</span>` : ''}<time title="${esc('原始时间 ' + precise(h.at) + ' · 保存于 ' + precise(h.saved))}">${!f.q && f.sort === 'saved' ? '保存于 ' + shortDate(h.saved) : h.at ? shortDate(h.at) : '时间未知'}</time></span>
+      <strong class="clip">${highlight(cleanReferences(h.title, true))}</strong>
+      <span class="clip extract">${highlight(cleanReferences(h.preview, true).replace(/\*\*|#{1,6}\s|\s---\s/g, ' '))}</span>
+      <span class="foot"><i class="${colorFor(h.project)}"></i><span class="clip">${esc(h.project)}</span>${matchLabel ? `<small>${matchLabel}</small>` : ephemeralBadge}</span>
+    </div>
+    ${
+      st.batchMode
+        ? ''
+        : `<div class="entry-ops" role="group" aria-label="快捷操作">
+      <button type="button" class="entry-act" data-action="quick-archive" data-id="${h.id}" title="${archTitle}" aria-label="${archLabel}">${ico(h.archived ? 'ArchiveRestore' : 'Archive', 14)}</button>
+      <button type="button" class="entry-act danger" data-action="quick-delete" data-id="${h.id}" title="删除记忆" aria-label="删除记忆">${ico('Trash2', 14)}</button>
+      <button type="button" class="entry-act" data-action="entry-menu" data-id="${h.id}" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="${menuOpen}">${ico('Ellipsis', 14)}</button>
+    </div>`
+    }
+  </div>`;
+      })
       .join('') +
     (st.hits.length < st.total ? `<button class="btn more" data-action="more">加载更多</button>` : '');
   if (!st.total) {

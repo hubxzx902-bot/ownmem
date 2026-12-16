@@ -528,6 +528,7 @@ type Facets struct {
 	All             int            `json:"all"`
 	Favorites       int            `json:"favorites"`
 	Archived        int            `json:"archived"`
+	AutoArchived    int            `json:"auto_archived"`
 	Entities        int            `json:"entities"`
 	Model           string         `json:"model"`
 	Parts           int            `json:"parts"`
@@ -543,7 +544,7 @@ func (s *Store) facets() (Facets, error) {
 		f.Online = e.online.Load()
 	}
 	if err := s.db.QueryRow(`SELECT count(DISTINCT fingerprint) FILTER(WHERE archived=0), count(DISTINCT fingerprint) FILTER(WHERE archived=0 AND favorite=1),
- count(DISTINCT fingerprint) FILTER(WHERE archived=1) FROM memories`).Scan(&f.All, &f.Favorites, &f.Archived); err != nil {
+ count(DISTINCT fingerprint) FILTER(WHERE archived=1), count(DISTINCT fingerprint) FILTER(WHERE archived=1 AND auto_archived=1) FROM memories`).Scan(&f.All, &f.Favorites, &f.Archived, &f.AutoArchived); err != nil {
 		return f, err
 	}
 	if err := s.db.QueryRow(`SELECT count(*),count(v.key) FROM parts p JOIN memories m ON p.memory=m.id LEFT JOIN vectors v ON v.key=p.vector_key AND v.model=? WHERE m.archived=0`, f.Model).Scan(&f.Parts, &f.Ready); err != nil {

@@ -166,7 +166,7 @@ function automation({ bindings, jobs, failed }, health, events, config, projects
   return `<div class="fields"><p class="help">支持本地 Hook、跨设备增量同步（<code>ownmem -sync</code>）以及导入/网页摘录自动入队整理。开启「自动整理与乐观合并」后，新记忆可自动生效并支持下方一键撤销。</p>
  <label class="check"><input type="checkbox" name="autoRouteProject" ${config?.autoRouteProject ? 'checked' : ''}>本项目未命中时，自动识别其他项目的匹配记忆（用于打通网页版与 Agent 分类不一致；仅在单一项目高置信命中时生效并标注 <code>[项目名]</code>）</label>
  ${health ? `<section class="model-set"><h3>记忆健康度与长期维护</h3>
-  <p class="help">热记忆 ${health.memories_hot} · 冷层 ${health.memories_cold} · 已归档 ${health.memories_archived}；已确认 ${health.insights_confirmed}（锁定 ${health.insights_locked}）· 自动整理 ${health.insights_inferred} · 待核对 ${health.insights_candidate} · 过时 ${health.insights_stale}</p>
+  <p class="help">热记忆 ${health.memories_hot} · 冷层 ${health.memories_cold} · 已归档 ${health.memories_archived}${health.memories_auto_archived ? `（含自动归档 ${health.memories_auto_archived}）` : ''}；已确认 ${health.insights_confirmed}（锁定 ${health.insights_locked}）· 自动整理 ${health.insights_inferred} · 待核对 ${health.insights_candidate} · 过时 ${health.insights_stale}</p>
   <p class="help">语义索引：${health.insights_embedded} / ${health.insights_active} 条活跃结论已向量化 · Int8 内存缓存 ${health.vector_cache_items} 条（${health.vector_cache_kb} KB）</p>
   <p class="help">本次运行：Hook 命中 ${health.hook_hits}/${health.hook_calls}（语义 ${health.hook_semantic_hits}）· 自动召回 ${health.auto_recall_hits}/${health.auto_recall_calls}（语义 ${health.auto_semantic_hits}）· 自动整理 ${health.consolidate_runs} 次</p>
   ${health.backup_enabled ? `<p class="help">自动明文备份：每 ${health.backup_interval_hours} 小时快照，已保留 ${health.backup_count}/${health.backup_keep} 份${health.backup_last_at ? `（最近 ${esc(new Date(health.backup_last_at).toLocaleString('zh-CN'))}，${Math.max(1, Math.round((health.backup_last_bytes || 0) / 1024))} KB）` : '（等待首次备份）'}${health.backup_last_error ? ` · 最近异常：${esc(health.backup_last_error)}` : ''}</p>` : ''}
@@ -550,7 +550,7 @@ export async function settings() {
       out.textContent = '整理中…';
       try {
         const rep = await api('maintenance/compact', 'POST', {});
-        out.textContent = `完成：冷归档 ${rep.cold_demoted} · 去重合并 ${rep.deduplicated} · 标记过时 ${rep.stale_marked} · 更新简报 ${rep.briefs_updated}`;
+        out.textContent = `完成：自动归档 ${rep.auto_archived} · 冷归档 ${rep.cold_demoted} · 去重合并 ${rep.deduplicated} · 标记过时 ${rep.stale_marked} · 更新简报 ${rep.briefs_updated}`;
       } catch (err) {
         out.textContent = err.message;
       } finally {

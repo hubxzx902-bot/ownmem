@@ -103,6 +103,32 @@ func initV6(db *sql.DB) error {
 	return tx.Commit()
 }
 
+// initV10 upgrades schema from v9 to v10 idempotently with memory retention
+// classification (keep/ephemeral/pinned) and auto-archiving provenance.
+func initV10(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE memories ADD COLUMN retention TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE memories ADD COLUMN retention_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE memories ADD COLUMN retention_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE memories ADD COLUMN auto_archived INTEGER NOT NULL DEFAULT 0`,
+		`CREATE INDEX IF NOT EXISTS memories_retention ON memories(archived, retention, auto_archived)`,
+		`PRAGMA user_version=10`,
+	}
+	for _, stmt := range stmts {
+		if _, err = tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+const autoArchiveCooldownDays = 3
+
 type runtimeMetrics struct {
 	hookCalls        atomic.Int64
 	hookHits         atomic.Int64
@@ -117,6 +143,7 @@ type runtimeMetrics struct {
 	autoConflicts    atomic.Int64
 	compactionRuns   atomic.Int64
 	coldDemoted      atomic.Int64
+	autoArchived     atomic.Int64
 }
 
 type InsightEvent struct {
@@ -249,9 +276,10 @@ func (s *Store) recordInsightAccess(ids []string) {
 }
 
 type MemoryHealth struct {
-	MemoriesHot       int    `json:"memories_hot"`
-	MemoriesCold      int    `json:"memories_cold"`
-	MemoriesArchived  int    `json:"memories_archived"`
+	MemoriesHot          int    `json:"memories_hot"`
+	MemoriesCold         int    `json:"memories_cold"`
+	MemoriesArchived     int    `json:"memories_archived"`
+	MemoriesAutoArchived int    `json:"memories_auto_archived"`
 	InsightsLocked    int    `json:"insights_locked"`
 	InsightsConfirmed int    `json:"insights_confirmed"`
 	InsightsInferred  int    `json:"insights_inferred"`
@@ -279,6 +307,7 @@ type MemoryHealth struct {
 	AutoConflicts     int64  `json:"auto_conflicts"`
 	CompactionRuns    int64  `json:"compaction_runs"`
 	ColdDemoted       int64  `json:"cold_demoted"`
+	AutoArchived      int64  `json:"auto_archived"`
 	BackupStatus
 }
 
@@ -287,8 +316,9 @@ func (s *Store) memoryHealth(ctx context.Context) (MemoryHealth, error) {
 	err := s.db.QueryRowContext(ctx, `SELECT
  count(DISTINCT fingerprint) FILTER(WHERE archived=0 AND tier='hot'),
  count(DISTINCT fingerprint) FILTER(WHERE archived=0 AND tier='cold'),
- count(DISTINCT fingerprint) FILTER(WHERE archived=1)
- FROM memories`).Scan(&h.MemoriesHot, &h.MemoriesCold, &h.MemoriesArchived)
+ count(DISTINCT fingerprint) FILTER(WHERE archived=1),
+ count(DISTINCT fingerprint) FILTER(WHERE archived=1 AND auto_archived=1)
+ FROM memories`).Scan(&h.MemoriesHot, &h.MemoriesCold, &h.MemoriesArchived, &h.MemoriesAutoArchived)
 	if err != nil {
 		return h, err
 	}
@@ -328,12 +358,14 @@ func (s *Store) memoryHealth(ctx context.Context) (MemoryHealth, error) {
 		h.AutoConflicts = s.metrics.autoConflicts.Load()
 		h.CompactionRuns = s.metrics.compactionRuns.Load()
 		h.ColdDemoted = s.metrics.coldDemoted.Load()
+		h.AutoArchived = s.metrics.autoArchived.Load()
 	}
 	h.BackupStatus = s.backupStatus()
 	return h, nil
 }
 
 type CompactReport struct {
+	AutoArchived     int `json:"auto_archived"`
 	ColdDemoted      int `json:"cold_demoted"`
 	Deduplicated     int `json:"deduplicated"`
 	StaleMarked      int `json:"stale_marked"`
@@ -341,16 +373,33 @@ type CompactReport struct {
 	OrphanVecCleaned int `json:"orphan_vectors_cleaned"`
 }
 
-// compact runs long-term memory maintenance: cold-tiering low-signal stale
-// turns, merging duplicate inferred insights, flagging stale goals, and
-// refreshing cached L0 project briefs. Originals are never deleted or altered.
+// compact runs long-term memory maintenance: auto-archiving cooldown-expired
+// ephemeral auto-captured memories, cold-tiering low-signal stale turns,
+// merging duplicate inferred insights, flagging stale goals, and refreshing
+// cached L0 project briefs. Originals are never deleted or altered.
 func (s *Store) compact(ctx context.Context) (CompactReport, error) {
 	var rep CompactReport
+	cutoffAutoArchive := time.Now().UTC().AddDate(0, 0, -autoArchiveCooldownDays).Format(time.RFC3339Nano)
 	cutoffCold := time.Now().UTC().AddDate(0, 0, -60).Format(time.RFC3339Nano)
 	cutoffStale := time.Now().UTC().AddDate(0, 0, -90).Format(time.RFC3339Nano)
 	err := s.transact(func(tx *sql.Tx) error {
+		// 0. Auto-archive cooldown-expired ephemeral auto-captured memories that
+		// produced no active insights and were never manually touched or revisited.
+		res, err := tx.ExecContext(ctx, `UPDATE memories SET archived=1,auto_archived=1
+ WHERE archived=0 AND favorite=0 AND edited=0 AND access_count=0
+ AND retention='ephemeral' AND channel IN ('hook','clip','inbox')
+ AND coalesce(nullif(at,''),saved)<?
+ AND NOT EXISTS(SELECT 1 FROM insights i WHERE i.memory=memories.id AND i.valid=1 AND i.status IN ('confirmed','inferred','candidate'))
+ AND NOT EXISTS(SELECT 1 FROM entity_links l WHERE l.memory=memories.id AND l.state='linked' AND l.origin='manual')`, cutoffAutoArchive)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			rep.AutoArchived = int(n)
+		}
+
 		// 1. Demote low-signal old unaccessed memories without insights to cold tier.
-		res, err := tx.ExecContext(ctx, `UPDATE memories SET tier='cold'
+		res, err = tx.ExecContext(ctx, `UPDATE memories SET tier='cold'
  WHERE archived=0 AND tier='hot' AND favorite=0 AND access_count=0
  AND count<=2 AND length(body)<=900
  AND coalesce(nullif(at,''),saved)<?
@@ -435,7 +484,8 @@ func (s *Store) compact(ctx context.Context) (CompactReport, error) {
 	if err == nil && s.metrics != nil {
 		s.metrics.compactionRuns.Add(1)
 		s.metrics.coldDemoted.Add(int64(rep.ColdDemoted))
-		if rep.OrphanVecCleaned > 0 {
+		s.metrics.autoArchived.Add(int64(rep.AutoArchived))
+		if rep.OrphanVecCleaned > 0 || rep.AutoArchived > 0 {
 			s.vcache.invalidate()
 		}
 	}

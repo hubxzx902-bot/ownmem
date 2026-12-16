@@ -11,6 +11,7 @@ import {
   drawList,
   drawNav,
   drawStatus,
+  esc,
   formatHandoffBlock,
   ico,
   initial,
@@ -27,6 +28,100 @@ let timer,
   searchNo = 0,
   readNo = 0,
   controller;
+function closeEntryMenu() {
+  const pop = $('#entry-popover');
+  if (!pop || pop.hidden) {
+    st.menuId = '';
+    return;
+  }
+  pop.hidden = true;
+  pop.replaceChildren();
+  st.menuId = '';
+  document.querySelectorAll('.entry.menu-open').forEach((el) => {
+    el.classList.remove('menu-open');
+    const b = el.querySelector('[data-action="entry-menu"]');
+    if (b) b.setAttribute('aria-expanded', 'false');
+  });
+}
+function openEntryMenu(id, anchor) {
+  const pop = $('#entry-popover');
+  if (!pop) return;
+  if (st.menuId === id && !pop.hidden) {
+    closeEntryMenu();
+    return;
+  }
+  const h = st.hits.find((x) => x.id === id);
+  if (!h) return;
+  closeEntryMenu();
+  st.menuId = id;
+  const item = (op, icon, label, danger = false) =>
+    `<button type="button" role="menuitem" class="popover-item${danger ? ' danger' : ''}" data-action="entry-op" data-op="${op}" data-id="${esc(id)}">${ico(icon, 15)}<span>${label}</span></button>`;
+  pop.innerHTML =
+    item('favorite', 'Star', h.favorite ? '取消收藏' : '收藏') +
+    item('edit', 'Pencil', '编辑标题、项目与标签') +
+    (!h.archived ? item('derive', 'BookMarked', '提取结构化记忆') : '') +
+    (!h.archived ? item('summary', 'Sparkles', '提炼要点') : '') +
+    item('link', 'Link2', '复制本地链接') +
+    '<div class="popover-sep" role="separator"></div>' +
+    item('archive', h.archived ? 'ArchiveRestore' : 'Archive', h.archived ? '移出归档' : '归档') +
+    item('remove', 'Trash2', '删除记忆', true);
+  pop.hidden = false;
+  const rect = anchor.getBoundingClientRect();
+  const pw = pop.offsetWidth || 184;
+  const ph = pop.offsetHeight || 220;
+  let left = rect.right - pw;
+  if (left < 8) left = Math.max(8, rect.left);
+  if (left + pw > window.innerWidth - 8) left = window.innerWidth - pw - 8;
+  let top = rect.bottom + 4;
+  if (top + ph > window.innerHeight - 8 && rect.top - ph - 4 >= 8) {
+    top = rect.top - ph - 4;
+  }
+  pop.style.left = Math.round(left) + 'px';
+  pop.style.top = Math.round(top) + 'px';
+  const row = anchor.closest('.entry');
+  if (row) row.classList.add('menu-open');
+  anchor.setAttribute('aria-expanded', 'true');
+}
+async function quickArchiveMemory(id) {
+  const h = st.hits.find((x) => x.id === id) || (st.doc?.id === id ? st.doc : null);
+  if (!h) return;
+  const targetArchived = !h.archived;
+  await api('memories/' + encodeURIComponent(id), 'PATCH', { archived: targetArchived });
+  const keepId = id === st.active ? null : st.active || null;
+  await afterChange(keepId);
+  notify(
+    targetArchived ? '已归档，不再参与默认检索' : '已移出归档（保留不再自动归档）',
+    {
+      label: '撤销',
+      onClick: async () => {
+        await api('memories/' + encodeURIComponent(id), 'PATCH', { archived: !targetArchived });
+        await afterChange(st.active || null);
+        notify(targetArchived ? '已恢复到主列表' : '已重新归档');
+      },
+    },
+  );
+}
+async function toggleFavoriteById(id) {
+  const h = st.hits.find((x) => x.id === id);
+  const current = st.doc?.id === id ? st.doc.favorite : h?.favorite;
+  if (current === undefined) return;
+  const next = !current;
+  await api('memories/' + encodeURIComponent(id), 'PATCH', { favorite: next });
+  if (st.doc?.id === id) st.doc.favorite = next;
+  if (st.filter.view === 'favorites' && !next) {
+    await afterChange(id === st.active ? null : st.active || null);
+    return;
+  }
+  st.hits.filter((x) => x.id === id).forEach((x) => (x.favorite = next));
+  const pos = $('#reader').scrollTop;
+  await refresh();
+  drawList();
+  if (st.doc?.id === id) {
+    drawDoc(st.focus);
+    $('#reader').scrollTop = pos;
+  }
+  notify(next ? '已收藏' : '已取消收藏');
+}
 function hashTarget() {
   const parts = location.hash.slice(1).split('/');
   if (parts[0] === 'entity' && parts[1]) {
@@ -243,6 +338,9 @@ function toggleNav(open) {
 }
 async function browse(filter = {}, multiple = false, tab = 'current') {
   st.entityView = false;
+  st.batchMode = false;
+  st.selectedIds.clear();
+  closeEntryMenu();
   clearTimeout(timer);
   const keepOpen = multiple && !$('#shade').hidden;
   if (!keepOpen) toggleNav(false);
@@ -282,6 +380,89 @@ async function perform(btn) {
   switch (a) {
     case 'refresh':
       return manualRefresh(btn);
+    case 'batch-toggle':
+      closeEntryMenu();
+      st.batchMode = !st.batchMode;
+      st.selectedIds.clear();
+      drawList();
+      return;
+    case 'batch-select-all': {
+      const allChecked = st.hits.length > 0 && st.hits.every((h) => st.selectedIds.has(h.id));
+      if (allChecked) st.selectedIds.clear();
+      else st.hits.forEach((h) => st.selectedIds.add(h.id));
+      drawList();
+      return;
+    }
+    case 'batch-archive': {
+      const ids = [...st.selectedIds];
+      if (!ids.length) return;
+      const inArchive = st.filter.view === 'archive';
+      const res = await api('memories/batch', 'POST', {
+        action: inArchive ? 'unarchive' : 'archive',
+        ids,
+      });
+      st.batchMode = false;
+      st.selectedIds.clear();
+      const keepId = st.active && !ids.includes(st.active) ? st.active : null;
+      await afterChange(keepId);
+      notify(
+        inArchive
+          ? `已将 ${res.affected} 条移出归档（不再自动归档）`
+          : `已批量归档 ${res.affected} 条记忆`,
+      );
+      return;
+    }
+    case 'batch-delete': {
+      const ids = [...st.selectedIds];
+      if (!ids.length) return;
+      return showDialog('batch-remove', {
+        browse,
+        afterChange,
+        ids,
+        onDone: () => {
+          st.batchMode = false;
+          st.selectedIds.clear();
+        },
+      });
+    }
+    case 'purge-auto-archived':
+      return showDialog('purge-auto-archived', { browse, afterChange });
+    case 'quick-archive':
+      closeEntryMenu();
+      return quickArchiveMemory(id);
+    case 'quick-delete': {
+      closeEntryMenu();
+      const h = st.hits.find((x) => x.id === id);
+      if (!h) return;
+      return showDialog('remove', { browse, afterChange, memory: h });
+    }
+    case 'entry-menu':
+      openEntryMenu(id, btn);
+      return;
+    case 'entry-op': {
+      const op = btn.dataset.op;
+      closeEntryMenu();
+      const h = st.hits.find((x) => x.id === id);
+      if (!h) return;
+      if (op === 'archive') return quickArchiveMemory(id);
+      if (op === 'remove') return showDialog('remove', { browse, afterChange, memory: h });
+      if (op === 'link') return copyText(location.origin + '/#' + id);
+      if (op === 'favorite') return toggleFavoriteById(id);
+      if (op === 'summary') return showDialog('summary', { browse, afterChange, memory: h });
+      if (op === 'derive') {
+        const settings = await api('settings');
+        const local_model = settings.settings.summary.mode === 'local';
+        await api('memories/' + encodeURIComponent(id) + '/extract', 'POST', { local_model });
+        await afterChange(st.active || null);
+        notify(local_model ? '规则提取完成，本地模型候选已排队' : '已按原文规则提取');
+        return;
+      }
+      if (op === 'edit') {
+        const full = st.doc?.id === id ? st.doc : await api('memories/' + encodeURIComponent(id));
+        return showDialog('edit', { browse, afterChange, memory: full });
+      }
+      return;
+    }
     case 'preview-file':
       return showDialog('preview-file', {
         browse,
@@ -406,6 +587,13 @@ async function perform(btn) {
       await load(null, true);
       break;
     case 'open':
+      closeEntryMenu();
+      if (st.batchMode) {
+        if (st.selectedIds.has(id)) st.selectedIds.delete(id);
+        else st.selectedIds.add(id);
+        drawList();
+        return;
+      }
       await openDoc(
         id,
         st.hits.find((h) => h.id === id)?.seq,
@@ -468,6 +656,9 @@ async function perform(btn) {
   }
 }
 document.addEventListener('click', (ev) => {
+  if (!ev.target.closest('#entry-popover, [data-action="entry-menu"]')) {
+    closeEntryMenu();
+  }
   const op = ev.target.closest('#reader [data-do]');
   if (op) {
     const x = st.doc?.insights?.find((item) => item.id === op.closest('[data-fact]').dataset.fact);
@@ -483,6 +674,8 @@ document.addEventListener('click', (ev) => {
     perform(btn).catch((e) => notify(e.message));
   }
 });
+$('#entries').addEventListener('scroll', closeEntryMenu, { passive: true });
+window.addEventListener('resize', closeEntryMenu);
 document.addEventListener('input', (ev) => {
   if (ev.target?.id === 'entity-search') {
     st.entityQuery = ev.target.value.trim();
@@ -504,10 +697,18 @@ document.addEventListener('paste', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if ($('#modal').open) return;
   if (ev.key === 'Escape') {
-    if (!$('#shade').hidden) toggleNav(false);
+    if (st.menuId) closeEntryMenu();
+    else if (st.batchMode) {
+      st.batchMode = false;
+      st.selectedIds.clear();
+      drawList();
+    } else if (!$('#shade').hidden) toggleNav(false);
     else if (matchMedia('(max-width: 740px)').matches && $('#shell').classList.contains('reading'))
       clearLocation();
     else if (st.filter.q) browse({ ...st.filter, q: '' });
+  } else if ((ev.key === 'Enter' || ev.key === ' ') && ev.target?.classList?.contains('entry')) {
+    ev.preventDefault();
+    perform(ev.target).catch((e) => notify(e.message));
   } else if (ev.key.toLowerCase() === 'k' && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();
     $('#query').focus();

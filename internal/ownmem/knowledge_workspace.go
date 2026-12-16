@@ -5,20 +5,21 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
 const defaultProject = "未分类"
 
+var scratchWorkspacePattern = regexp.MustCompile(`^(?:new[-_ .]?chat|chats?|scratch(?:pad)?|tmp|temp|playground|sandbox|untitled|drafts?|workspace|default|session|conv(?:ersation)?)(?:[-_ .]*\d+|\s*\(\d+\))*$`)
+
 func isScratchWorkspaceName(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "new-chat", "new_chat", "newchat", "chat", "chats",
-		"scratch", "scratchpad", "tmp", "temp", "playground",
-		"sandbox", "untitled", "draft", "drafts", "workspace", "default":
+	s := strings.ToLower(strings.TrimSpace(name))
+	if s == "" {
 		return true
 	}
-	return false
+	return scratchWorkspacePattern.MatchString(s)
 }
 
 // matchWorkspaceProject normalizes a workspace directory basename against

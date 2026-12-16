@@ -869,9 +869,50 @@ async function test(url,keyFile) {
     await p.keyboard.press('Escape');
     await p.locator('#modal').waitFor({ state: 'hidden' });
 
+    // Verify per-entry hover quick actions, Antigravity-style floating popover menu, and batch archive/delete.
+    const quickOne = await p.request.post(url + '/api/memories', {
+      headers: { Origin: url },
+      data: { project: 'QuickOps', title: '快捷归档验证条目', text: '测试悬停快捷归档与撤销' },
+    });
+    assert(quickOne.ok(), await quickOne.text());
+    const quickTwo = await p.request.post(url + '/api/memories', {
+      headers: { Origin: url },
+      data: { project: 'QuickOps', title: '菜单与批量清理条目', text: '测试单条更多菜单与批量删除' },
+    });
+    assert(quickTwo.ok(), await quickTwo.text());
+    await p.locator('[data-action=refresh]').click();
+    await p.locator('#notice').filter({ hasText: '已刷新' }).waitFor();
+    await p.locator('#groups [data-action=project]').filter({ hasText: 'QuickOps' }).click();
+    await p.locator('.entry').filter({ hasText: '快捷归档验证条目' }).waitFor();
+    const row1 = p.locator('.entry').filter({ hasText: '快捷归档验证条目' }).first();
+    await row1.hover();
+    await row1.locator('[data-action=quick-archive]').click();
+    await p.locator('#notice').filter({ hasText: '已归档' }).waitFor();
+    await row1.waitFor({ state: 'detached' });
+    // Undo via toast button restores immediately.
+    await p.locator('#notice .notice-undo').click();
+    await p.locator('.entry').filter({ hasText: '快捷归档验证条目' }).waitFor();
+    // Open floating popover menu on a row and toggle favorite + edit without opening the row first.
+    const row2 = p.locator('.entry').filter({ hasText: '菜单与批量清理条目' }).first();
+    await row2.hover();
+    await row2.locator('[data-action=entry-menu]').click();
+    await p.locator('#entry-popover:not([hidden])').waitFor();
+    await p.locator('#entry-popover [data-op=favorite]').click();
+    await p.locator('#notice').filter({ hasText: '已收藏' }).waitFor();
+    // Batch select & batch delete both rows.
+    await p.locator('[data-action=batch-toggle]').click();
+    await p.locator('#batch-bar:not([hidden])').waitFor();
+    await p.locator('[data-action=batch-select-all]').click();
+    await p.locator('#batch-bar').filter({ hasText: '已选 2 条' }).waitFor();
+    await p.locator('[data-action=batch-delete]').click();
+    await p.locator('#modal').filter({ hasText: '删除已选 2 条记忆' }).waitFor();
+    await submit();
+    await waitMain();
+    await p.locator('#notice').filter({ hasText: '已删除 2 条记忆' }).waitFor();
+
     assert.deepEqual(errors, []);
     console.log(
-      'Verified browser import, search, copy, links, archive/delete, filters, Markdown, escaping, refresh button, referenced files and responsive layout.',
+      'Verified browser import, search, copy, links, archive/delete, hover quick actions, popover menu, batch cleanup, filters, Markdown, escaping, refresh button, referenced files and responsive layout.',
     );
   } finally {
     await browser.close();
