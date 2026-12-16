@@ -306,3 +306,149 @@ func TestAntigravityFullTranscriptAndUserRequestUnwrap(t *testing.T) {
 		t.Fatalf("expected specific error in binding result, got %#v (err=%v)", ws, err)
 	}
 }
+
+func TestAntigravityIntermediateProgressFiltering(t *testing.T) {
+	s := testStore(t, nil)
+	w := workspace(t, s)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	session := "ag-progress-filter-01"
+	file := filepath.Join(home, ".gemini", "antigravity", "brain", session, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ev := SpoolEvent{Root: w.Root, Client: "Antigravity", Session: session, File: file}
+
+	// Stage 1: User sends request, command moves to background, agent emits intermediate progress update -> Stop fires.
+	stage1 := `{"type":"USER_INPUT","content":"<USER_REQUEST>\n两个一起做，做完就发布（重新部署）\n</USER_REQUEST>","created_at":"2026-12-16T10:27:11Z"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"update_steps"},{"name":"run_command"}],"content":"准备先跑单测再部署。","created_at":"2026-12-16T10:39:00Z"}
+{"type":"GENERIC","content":"OK"}
+{"type":"GENERIC","content":"Tool is running as a background task with task id: ag-progress-filter-01/task-1\nTask Description: make check && go test -race ./..."}
+{"type":"PLANNER_RESPONSE","content":"正在独立工作树中运行 make check 与 go test -race ./... 全量单测及竞态检查，完成后继续执行前端 UI 回归。","created_at":"2026-12-16T10:40:52Z"}
+`
+	if err := os.WriteFile(file, []byte(stage1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c1, err := s.collect(t.Context(), w, ev, home)
+	if err != nil || c1.Added != 1 {
+		t.Fatalf("stage 1 collect failed: c=%+v err=%v", c1, err)
+	}
+	m1, err := readMemory(s.db, c1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m1.Messages) != 1 || m1.Messages[0].Role != "user" {
+		t.Fatalf("expected only user message after stage 1 progress update, got %#v", m1.Messages)
+	}
+
+	// Stage 2: Still-running notification + manage_task RUNNING + parallel tasks where only one finishes -> Stop fires.
+	stage2 := stage1 + `{"type":"SYSTEM_MESSAGE","content":"[Message] sender=ag-progress-filter-01/task-1 content=Background command is still running after 60s: go test -race ./..."}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"manage_task"}]}
+{"type":"GENERIC","content":"Task: ag-progress-filter-01/task-1\nStatus: RUNNING\nLog: /tmp/log"}
+{"type":"PLANNER_RESPONSE","content":"go vet 与 go test ./... 已全部通过，正在等待 go test -race ./... 竞态检查结束。","created_at":"2026-12-16T10:41:43Z"}
+{"type":"SYSTEM_MESSAGE","content":"[Message] sender=ag-progress-filter-01/task-1 content=Task finished"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command"},{"name":"invoke_subagent"}]}
+{"type":"GENERIC","content":"Tool is running as a background task with task id: ag-progress-filter-01/task-2"}
+{"type":"GENERIC","content":"Created the following subagent:\n{\"conversationId\": \"sub-agent-01\"}"}
+{"type":"PLANNER_RESPONSE","content":"正在并行跑 UI 回归和子代理核验。","created_at":"2026-12-16T10:42:10Z"}
+{"type":"SYSTEM_MESSAGE","content":"[Message] sender=ag-progress-filter-01/task-2 content=Task finished"}
+{"type":"PLANNER_RESPONSE","content":"UI 回归已通过，继续等待子代理返回结果。","created_at":"2026-12-16T10:43:00Z"}
+{"type":"SYSTEM_MESSAGE","content":"[Message] sender=sub-agent-01 content=Subagent finished"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"send_message"}]}
+{"type":"GENERIC","content":"Message sent to \"sub-agent-01\"."}
+{"type":"PLANNER_RESPONSE","content":"已让子代理复核线上页面，完成后汇报。","created_at":"2026-12-16T10:43:30Z"}
+`
+	if err := os.WriteFile(file, []byte(stage2), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := s.collect(t.Context(), w, ev, home)
+	if err != nil || c2.Skipped != 1 {
+		t.Fatalf("expected stage 2 progress-only updates to be skipped, got c=%+v err=%v", c2, err)
+	}
+
+	// Stage 3: Final reply (with pure update_steps), plus preserved special cases:
+	// ask_question, IsDaemon run_command confirmation, and structured substantive report.
+	stage3 := stage2 + `{"type":"SYSTEM_MESSAGE","content":"[Message] sender=sub-agent-01 content=All verified"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"update_steps"}],"content":"两阶段能力已全部实现、验证通过、推送并完成云端重新部署。","created_at":"2026-12-16T10:48:00Z"}
+{"type":"USER_INPUT","content":"<USER_REQUEST>\n顺便帮我起一个本地预览服务\n</USER_REQUEST>","created_at":"2026-12-16T10:49:00Z"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"ask_question"}],"content":"开始前请确认端口偏好：默认 17836 还是自定义端口？","created_at":"2026-12-16T10:49:10Z"}
+{"type":"GENERIC","content":"用户选择：默认 17836"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"./bin/verblore","IsDaemon":true}}]}
+{"type":"GENERIC","content":"Tool is running as a background task with task id: ag-progress-filter-01/daemon-1"}
+{"type":"PLANNER_RESPONSE","content":"已完成本地预览服务启动，访问地址为 http://127.0.0.1:17836。","created_at":"2026-12-16T10:49:20Z"}
+{"type":"USER_INPUT","content":"<USER_REQUEST>\n查一下为什么上次构建慢\n</USER_REQUEST>","created_at":"2026-12-16T10:50:00Z"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command"}]}
+{"type":"GENERIC","content":"Tool is running as a background task with task id: ag-progress-filter-01/task-99"}
+{"type":"PLANNER_RESPONSE","content":"### 根因确认\n\n缓存未命中是因为 Docker 构建上下文每次变动，采用分层 COPY go.mod 后已解决。","created_at":"2026-12-16T10:50:30Z"}
+`
+	if err := os.WriteFile(file, []byte(stage3), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c3, err := s.collect(t.Context(), w, ev, home)
+	if err != nil || c3.Updated != 1 {
+		t.Fatalf("stage 3 collect failed: c=%+v err=%v", c3, err)
+	}
+	m3, err := readMemory(s.db, c3.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTexts := []string{
+		"两个一起做，做完就发布（重新部署）",
+		"两阶段能力已全部实现、验证通过、推送并完成云端重新部署。",
+		"顺便帮我起一个本地预览服务",
+		"开始前请确认端口偏好：默认 17836 还是自定义端口？",
+		"已完成本地预览服务启动，访问地址为 http://127.0.0.1:17836。",
+		"查一下为什么上次构建慢",
+		"### 根因确认\n\n缓存未命中是因为 Docker 构建上下文每次变动，采用分层 COPY go.mod 后已解决。",
+	}
+	if len(m3.Messages) != len(wantTexts) {
+		t.Fatalf("expected %d messages, got %d: %#v", len(wantTexts), len(m3.Messages), m3.Messages)
+	}
+	for i, want := range wantTexts {
+		if m3.Messages[i].Text != want {
+			t.Fatalf("message[%d] = %q, want %q", i, m3.Messages[i].Text, want)
+		}
+	}
+
+	// Verify manual JSONL import applies the exact same filter.
+	s2 := testStore(t, nil)
+	res, err := s2.ingest(t.Context(), w.Project, "开发", "Antigravity", "", func(b *batch) error {
+		return b.parseLog(strings.NewReader(stage3), "transcript.jsonl", "Antigravity")
+	})
+	if err != nil || res.Added != 1 {
+		t.Fatalf("manual import failed: res=%+v err=%v", res, err)
+	}
+	importedRes := query(t, s2, Filter{})
+	if importedRes.Total != 1 {
+		t.Fatalf("manual import expected 1 memory, got %d", importedRes.Total)
+	}
+	imported, err := readMemory(s2.db, importedRes.Hits[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imported.Messages) != len(wantTexts) {
+		t.Fatalf("manual import expected %d messages, got %d: %#v", len(wantTexts), len(imported.Messages), imported.Messages)
+	}
+}
+
+func TestClaudeInlineToolCommentaryFiltering(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "claude-session-01.jsonl")
+	raw := `{"type":"user","sessionId":"claude-session-01","cwd":"/tmp/demo","timestamp":"2026-12-16T10:00:00Z","message":{"role":"user","content":"帮我修复单测失败"}}
+{"type":"assistant","sessionId":"claude-session-01","cwd":"/tmp/demo","timestamp":"2026-12-16T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"我先跑一下测试看看报错。"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./..."}}]}}
+{"type":"assistant","sessionId":"claude-session-01","cwd":"/tmp/demo","timestamp":"2026-12-16T10:00:20Z","message":{"role":"assistant","content":[{"type":"text","text":"是否同步更新文档？"},{"type":"tool_use","id":"t2","name":"AskUserQuestion","input":{}}]}}
+{"type":"assistant","sessionId":"claude-session-01","cwd":"/tmp/demo","timestamp":"2026-12-16T10:00:40Z","message":{"role":"assistant","content":[{"type":"text","text":"已定位并修复竞态条件，所有单测已通过。"}]}}
+`
+	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, msgs, err := scanClaudeConversation(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (skipping inline Bash commentary), got %d: %#v", len(msgs), msgs)
+	}
+	if msgs[1].Text != "是否同步更新文档？" || msgs[2].Text != "已定位并修复竞态条件，所有单测已通过。" {
+		t.Fatalf("unexpected Claude messages: %#v", msgs)
+	}
+}

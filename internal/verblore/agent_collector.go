@@ -17,13 +17,212 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
-var privatePattern = regexp.MustCompile(`(?im)(?:^[ \t]*(?:password|passwd|密码|密钥|验证码|access[_-]?token)[ \t]+\S+|-----BEGIN [^-\r\n]*PRIVATE KEY-----|(?:api[_-]?key|auth(?:orization)?|password|passwd|secret|access[_-]?token|refresh[_-]?token|cookie|密码|验证码|密钥)["']?\s*[:=：]\s*\S+|\bBearer\s+\S+|\bsk-[a-z0-9_-]{15,}|\b(?:AKIA|ASIA)[0-9A-Z]{16})`)
+var (
+	privatePattern     = regexp.MustCompile(`(?im)(?:^[ \t]*(?:password|passwd|密码|密钥|验证码|access[_-]?token)[ \t]+\S+|-----BEGIN [^-\r\n]*PRIVATE KEY-----|(?:api[_-]?key|auth(?:orization)?|password|passwd|secret|access[_-]?token|refresh[_-]?token|cookie|密码|验证码|密钥)["']?\s*[:=：]\s*\S+|\bBearer\s+\S+|\bsk-[a-z0-9_-]{15,}|\b(?:AKIA|ASIA)[0-9A-Z]{16})`)
+	agBgTaskPattern    = regexp.MustCompile(`Tool is running as a background task with task id:\s*(\S+)`)
+	agSubagentPattern  = regexp.MustCompile(`"conversationId"\s*:\s*"([^"]+)"`)
+	agMsgSentPattern   = regexp.MustCompile(`Message sent to "([^"]+)"`)
+	agTaskStatePattern = regexp.MustCompile(`Task:\s*(\S+)\s*\r?\nStatus:\s*([A-Z_]+)`)
+	agSysSenderPattern = regexp.MustCompile(`sender=(\S+)`)
+)
 
 func privateText(t string) bool { return privatePattern.MatchString(t) }
 
 const codexReplyPrefix = "<send_user_message_question_reply>"
+
+type antigravityTurnFilter struct {
+	activeTasks   map[string]bool
+	pendingAsync  bool
+	daemonIndices map[int]bool
+	genericIdx    int
+}
+
+func isUserFacingAntigravityTools(tcs []any) bool {
+	if len(tcs) == 0 {
+		return true
+	}
+	for _, item := range tcs {
+		name := first(obj(item), "name", "tool_name", "toolName")
+		if name != "ask_question" && name != "update_steps" {
+			return false
+		}
+	}
+	return true
+}
+
+func isAntigravityDaemonCall(item any) bool {
+	tc := obj(item)
+	if tc == nil {
+		return false
+	}
+	name := first(tc, "name", "tool_name", "toolName")
+	if name != "run_command" && name != "schedule" {
+		return false
+	}
+	for _, key := range []string{"args", "arguments"} {
+		raw, ok := tc[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if m := obj(raw); m != nil {
+			if m["IsDaemon"] == true || m["isDaemon"] == true || m["is_daemon"] == true {
+				return true
+			}
+		}
+		if s := str(raw); s != "" {
+			var parsed object
+			if json.Unmarshal([]byte(s), &parsed) == nil {
+				if parsed["IsDaemon"] == true || parsed["isDaemon"] == true || parsed["is_daemon"] == true {
+					return true
+				}
+			}
+			compact := strings.ReplaceAll(s, " ", "")
+			if strings.Contains(compact, `"IsDaemon":true`) || strings.Contains(compact, `"isDaemon":true`) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSubstantiveAntigravityReply(text string) bool {
+	if utf8.RuneCountInString(text) > 500 {
+		return true
+	}
+	return strings.HasPrefix(text, "## ") || strings.HasPrefix(text, "### ") ||
+		strings.Contains(text, "\n## ") || strings.Contains(text, "\n### ")
+}
+
+func antigravityRowText(row object) string {
+	for _, key := range []string{"content", "text"} {
+		if s := strings.TrimSpace(messageText(row[key])); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// observe tracks Antigravity turn state across USER_INPUT, SYSTEM_MESSAGE,
+// GENERIC tool outputs, and PLANNER_RESPONSE rows. It returns true when a row
+// is non-conversational or an intermediate progress/commentary update that
+// should not be captured into memory.
+func (f *antigravityTurnFilter) observe(row object) bool {
+	typ := first(row, "type")
+	switch typ {
+	case "USER_INPUT":
+		f.activeTasks = nil
+		f.pendingAsync = false
+		f.daemonIndices = nil
+		f.genericIdx = 0
+		return false
+	case "SYSTEM_MESSAGE":
+		c := antigravityRowText(row)
+		if strings.Contains(c, "Background command is still running") || strings.Contains(c, "is still running after") {
+			f.pendingAsync = true
+		} else {
+			if m := agSysSenderPattern.FindStringSubmatch(c); len(m) == 2 && f.activeTasks != nil {
+				delete(f.activeTasks, m[1])
+			}
+			f.pendingAsync = false
+		}
+		f.daemonIndices = nil
+		f.genericIdx = 0
+		return true
+	case "GENERIC":
+		c := antigravityRowText(row)
+		isDaemon := f.daemonIndices[f.genericIdx]
+		f.genericIdx++
+		if strings.Contains(c, "Successfully killed") {
+			f.activeTasks = nil
+			f.pendingAsync = false
+			return true
+		}
+		if m := agBgTaskPattern.FindStringSubmatch(c); len(m) == 2 {
+			if !isDaemon {
+				if f.activeTasks == nil {
+					f.activeTasks = map[string]bool{}
+				}
+				f.activeTasks[m[1]] = true
+				f.pendingAsync = true
+			}
+			return true
+		}
+		if strings.Contains(c, "Tool is running as a background task") {
+			if !isDaemon {
+				f.pendingAsync = true
+			}
+			return true
+		}
+		if strings.Contains(c, "Created the following subagent:") {
+			if m := agSubagentPattern.FindStringSubmatch(c); len(m) == 2 {
+				if f.activeTasks == nil {
+					f.activeTasks = map[string]bool{}
+				}
+				f.activeTasks[m[1]] = true
+			}
+			f.pendingAsync = true
+			return true
+		}
+		if m := agMsgSentPattern.FindStringSubmatch(c); len(m) == 2 {
+			if f.activeTasks == nil {
+				f.activeTasks = map[string]bool{}
+			}
+			f.activeTasks[m[1]] = true
+			f.pendingAsync = true
+			return true
+		}
+		if m := agTaskStatePattern.FindStringSubmatch(c); len(m) == 3 {
+			switch m[2] {
+			case "RUNNING":
+				if f.activeTasks == nil {
+					f.activeTasks = map[string]bool{}
+				}
+				f.activeTasks[m[1]] = true
+				f.pendingAsync = true
+			case "DONE", "FAILED", "KILLED", "CANCELLED", "EXITED":
+				if f.activeTasks != nil {
+					delete(f.activeTasks, m[1])
+				}
+			}
+		}
+		return true
+	case "PLANNER_RESPONSE":
+		tcs := list(row["tool_calls"])
+		if len(tcs) == 0 {
+			tcs = list(row["toolCalls"])
+		}
+		wasPending := f.pendingAsync || len(f.activeTasks) > 0
+		f.pendingAsync = false
+		f.daemonIndices = nil
+		f.genericIdx = 0
+		if len(tcs) > 0 {
+			for idx, item := range tcs {
+				if isAntigravityDaemonCall(item) {
+					if f.daemonIndices == nil {
+						f.daemonIndices = map[int]bool{}
+					}
+					f.daemonIndices[idx] = true
+				}
+			}
+		}
+		text := antigravityRowText(row)
+		if text == "" {
+			return true
+		}
+		if len(tcs) > 0 && !isUserFacingAntigravityTools(tcs) {
+			return true
+		}
+		if wasPending && !isSubstantiveAntigravityReply(text) {
+			return true
+		}
+		return false
+	default:
+		return true
+	}
+}
 
 func isAntigravityTranscriptName(name string) bool {
 	return strings.EqualFold(name, "transcript.jsonl") || strings.EqualFold(name, "transcript_full.jsonl")
@@ -120,6 +319,7 @@ func scanConversation(ctx context.Context, event SpoolEvent, file string, starte
 	scan := bufio.NewScanner(f)
 	scan.Buffer(make([]byte, 64<<10), 32<<20)
 	var direct, events []Message
+	var agFilter antigravityTurnFilter
 	matched := false
 	for scan.Scan() {
 		if ctx.Err() != nil {
@@ -183,7 +383,7 @@ func scanConversation(ctx context.Context, event SpoolEvent, file string, starte
 			if id := first(row, "conversationId", "conversation_id"); id != "" && id != event.Session {
 				return nil, errors.New("会话标识冲突")
 			}
-			if typ := first(row, "type"); typ != "USER_INPUT" && typ != "PLANNER_RESPONSE" {
+			if agFilter.observe(row) {
 				continue
 			}
 			if row["content"] == nil && row["text"] == nil {

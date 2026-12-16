@@ -375,10 +375,16 @@ func extractClaudeContent(raw json.RawMessage) string {
 	}
 	var blocks []struct {
 		Type string `json:"type"`
+		Name string `json:"name"`
 		Text string `json:"text"`
 	}
 	if json.Unmarshal(raw, &blocks) != nil {
 		return ""
+	}
+	for _, b := range blocks {
+		if b.Type == "tool_use" && b.Name != "AskUserQuestion" {
+			return ""
+		}
 	}
 	var parts []string
 	for _, b := range blocks {
@@ -387,6 +393,21 @@ func extractClaudeContent(raw json.RawMessage) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+func messagesMaxRevision(msgs []Message, fallbackModNano int64) float64 {
+	var rev float64
+	for _, msg := range msgs {
+		_, ts := parseTime(msg.At)
+		rev = max(rev, ts)
+	}
+	if rev > 0 {
+		return rev
+	}
+	if fallbackModNano > 0 {
+		return float64(fallbackModNano) / 1e9
+	}
+	return 0
 }
 
 type syncCursor struct {
@@ -666,7 +687,7 @@ func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath 
 			Workspace: syncWorkspace,
 			Project:   filterProject,
 			At:        started,
-			Revision:  float64(item.modNano) / 1e9,
+			Revision:  messagesMaxRevision(msgs, item.modNano),
 			Messages:  msgs,
 			Files:     refFiles,
 		}
@@ -911,7 +932,7 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 			SessionID: ev.Session,
 			Workspace: workspace,
 			At:        started,
-			Revision:  float64(stat.ModTime().UnixNano()) / 1e9,
+			Revision:  messagesMaxRevision(msgs, stat.ModTime().UnixNano()),
 			Messages:  msgs,
 			Files:     refFiles,
 		}

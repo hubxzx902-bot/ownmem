@@ -61,7 +61,7 @@
 | Codex | `rollout-*.jsonl`、`.jsonl.zst`、Markdown、MCP | 选取需要的会话文件。兼容 `session_meta`、`event_msg` 和 `response_item`。这两类消息事件可能重复，只选择一套可用记录 |
 | Gemini | Google Takeout 中 Gemini Apps 的 `MyActivity.html` / JSON、ZIP、Gemini CLI 的常见会话 JSON 和 JSONL | [Google 导出说明](https://support.google.com/gemini/answer/16920332?hl=en)。选择 My Activity 下的 Gemini Apps。活动记录缺少会话关系时按问答单独存储。支持常见英文和部分中文提示，其他语言格式未覆盖 |
 | DeepSeek | 含 `chat_sessions/*.json` 的导出包、消息 JSON、旧版映射树 | 支持 `REQUEST`、`RESPONSE` 和 `TEMPLATE_RESPONSE`。跳过思考和工具片段。树形数据按当前分支选择，缺少当前节点时对数字 ID 选最大值。[公开格式参考](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/account/deepseek-chat-import/src/format.ts) |
-| Antigravity | `transcript.jsonl` / `transcript_full.jsonl`、Markdown 对话、`implementation_plan.md`、`task.md`、`walkthrough.md`、结构化 `steps` 或 `messages` JSON | 可选项目文件夹或已导出的材料。自动识别 `USER_INPUT` / `PLANNER_RESPONSE`（剥离 `<USER_REQUEST>` 与附带元数据标签）及 `### User Input` / `### Planner Response`。不读取专有二进制会话库 |
+| Antigravity | `transcript.jsonl` / `transcript_full.jsonl`、Markdown 对话、`implementation_plan.md`、`task.md`、`walkthrough.md`、结构化 `steps` 或 `messages` JSON | 可选项目文件夹或已导出的材料。自动识别 `USER_INPUT` / `PLANNER_RESPONSE`（剥离 `<USER_REQUEST>` 与附带元数据标签，自动跳过工具调用伴随播报与等待后台任务/子代理期间的临时进度提示）及 `### User Input` / `### Planner Response`。不读取专有二进制会话库 |
 | Google NotebookLM | 笔记、来源、导出文档及音频。支持文件夹、ZIP 和下述约定 JSON | 从 NotebookLM 或 Google Docs 导出后选择对应文件。`notes/`、`sources/` 可自动区分笔记和来源。没有直连 Google 账户，也不会访问导入的 URL |
 | 手动与其他平台 | 粘贴的原文，Markdown、TXT、CSV、DOCX、PDF、图片、音频 | 原文片段可以补来源链接。Markdown 聊天用独立的 `## 用户` / `## 助手` 或 `## User` / `## Assistant` 行标识角色。普通 Markdown 作为文档处理 |
 

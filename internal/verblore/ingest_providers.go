@@ -418,6 +418,7 @@ func (b *batch) parseLog(r io.Reader, name, hint string) error {
 	scanner.Buffer(make([]byte, 64<<10), 16<<20)
 	var direct, events []Message
 	var key, title, at, updated string
+	var agFilter antigravityTurnFilter
 	for scanner.Scan() {
 		if err := b.ctx.Err(); err != nil {
 			return err
@@ -490,6 +491,11 @@ func (b *batch) parseLog(r io.Reader, name, hint string) error {
 		}
 		if hint == "" && (typ == "USER_INPUT" || typ == "PLANNER_RESPONSE") {
 			hint = "Antigravity"
+		}
+		if (hint == "" || hint == "Antigravity") && (typ == "USER_INPUT" || typ == "PLANNER_RESPONSE" || typ == "GENERIC" || typ == "SYSTEM_MESSAGE") {
+			if agFilter.observe(row) {
+				continue
+			}
 		}
 		if hint == "" && typ == "gemini" {
 			hint = "Gemini"
