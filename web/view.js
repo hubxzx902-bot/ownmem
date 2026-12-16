@@ -36,6 +36,13 @@ export const st = {
   hits: [],
   handoffs: [],
   aliasSuggestions: [],
+  entities: [],
+  entityView: false,
+  entityShowCandidates: false,
+  entityQuery: '',
+  activeEntity: '',
+  entityDetail: null,
+  lastUnlink: null,
   doc: null,
   topics: null,
   discussions: [],
@@ -155,6 +162,7 @@ function ensureNavSkeleton(root) {
       )
       .join('') +
     `<button class="nav-item" data-action="library"><span>${ico('BookMarked', 18)}</span><span class="clip">结构化记忆</span><small>0</small></button>` +
+    `<button class="nav-item" data-action="entities"><span>${ico('Link2', 18)}</span><span class="clip">线索</span><small>0</small></button>` +
     `</div>` +
     `<div class="group" data-group="projects" hidden><div class="caption"><span>项目</span><button data-action="projects" aria-label="项目管理">管理</button></div><div class="project-list"></div></div>` +
     `<div class="group" data-group="sources" hidden><div class="caption"><span>记忆来源</span><span class="caption-end"></span></div><div class="source-list"></div></div>` +
@@ -190,11 +198,17 @@ export function drawNav(syncFacets = true) {
     const act = btn.dataset.action,
       k = btn.dataset.key;
     const count =
-      act === 'library' ? f.insights || 0 : f[k === 'archive' ? 'archived' : k] || 0;
+      act === 'library'
+        ? f.insights || 0
+        : act === 'entities'
+          ? f.entities || 0
+          : f[k === 'archive' ? 'archived' : k] || 0;
     const small = btn.querySelector('small');
     if (small.textContent !== String(count)) small.textContent = String(count);
     const active =
-      act === 'page' && v.view === k && !v.project && !v.tag && !v.source && !v.channel;
+      act === 'entities'
+        ? Boolean(st.entityView)
+        : act === 'page' && !st.entityView && v.view === k && !v.project && !v.tag && !v.source && !v.channel;
     btn.classList.toggle('active', active);
     if (active) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');

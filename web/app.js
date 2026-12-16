@@ -1,6 +1,7 @@
 import { tagPicker, projects, selectedSources } from './library.js';
 import { createInsight, reviewFact, reviseFact, library } from './knowledge.js';
 import { drawOverview, copyOverview } from './overview.js';
+import { loadEntities, handleEntityAction } from './entities.js';
 import {
   $,
   api,
@@ -28,6 +29,13 @@ let timer,
   controller;
 function hashTarget() {
   const parts = location.hash.slice(1).split('/');
+  if (parts[0] === 'entity' && parts[1]) {
+    try {
+      return { entity: decodeURIComponent(parts[1]) };
+    } catch {
+      return {};
+    }
+  }
   if (parts[0] === 'project' && parts[1]) {
     try {
       return { project: decodeURIComponent(parts[1]), tab: parts[2] };
@@ -234,6 +242,7 @@ function toggleNav(open) {
   $('#apply-nav').hidden = !open || !st.filter.source;
 }
 async function browse(filter = {}, multiple = false, tab = 'current') {
+  st.entityView = false;
   clearTimeout(timer);
   const keepOpen = multiple && !$('#shade').hidden;
   if (!keepOpen) toggleNav(false);
@@ -330,6 +339,23 @@ async function perform(btn) {
       return;
     case 'copy-overview':
       return copyOverview();
+    case 'entities':
+      toggleNav(false);
+      st.entityView = true;
+      drawNav(false);
+      return loadEntities();
+    case 'entity-open':
+    case 'entity-toggle-candidates':
+    case 'entity-copy':
+    case 'entity-confirm':
+    case 'entity-block':
+    case 'entity-unlink':
+    case 'entity-restore':
+    case 'entity-review':
+    case 'entity-create':
+    case 'entity-add-alias':
+    case 'entity-merge':
+      return handleEntityAction(a, btn, refresh);
     case 'library':
       toggleNav(false);
       return library(afterChange);
@@ -457,6 +483,13 @@ document.addEventListener('click', (ev) => {
     perform(btn).catch((e) => notify(e.message));
   }
 });
+document.addEventListener('input', (ev) => {
+  if (ev.target?.id === 'entity-search') {
+    st.entityQuery = ev.target.value.trim();
+    clearTimeout(timer);
+    timer = setTimeout(() => loadEntities(st.activeEntity, st.entityShowCandidates).catch((e) => notify(e.message)), 220);
+  }
+});
 $('#query').addEventListener('input', (ev) => {
   clearTimeout(timer);
   timer = setTimeout(() => browse({ ...st.filter, q: ev.target.value.trim() }), 220);
@@ -483,7 +516,11 @@ document.addEventListener('keydown', (ev) => {
 });
 window.addEventListener('popstate', () => {
   const t = hashTarget();
-  if (t.project) browse({ project: t.project }, false, t.tab);
+  if (t.entity) {
+    st.entityView = true;
+    drawNav(false);
+    loadEntities(t.entity).catch((e) => notify(e.message));
+  } else if (t.project) browse({ project: t.project }, false, t.tab);
   else if (t.id) openDoc(t.id, t.seq, t.focus, true, t.offset);
   else clearLocation();
 });
@@ -491,7 +528,11 @@ async function start() {
   try {
     await refresh();
     const t = hashTarget();
-    if (t.project) await browse({ project: t.project }, false, t.tab);
+    if (t.entity) {
+      st.entityView = true;
+      drawNav(false);
+      await loadEntities(t.entity);
+    } else if (t.project) await browse({ project: t.project }, false, t.tab);
     else {
       if (t.id) $('#shell').classList.add('reading');
       await load(t.id, false, Boolean(t.id));

@@ -43,6 +43,76 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 		v, err := s.hookContext(r.Context(), base, in)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/entities", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		list, err := s.listEntities(r.Context(), q.Get("q"), q.Get("candidates") == "1" || q.Get("candidates") == "true")
+		respond(w, list, err)
+	})
+	mux.HandleFunc("POST /api/entities", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name    string   `json:"name"`
+			Kind    string   `json:"kind"`
+			Aliases []string `json:"aliases"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		es, err := s.createCustomEntity(in.Name, in.Kind, in.Aliases)
+		respond(w, es, err)
+	})
+	mux.HandleFunc("GET /api/entities/{id}", func(w http.ResponseWriter, r *http.Request) {
+		detail, err := s.entityDetail(r.Context(), base, r.PathValue("id"))
+		respond(w, detail, err)
+	})
+	mux.HandleFunc("POST /api/entities/{id}/confirm", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, true, s.confirmEntity(r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /api/entities/{id}/aliases", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Display string `json:"display"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, true, s.addEntityAlias(r.PathValue("id"), in.Display))
+	})
+	mux.HandleFunc("POST /api/entities/{id}/merge", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			TargetID string `json:"target_id"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, true, s.mergeEntities(r.PathValue("id"), in.TargetID))
+	})
+	mux.HandleFunc("POST /api/entities/{id}/block", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, true, s.blockEntity(r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /api/entities/{id}/unlink", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Memory  string `json:"memory"`
+			Insight string `json:"insight"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, true, s.unlinkEntityMemory(r.PathValue("id"), in.Memory, in.Insight))
+	})
+	mux.HandleFunc("POST /api/entities/{id}/restore", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Memory  string `json:"memory"`
+			Insight string `json:"insight"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, true, s.restoreEntityMemory(r.PathValue("id"), in.Memory, in.Insight))
+	})
 	mux.HandleFunc("GET /api/handoffs/recent", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))

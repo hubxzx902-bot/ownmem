@@ -46,14 +46,15 @@ type OverviewInput struct {
 	IncludeDiscussions bool   `json:"include_discussions,omitempty" jsonschema:"仅在用户要求浏览项目相关讨论时开启。分组只供找原文，不能用作已确认结论。"`
 }
 type Overview struct {
-	Resolved       string        `json:"resolved_project,omitempty"`
-	Brief          string        `json:"brief,omitempty"`
-	Projects       []ProjectInfo `json:"projects"`
-	Tags           []string      `json:"tags"`
-	Context        []Evidence    `json:"context"`
-	RecentHandoffs []Handoff     `json:"recent_handoffs,omitempty"`
-	Topics         []string      `json:"topics,omitempty"`
-	Discussions    []Discussion  `json:"discussions,omitempty"`
+	Resolved       string          `json:"resolved_project,omitempty"`
+	Brief          string          `json:"brief,omitempty"`
+	Projects       []ProjectInfo   `json:"projects"`
+	Tags           []string        `json:"tags"`
+	Context        []Evidence      `json:"context"`
+	RecentHandoffs []Handoff       `json:"recent_handoffs,omitempty"`
+	Entities       []EntitySummary `json:"entities,omitempty"`
+	Topics         []string        `json:"topics,omitempty"`
+	Discussions    []Discussion    `json:"discussions,omitempty"`
 }
 
 // Group references at read time. A topic name alone never supersedes a decision.
@@ -352,6 +353,9 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 		if hs, hErr := s.recentHandoffs(ctx, base, HandoffQuery{WindowHours: 24, Limit: 3}); hErr == nil && len(hs) > 0 {
 			out.RecentHandoffs = hs
 		}
+		if ents, eErr := s.listEntities(ctx, "", false); eErr == nil && len(ents) > 0 {
+			out.Entities = ents[:min(6, len(ents))]
+		}
 		return out, nil
 	}
 	family := s.projectFamily(name)
@@ -403,6 +407,20 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 	}
 	if hs, hErr := s.recentHandoffs(ctx, base, HandoffQuery{Project: name, WindowHours: 24, Limit: 3}); hErr == nil && len(hs) > 0 {
 		out.RecentHandoffs = hs
+	}
+	if ents, eErr := s.listEntities(ctx, "", false); eErr == nil && len(ents) > 0 {
+		var rel []EntitySummary
+		for _, e := range ents {
+			if slices.ContainsFunc(e.Projects, func(p string) bool { return slices.Contains(family, p) }) {
+				rel = append(rel, e)
+			}
+			if len(rel) >= 6 {
+				break
+			}
+		}
+		if len(rel) > 0 {
+			out.Entities = rel
+		}
 	}
 	if in.IncludeDiscussions {
 		out.Discussions, err = s.discussions(ctx, base, name, 5, 4)

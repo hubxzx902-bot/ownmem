@@ -328,38 +328,95 @@ func (s *Store) semanticInsightMatches(ctx context.Context, q string, fs []Insig
 	return selectSemanticInsights(scoreSemanticInsights(q, qvec, snap, fs, minSim), auto)
 }
 
+type sharedQueryVec struct {
+	loaded bool
+	qvec   []float32
+	snap   map[string]quantizedVec
+}
+
+func (s *Store) ensureQueryVec(ctx context.Context, cache *sharedQueryVec, q string, timeout time.Duration) ([]float32, map[string]quantizedVec) {
+	if cache != nil && cache.loaded {
+		return cache.qvec, cache.snap
+	}
+	qvec, snap := s.prepareSemanticQuery(ctx, q, timeout)
+	if cache != nil {
+		cache.loaded = true
+		cache.qvec = qvec
+		cache.snap = snap
+	}
+	return qvec, snap
+}
+
+func guardLiteralMatches(q string, items []Insight) []Insight {
+	if len(items) == 0 {
+		return nil
+	}
+	var out []Insight
+	for _, f := range items {
+		if semanticInsightGuard(q, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // matchAutoInsights matches active insights for auto-recall (Hook and MCP mode=auto):
-// 1. Primary project + its configured alias family (and global locked preferences).
+// 0. Explicitly named unambiguous active verified entity (identity-first, cross-project).
+// 1. Primary project + its configured alias family (and global shared insights).
 // 2. Explicitly mentioned existing project in the query (if recall is not disabled).
 // 3. Uncategorized ("未分类") high-precision fallback for web clips without a project.
 // 4. Optional cross-project dominant-project routing when AutoRouteProject is enabled.
 // At most one embedding call is ever issued per invocation.
 func (s *Store) matchAutoInsights(ctx context.Context, primaryProject string, filter Filter, query string, hasIntent bool, timeout time.Duration, auto bool) (matched []Insight, semanticUsed bool, routedProject string, err error) {
+	return s.matchAutoInsightsWithVec(ctx, primaryProject, filter, query, hasIntent, timeout, auto, &sharedQueryVec{})
+}
+
+func (s *Store) matchAutoInsightsWithVec(ctx context.Context, primaryProject string, filter Filter, query string, hasIntent bool, timeout time.Duration, auto bool, vecCache *sharedQueryVec) (matched []Insight, semanticUsed bool, routedProject string, err error) {
 	routedProject = primaryProject
 	primaryFamily := s.projectFamily(primaryProject)
+	minSim := 0.62
+	if auto && !hasIntent {
+		minSim = 0.72
+	}
+	ensureVec := func() ([]float32, map[string]quantizedVec) {
+		return s.ensureQueryVec(ctx, vecCache, query, timeout)
+	}
+
+	// Step 0: Identity-first lookup when query uniquely names an active verified entity.
+	if ents := s.detectQueryEntities(ctx, query); len(ents) == 1 {
+		ent := ents[0]
+		efs, eErr := s.entityActiveInsights(ctx, ent.ID, filter, false)
+		if eErr == nil && len(efs) > 0 {
+			terms := []string{ent.Name}
+			for _, al := range s.entityAliases(ctx, ent.ID) {
+				if al.Trust == "verified" {
+					terms = append(terms, al.Display)
+				}
+			}
+			routedQuery := stripProjectTerms(query, terms)
+			if hit := guardLiteralMatches(routedQuery, matchesFor(routedQuery, efs, auto)); len(hit) > 0 {
+				return hit, false, hit[0].Project, nil
+			}
+			if routedQuery != query {
+				if hit := guardLiteralMatches(query, matchesFor(query, efs, auto)); len(hit) > 0 {
+					return hit, false, hit[0].Project, nil
+				}
+			}
+			if s.embedder() != nil {
+				v, sc := ensureVec()
+				if hit := selectSemanticInsights(scoreSemanticInsights(query, v, sc, efs, max(minSim, 0.64)), auto); len(hit) > 0 {
+					return hit, true, hit[0].Project, nil
+				}
+			}
+		}
+	}
+
 	fs, err := s.activeInsights(primaryProject, filter, true)
 	if err != nil {
 		return nil, false, routedProject, err
 	}
 	if hit := matchesFor(query, fs, auto); len(hit) > 0 {
 		return hit, false, routedProject, nil
-	}
-
-	minSim := 0.62
-	if auto && !hasIntent {
-		minSim = 0.72
-	}
-	var (
-		vecLoaded bool
-		qvec      []float32
-		snap      map[string]quantizedVec
-	)
-	ensureVec := func() ([]float32, map[string]quantizedVec) {
-		if !vecLoaded {
-			vecLoaded = true
-			qvec, snap = s.prepareSemanticQuery(ctx, query, timeout)
-		}
-		return qvec, snap
 	}
 
 	if len(fs) > 0 && s.embedder() != nil {
@@ -536,6 +593,43 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 	}
 	seen := map[string]bool{}
 	var matchedInsightIDs []string
+	if strings.TrimSpace(in.EntityID) != "" {
+		// Explicit entity filter: respect explicit project filter, never widen it.
+		efs, eErr := s.entityActiveInsights(ctx, in.EntityID, Filter{Project: project, Source: in.Source, Channel: in.Channel}, !auto && in.IncludeHistory)
+		if eErr != nil {
+			return out, eErr
+		}
+		var matched []Insight
+		if len(efs) > 0 {
+			matched = guardLiteralMatches(in.Query, matchesFor(in.Query, efs, auto))
+			if len(matched) == 0 && s.embedder() != nil {
+				matched = s.semanticInsightMatches(ctx, in.Query, efs, auto, 600*time.Millisecond, 0.60)
+			}
+			if len(matched) == 0 && !auto {
+				matched = efs[:min(limit, len(efs))]
+			}
+		}
+		canonEID := resolveMergedEntity(s.db, in.EntityID)
+		var entName string
+		_ = s.db.QueryRowContext(ctx, "SELECT name FROM entities WHERE id=?", canonEID).Scan(&entName)
+		for _, f := range matched {
+			item := factEvidence(base, f)
+			item.EntityID = canonEID
+			item.EntityName = entName
+			item.Match = "entity_structured"
+			out.Matches = append(out.Matches, item)
+			out.Mode = "structured"
+			seen[f.Memory] = true
+			matchedInsightIDs = append(matchedInsightIDs, f.ID)
+			if len(out.Matches) >= limit {
+				break
+			}
+		}
+		if len(matchedInsightIDs) > 0 {
+			s.recordInsightAccess(matchedInsightIDs)
+		}
+		return out, nil
+	}
 	if project != "" || !auto {
 		var matched []Insight
 		semanticUsed := false
@@ -735,8 +829,34 @@ func (s *Store) browserSuggest(ctx context.Context, base string, in SearchInput)
 			out.Project = routed
 		}
 	} else {
+		// Step 0: Check unambiguous verified active entity mention in query first.
+		if ents := s.detectQueryEntities(ctx, in.Query); len(ents) == 1 {
+			ent := ents[0]
+			efs, eErr := s.entityActiveInsights(ctx, ent.ID, filter, false)
+			if eErr == nil && len(efs) > 0 {
+				terms := []string{ent.Name}
+				for _, al := range s.entityAliases(ctx, ent.ID) {
+					if al.Trust == "verified" {
+						terms = append(terms, al.Display)
+					}
+				}
+				routedQuery := stripProjectTerms(in.Query, terms)
+				matched = guardLiteralMatches(routedQuery, matchesFor(routedQuery, efs, true))
+				if len(matched) == 0 && routedQuery != in.Query {
+					matched = guardLiteralMatches(in.Query, matchesFor(in.Query, efs, true))
+				}
+				if len(matched) == 0 && s.embedder() != nil && (hasIntent || utf8.RuneCountInString(routedQuery) >= 4) {
+					matched = s.semanticInsightMatches(ctx, in.Query, efs, true, 450*time.Millisecond, 0.64)
+					semanticUsed = len(matched) > 0
+				}
+				if len(matched) > 0 {
+					out.Project = matched[0].Project
+				}
+			}
+		}
 		// Step 1: Check explicit project mention in query first.
-		if mentioned, terms := s.detectMentionedProject(in.Query, nil); mentioned != "" && !s.projectRecallDisabled(ctx, mentioned) {
+		if len(matched) == 0 {
+			if mentioned, terms := s.detectMentionedProject(in.Query, nil); mentioned != "" && !s.projectRecallDisabled(ctx, mentioned) {
 			mfs, mErr := s.activeInsights(mentioned, filter, false)
 			if mErr == nil && len(mfs) > 0 {
 				routedQuery := stripProjectTerms(in.Query, terms)
@@ -752,6 +872,7 @@ func (s *Store) browserSuggest(ctx context.Context, base string, in SearchInput)
 					out.Project = mentioned
 				}
 			}
+		}
 		}
 		// Step 2: Search active structured insights across all recall-enabled projects.
 		if len(matched) == 0 {

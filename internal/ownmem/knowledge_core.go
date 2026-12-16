@@ -179,8 +179,8 @@ func checkInsight(in *InsightInput, m Memory) error {
 	if in.Scope == "" {
 		in.Scope = "project"
 	}
-	if in.Scope != "project" && (in.Scope != "global" || in.Type != "preference") {
-		return errors.New("只有明确的个人偏好可以跨项目使用")
+	if in.Scope != "project" && (in.Scope != "global" || !slices.Contains([]string{"preference", "fact", "goal"}, in.Type)) {
+		return errors.New("只有明确的个人偏好、事实或目标可以跨项目使用")
 	}
 	if in.Status == "" {
 		in.Status = "candidate"
@@ -207,7 +207,9 @@ func putInsight(tx *sql.Tx, m Memory, in InsightInput, origin string) (string, e
 	if origin == "model" || origin == "rule" {
 		in.Locked = false
 		in.Supersedes = ""
-		in.Scope = "project"
+		if origin == "rule" {
+			in.Scope = "project"
+		}
 		if origin == "model" {
 			in.Status = "candidate"
 		}
@@ -242,7 +244,13 @@ func putInsight(tx *sql.Tx, m Memory, in InsightInput, origin string) (string, e
 	vkey := insightVectorKey(in.Topic, in.Statement)
 	_, err = tx.Exec(`INSERT INTO insights(id,memory,kind,topic,statement,status,locked,supersedes,start_seq,end_seq,anchor,origin,saved,scope,confidence,support_count,last_verified_at,vector_key)
  VALUES(?,?,?,?,?,?,?,nullif(?,''),?,?,?,?,?,?,?,1,?,?)`, id, m.ID, in.Type, in.Topic, in.Statement, in.Status, in.Locked, in.Supersedes, in.Start, in.End, anchor, origin, now, in.Scope, conf, now, vkey)
-	return id, err
+	if err != nil {
+		return id, err
+	}
+	if in.Status == "confirmed" || in.Status == "inferred" {
+		_ = linkSingleInsightToEntities(tx, m, id, in, "")
+	}
+	return id, nil
 }
 
 // Replacing a decision must name its predecessor, not just a similar title.

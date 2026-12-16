@@ -55,7 +55,7 @@ func TestSchemaV5ToV6Migration(t *testing.T) {
 	}
 	defer s.db.Close()
 	var ver int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 8 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 9 {
 		t.Fatalf("user_version=%d err=%v", ver, err)
 	}
 	var mfTable string

@@ -358,13 +358,14 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 			return empty, err
 		}
 	} else {
-		fs, semanticHit, _, err = s.matchAutoInsights(ctx, w.Project, Filter{}, in.Query, hasIntent, 220*time.Millisecond, true)
+		vecCache := &sharedQueryVec{}
+		fs, semanticHit, _, err = s.matchAutoInsightsWithVec(ctx, w.Project, Filter{}, in.Query, hasIntent, 220*time.Millisecond, true, vecCache)
 		if err != nil {
 			return empty, err
 		}
 		if len(fs) == 0 || continueCue {
 			var hSem bool
-			hs, hSem, err = s.matchHookHandoffs(ctx, base, w.Project, in.Client, in.Query, false)
+			hs, hSem, err = s.matchHookHandoffsWithVec(ctx, base, w.Project, in.Client, in.Query, false, vecCache)
 			if err != nil {
 				return empty, err
 			}

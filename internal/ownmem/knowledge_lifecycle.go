@@ -176,8 +176,14 @@ func (s *Store) revertInsightEvent(eventID int64) error {
 			return errors.New("该自动变更已经撤销")
 		}
 		var locked bool
-		if err = tx.QueryRow("SELECT locked FROM insights WHERE id=?", ev.InsightID).Scan(&locked); err == nil && locked {
-			return errors.New("该记忆已被人工锁定，请先解锁再撤销")
+		var origin string
+		if err = tx.QueryRow("SELECT locked,origin FROM insights WHERE id=?", ev.InsightID).Scan(&locked, &origin); err == nil {
+			if locked {
+				return errors.New("该记忆已被人工锁定，请先解锁再撤销")
+			}
+			if origin == "reviewed" || origin == "manual" || origin == "explicit" {
+				return errors.New("该记忆已由人工核对确认，不能通过自动事件撤销")
+			}
 		}
 		switch ev.Action {
 		case "auto_add", "conflict":
@@ -375,6 +381,10 @@ func (s *Store) compact(ctx context.Context) (CompactReport, error) {
 		}
 		byScope := map[string][]Insight{}
 		for _, item := range all {
+			// "未分类" lacks a shared project boundary; never merge unrelated uncategorized chats.
+			if item.Project == defaultProject {
+				continue
+			}
 			key := item.Project + "\x00" + item.Type + "\x00" + normalizedTopic(item.Topic)
 			byScope[key] = append(byScope[key], item)
 		}
@@ -405,7 +415,8 @@ func (s *Store) compact(ctx context.Context) (CompactReport, error) {
 		// 4. Clean any unreferenced vectors.
 		res, err = tx.ExecContext(ctx, `DELETE FROM vectors
  WHERE NOT EXISTS(SELECT 1 FROM parts p WHERE p.vector_key=vectors.key)
- AND NOT EXISTS(SELECT 1 FROM insights i WHERE i.vector_key=vectors.key)`)
+ AND NOT EXISTS(SELECT 1 FROM insights i WHERE i.vector_key=vectors.key)
+ AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.vector_key=vectors.key)`)
 		if err != nil {
 			return err
 		}

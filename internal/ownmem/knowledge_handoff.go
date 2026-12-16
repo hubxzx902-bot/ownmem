@@ -525,6 +525,10 @@ func (s *Store) recentHandoffs(ctx context.Context, base string, q HandoffQuery)
 // matchHookHandoffs selects concise recent cross-tool handoffs for SessionStart
 // or PrePrompt hooks without ever running raw full-text scans or blocking LLMs.
 func (s *Store) matchHookHandoffs(ctx context.Context, base, project, client, query string, startup bool) ([]Handoff, bool, error) {
+	return s.matchHookHandoffsWithVec(ctx, base, project, client, query, startup, &sharedQueryVec{})
+}
+
+func (s *Store) matchHookHandoffsWithVec(ctx context.Context, base, project, client, query string, startup bool, vecCache *sharedQueryVec) ([]Handoff, bool, error) {
 	family := s.projectFamily(project)
 	now := time.Now().UTC()
 	if startup {
@@ -589,7 +593,7 @@ func (s *Store) matchHookHandoffs(ctx context.Context, base, project, client, qu
 	var snap map[string]quantizedVec
 	semanticUsed := false
 	if s.embedder() != nil && utf8.RuneCountInString(query) >= 6 {
-		qvec, snap = s.prepareSemanticQuery(ctx, query, 180*time.Millisecond)
+		qvec, snap = s.ensureQueryVec(ctx, vecCache, query, 180*time.Millisecond)
 	}
 
 	type scored struct {

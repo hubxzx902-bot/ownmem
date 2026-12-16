@@ -138,7 +138,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	// A single connection keeps sqlite pragmas and write order deterministic.
 	db.SetMaxOpenConns(1)
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 8 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 9 {
 		err = errors.New("数据库版本较新，请升级应用后再打开")
 	}
 	if err == nil {
@@ -164,6 +164,9 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	}
 	if err == nil && v < 8 {
 		err = initV8(db)
+	}
+	if err == nil && v < 9 {
+		err = initV9(db)
 	}
 	if err != nil {
 		db.Close()
@@ -369,7 +372,10 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 	if err = reindex(tx, m); err != nil {
 		return err
 	}
-	return deriveHandoff(tx, m)
+	if err = deriveHandoff(tx, m); err != nil {
+		return err
+	}
+	return deriveEntities(tx, m)
 }
 
 const (

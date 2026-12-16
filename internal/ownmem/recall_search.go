@@ -528,6 +528,7 @@ type Facets struct {
 	All             int            `json:"all"`
 	Favorites       int            `json:"favorites"`
 	Archived        int            `json:"archived"`
+	Entities        int            `json:"entities"`
 	Model           string         `json:"model"`
 	Parts           int            `json:"parts"`
 	Ready           int            `json:"ready"`
@@ -551,6 +552,10 @@ func (s *Store) facets() (Facets, error) {
 	if err := s.db.QueryRow("SELECT count(*),coalesce((SELECT max(saved) FROM memories),'') FROM insights i JOIN memories m ON i.memory=m.id WHERE m.archived=0 AND i.status<>'rejected'").Scan(&f.Insights, &f.LastChange); err != nil {
 		return f, err
 	}
+	_ = s.db.QueryRow(`SELECT count(DISTINCT e.id) FROM entities e
+ LEFT JOIN entity_links l ON l.entity=e.id AND l.state='linked'
+ LEFT JOIN memories m ON m.id=l.memory AND m.archived=0
+ WHERE e.state='active' AND (m.id IS NOT NULL OR e.kind='custom')`).Scan(&f.Entities)
 	for col, dst := range map[string]map[string]int{"project": f.Projects, "source": f.Sources, "j.value": f.Tags} {
 		table := "memories"
 		if col == "j.value" {

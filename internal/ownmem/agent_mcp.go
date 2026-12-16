@@ -17,13 +17,15 @@ type saveInput struct {
 }
 
 type SearchInput struct {
-	Mode      string `json:"mode,omitempty" jsonschema:"manual 用于用户明确检索，auto 用于项目内低噪声召回"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"已绑定工作区路径"`
-	Query     string `json:"query" jsonschema:"必填。要在已保存资料中查找的短语、问题或关键词"`
-	Project   string `json:"project,omitempty" jsonschema:"可选，准确的项目名"`
-	Source    string `json:"source,omitempty" jsonschema:"原始平台，可用英文逗号分隔多个来源"`
-	Channel   string `json:"channel,omitempty" jsonschema:"写入方式，mcp hook manual browser paste capture file inbox unknown"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"返回条数，默认 5，最多 15"`
+	Mode           string `json:"mode,omitempty" jsonschema:"manual 用于用户明确检索，auto 用于项目内低噪声召回"`
+	Workspace      string `json:"workspace,omitempty" jsonschema:"已绑定工作区路径"`
+	Query          string `json:"query" jsonschema:"必填。要在已保存资料中查找的短语、问题或关键词"`
+	Project        string `json:"project,omitempty" jsonschema:"可选，准确的项目名"`
+	EntityID       string `json:"entity_id,omitempty" jsonschema:"可选，按线索/实体 ID 跨项目精确检索"`
+	IncludeHistory bool   `json:"include_history,omitempty" jsonschema:"仅 manual 模式可用，包含已被替代的历史结论"`
+	Source         string `json:"source,omitempty" jsonschema:"原始平台，可用英文逗号分隔多个来源"`
+	Channel        string `json:"channel,omitempty" jsonschema:"写入方式，mcp hook manual browser paste capture file inbox unknown"`
+	Limit          int    `json:"limit,omitempty" jsonschema:"返回条数，默认 5，最多 15"`
 }
 type Evidence struct {
 	Count          int    `json:"count"`
@@ -38,6 +40,8 @@ type Evidence struct {
 	Type           string `json:"type,omitempty"`
 	Topic          string `json:"topic,omitempty"`
 	InsightID      string `json:"insight_id,omitempty"`
+	EntityID       string `json:"entity_id,omitempty"`
+	EntityName     string `json:"entity_name,omitempty"`
 	EndSeq         int    `json:"end_seq"`
 	Locked         bool   `json:"locked,omitempty"`
 	Supersedes     string `json:"supersedes,omitempty"`
