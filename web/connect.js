@@ -59,15 +59,17 @@ function localSetup(name) {
 command = "OWNMEM_BIN"
 args = ${JSON.stringify(args)}`
     : JSON.stringify({ mcpServers: { ownmem: { command: 'OWNMEM_BIN', args } } }, null, 2);
+  const hookTimeout = isRemote ? 3 : 2;
   const command = `OWNMEM_BIN -hook ${platform} -workspace ROOT ${targetFlagStr}`;
-  const handler = { type: 'command', command, timeout: 2 };
+  const handler = { type: 'command', command, timeout: hookTimeout };
   const events = ['SessionStart', client.promptEvent, 'Stop'];
   const entry = name === 'Codex' ? { hooks: [handler] } : handler;
   const hooks = Object.fromEntries(events.map((event) => [event, [entry]]));
   const template = name === 'Codex' ? { hooks } : { ownmem: hooks };
-  const syncCmd = `"$OWNMEM_BIN" -sync -mcp-client ${platform} ${targetFlagStr}`;
+  const syncCmd = `"$OWNMEM_BIN" -sync -sync-once -mcp-client ${platform} ${targetFlagStr} -workspace "$ROOT"`;
+  const quickCmd = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}`;
 
-  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实目标 Ownmem 服务（${location.origin}）和本机可执行文件 OWNMEM_BIN。不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
+  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实目标 Ownmem 服务（${location.origin}）和本机可执行文件 OWNMEM_BIN。${isRemote ? `如新设备尚未安装 OWNMEM_BIN，可先运行一键安装与全局接入：\n${quickCmd}\n` : ''}不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
 
 2. 在本机终端运行以下命令。它会复用有效授权，首次连接时打开浏览器，由我在 Ownmem 登录并点「允许访问」。等待命令完成，不代替我点击，不转发授权链接。若旧配置显式指定了 OWNMEM_ACCESS_FILE，先说明冲突并在本项目接入时移除旧引用。不要读取、复制或打印任何凭证。
 "$OWNMEM_BIN" -mcp-login -mcp-client ${platform} ${targetFlagStr}
@@ -75,16 +77,39 @@ args = ${JSON.stringify(args)}`
 3. 授权成功后，向当前项目合并以下 stdio 配置。将 OWNMEM_BIN 替换为实际绝对路径，按配置格式转义。若已有可用的相同转发器，请复用它。不要同时启用两套连接。
 ${config}
 
-4. 开启当前工作区的自动记忆。PROJECT 首次绑定时使用我指定的项目名，未指定时用项目目录名。${isRemote ? '云端服务请在网页或调用 POST /api/bindings（remote: true）绑定当前工作区路径，并在本机按需运行跨设备增量同步器：\n' + syncCmd : '下列命令保留原有项目名和别名，并回读 recall、capture、extract 三个开关。项目归属冲突时先确认。\n"$OWNMEM_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT" -keep-binding'}
+4. 开启当前工作区的自动记忆。PROJECT 首次绑定时使用我指定的项目名，未指定时用项目目录名。${isRemote ? '云端服务在首次写入（Stop Hook 或 memory_save）时会自动创建项目并持久化工作区绑定（默认开启召回），无需全量上传历史会话；如需按项目补传已有历史会话，可手动执行：\n' + syncCmd : '下列命令保留原有项目名和别名，并回读 recall、capture、extract 三个开关。项目归属冲突时先确认。\n"$OWNMEM_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT" -keep-binding'}
 
 5. 只向当前项目的 ${client.file} 合并以下 JSON。将命令中的 OWNMEM_BIN 和 ROOT 替换为经过 shell 安全转义的实际绝对路径。保留其他 Hook，相同项不重复添加，同名命令冲突时先确认。
 ${JSON.stringify(template)}
 
 6. 只信任并启用本项目这三条 Ownmem Hook，重新加载工作区。${client.review}不要全部信任或绕过审核。若需我在界面操作，请给出具体入口和待确认命令。
 
-7. 验收。核实 SessionStart 启动召回、${client.promptEvent} 按需语义召回、Stop 每轮结束后自动采集（跨设备场景另可运行 ${syncCmd} 覆盖 Codex / Antigravity / Claude Code）。检查「记忆库设置 → 自动记忆」中的健康度、事件时间与新增或更新条数。没有新事件或只显示跳过时，标记入库待验证。分别报告 MCP 连接、Hook 生效、采集入库和自动整理的验证结果。
+7. 验收。核实 SessionStart 启动召回、${client.promptEvent} 按需语义召回、Stop 每轮结束后自动异步采集${isRemote ? '并直推云端（不扫历史、无常驻进程）' : ''}。检查「记忆库设置 → 自动记忆」中的健康度、事件时间与新增或更新条数。没有新事件或只显示跳过时，标记入库待验证。分别报告 MCP 连接、Hook 生效、采集入库和自动整理的验证结果。
 
 仅在无法使用本机转发器时使用以下 HTTP 配置。此方式只授权 MCP，不会启用 Hook。`;
+}
+
+function quickstart(client) {
+  const [name] = clients[client];
+  const isRemote = location.protocol === 'https:';
+  if (!hookClients[name]) {
+    const endpoint =
+      addr + ['', '/gemini', '/antigravity', '/chatgpt', '/deepseek', '/notebooklm', '/claude', '/other'][client];
+    return `${name} 无需安装本机程序，直接在客户端添加远程 MCP 地址并在浏览器授权即可：\n${endpoint}`;
+  }
+  const platform = name.toLowerCase();
+  const extra = isRemote ? '' : ' --workspace /你的项目绝对路径';
+  const oneLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}${extra}`;
+  const bothLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client all${extra}`;
+  const backfill = `ownmem -sync -sync-once -mcp-client ${platform} ${isRemote ? `-server ${location.origin}` : `-port ${location.port || '17836'}`} -workspace /你的项目绝对路径`;
+  return `# 1) 在新电脑终端粘贴执行（自动下载 ownmem、浏览器授权并配置全局 MCP 与 Stop Hook）
+${oneLiner}
+
+# 如需同时配置 Codex 与 Antigravity，改用：
+${bothLiner}
+
+# 2) 默认只同步后续新对话（不上传历史）；仅在需要补传某个旧项目时手动执行：
+${backfill}`;
 }
 
 export function setup(client) {
@@ -137,7 +162,7 @@ export async function connectionDialog(manual = false) {
   <div class="tabs"><button type="button" data-connect="chat">导出对话</button><button type="button" data-connect="agent">接入 Agent</button></div>
   <div id="agent-options" class="pair" hidden>
    <label>客户端<select id="client">${clients.map(([name], i) => `<option value="${i}">${esc(name)}</option>`).join('')}</select></label>
-   <label>复制内容<select id="content"><option value="setup">接入指令</option><option value="rules">持久化规则</option><option value="config">仅配置</option><option value="address">仅服务地址</option></select></label>
+   <label>复制内容<select id="content"><option value="setup">接入指令</option><option value="quickstart">新设备一键命令</option><option value="rules">持久化规则</option><option value="config">仅配置</option><option value="address">仅服务地址</option></select></label>
   </div>
   <label id="only-file" class="check"><input type="checkbox" id="only-export">仅导出文件，禁止直接写入</label>
   <p class="help" id="connect-hint"></p>
@@ -158,11 +183,13 @@ export async function connectionDialog(manual = false) {
     const payload = agent
       ? what === 'setup'
         ? setup(client)
-        : what === 'rules'
-          ? durableRules
-          : what === 'address'
-            ? endpoint
-            : clients[client][1]
+        : what === 'quickstart'
+          ? quickstart(client)
+          : what === 'rules'
+            ? durableRules
+            : what === 'address'
+              ? endpoint
+              : clients[client][1]
       : ($('#only-export').checked ? '仅导出。请不要调用任何写入工具。\n\n' : '') + promptText;
     dialog
       .querySelectorAll('[data-connect]')
@@ -171,16 +198,18 @@ export async function connectionDialog(manual = false) {
     $('#only-file').hidden = agent;
     $('#connect-hint').textContent = !agent
       ? '粘贴至对话末尾。已接入的 Agent 可直接写入，普通聊天返回的 JSON 可以在「导入」中粘贴。'
-      : what === 'setup' && hookClients[clients[client][0]]
-        ? '将指令交给本机 Agent。首次连接只需在浏览器授权，无需提供密钥。启用 Hook 后，每轮结束会自动采集对话到本机。'
-        : what === 'rules'
-          ? '合并到当前项目的规则文件。规则中不包含安装步骤或凭证。'
-          : '仅适用于能访问本机的 OAuth 客户端。' + (client === 0 ? '配置生效后运行 codex mcp login ownmem，在浏览器授权。' : '首次连接时在浏览器授权。') + '授权可在设置中撤销。';
+      : what === 'quickstart'
+        ? '换新电脑时直接粘贴到终端运行：自动下载 ownmem、浏览器授权并配置全局 MCP 与云端 Stop Hook，只传后续新对话、不扫历史。'
+        : what === 'setup' && hookClients[clients[client][0]]
+          ? '将指令交给本机 Agent。首次连接只需在浏览器授权，无需提供密钥。启用 Hook 后，每轮结束会自动异步采集当前对话。'
+          : what === 'rules'
+            ? '合并到当前项目的规则文件。规则中不包含安装步骤或凭证。'
+            : '仅适用于能访问本机的 OAuth 客户端。' + (client === 0 ? '配置生效后运行 codex mcp login ownmem，在浏览器授权。' : '首次连接时在浏览器授权。') + '授权可在设置中撤销。';
     preview.value = payload;
     preview.scrollTop = 0;
     $('#connect-copy').disabled = !agent && !promptText;
     $('#connect-copy span').textContent = agent
-      ? { setup: '复制接入指令', rules: '复制持久化规则', config: '复制配置', address: '复制地址' }[what]
+      ? { setup: '复制接入指令', quickstart: '复制一键命令', rules: '复制持久化规则', config: '复制配置', address: '复制地址' }[what]
       : '复制提示词';
     result.textContent = !agent && !promptText ? '提示词未加载，请刷新' : '';
   }

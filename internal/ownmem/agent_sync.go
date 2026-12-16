@@ -99,8 +99,10 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 	project := req.Project
 	extract := true
 	boundRoot := ""
+	existingBound := false
 	if req.Workspace != "" {
 		if b, ok := s.bindingFor(req.Workspace); ok {
+			existingBound = true
 			if !b.Capture {
 				receipt.Skipped = true
 				return receipt, nil
@@ -110,11 +112,13 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 			if project == "" {
 				project = b.Project
 			}
-		} else if project == "" {
+		} else {
 			w, _ := s.writeBinding(req.Workspace)
-			project = w.Project
 			boundRoot = w.Root
 			extract = w.Extract
+			if project == "" {
+				project = w.Project
+			}
 		}
 	}
 	if project == "" || project == defaultProject {
@@ -223,6 +227,11 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 		var changes Change
 		if err = saveMemory(tx, &m, &changes); err != nil {
 			return err
+		}
+		if !existingBound && boundRoot != "" && m.Project != "" && m.Project != defaultProject {
+			if err = ensureAutoBindingTx(ctx, tx, boundRoot, m.Project); err != nil {
+				return err
+			}
 		}
 		if boundRoot != "" {
 			if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO sync_sources VALUES(?,?,?,?,?)", m.ID, boundRoot, req.SessionID, req.Client, len(m.Messages)); err != nil {
@@ -353,8 +362,15 @@ type syncCursor struct {
 }
 
 type syncState struct {
-	Device  string                `json:"device"`
-	Cursors map[string]syncCursor `json:"cursors"`
+	Device       string                `json:"device"`
+	BaselineNano int64                 `json:"baseline_nano,omitempty"`
+	Cursors      map[string]syncCursor `json:"cursors"`
+}
+
+type syncOptions struct {
+	Workspace string
+	Project   string
+	NewOnly   bool
 }
 
 func loadSyncState(path string) (syncState, error) {
@@ -477,10 +493,51 @@ func discoverLocalTranscripts(home string) []discoveredTranscript {
 }
 
 func syncOnce(ctx context.Context, home, server, platform, statePath string, port int) (pushed, skipped, failed int, err error) {
+	return syncOnceWithOptions(ctx, home, server, platform, statePath, port, syncOptions{})
+}
+
+func matchesSyncFilter(cwd, filterRoot, filterProject string) bool {
+	if filterRoot != "" {
+		if cwd == "" {
+			return false
+		}
+		normCwd := resolveLocalGitRoot(cwd)
+		if normCwd == "" {
+			return false
+		}
+		if !pathUnder(filterRoot, normCwd) {
+			return false
+		}
+	}
+	if filterProject != "" && filterRoot == "" {
+		if cwd == "" {
+			return false
+		}
+		normCwd := resolveLocalGitRoot(cwd)
+		if normCwd == "" {
+			return false
+		}
+		base := strings.TrimSpace(filepath.Base(normCwd))
+		if !strings.EqualFold(base, filterProject) {
+			return false
+		}
+	}
+	return true
+}
+
+func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath string, port int, opts syncOptions) (pushed, skipped, failed int, err error) {
 	origin, bucket, err := normalizeServerOrigin(server, port)
 	if err != nil {
 		return 0, 0, 0, err
 	}
+	filterRoot := ""
+	if strings.TrimSpace(opts.Workspace) != "" {
+		filterRoot = resolveLocalGitRoot(opts.Workspace)
+		if filterRoot == "" {
+			return 0, 0, 0, errors.New("请指定有效的工作区绝对路径")
+		}
+	}
+	filterProject := strings.TrimSpace(opts.Project)
 	if statePath == "" {
 		cfgDir, e := os.UserConfigDir()
 		if e != nil {
@@ -492,18 +549,32 @@ func syncOnce(ctx context.Context, home, server, platform, statePath string, por
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	token, err := clientKeyForServer(ctx, "", platform, server, port)
+	items := discoverLocalTranscripts(home)
+	if opts.NewOnly && st.BaselineNano == 0 {
+		st.BaselineNano = time.Now().UnixNano()
+		for _, item := range items {
+			st.Cursors[item.path] = syncCursor{Size: item.size, ModNano: item.modNano}
+		}
+		if err = saveSyncState(statePath, st); err != nil {
+			return 0, len(items), 0, err
+		}
+		return 0, len(items), 0, nil
+	}
+	token, err := clientKeyForServer(ctx, filterRoot, platform, server, port)
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	httpClient := loopbackClient(20 * time.Second)
 	defer httpClient.CloseIdleConnections()
 
-	items := discoverLocalTranscripts(home)
 	changed := false
 	for _, item := range items {
 		if ctx.Err() != nil {
 			break
+		}
+		if opts.NewOnly && st.BaselineNano > 0 && item.modNano <= st.BaselineNano {
+			skipped++
+			continue
 		}
 		if cur, ok := st.Cursors[item.path]; ok && cur.Size == item.size && cur.ModNano == item.modNano {
 			skipped++
@@ -528,38 +599,30 @@ func syncOnce(ctx context.Context, home, server, platform, statePath string, por
 			skipped++
 			continue
 		}
+		if !matchesSyncFilter(cwd, filterRoot, filterProject) {
+			skipped++
+			continue
+		}
+		syncWorkspace := cwd
+		if syncWorkspace != "" {
+			if resolved := resolveLocalGitRoot(syncWorkspace); resolved != "" {
+				syncWorkspace = resolved
+			}
+		}
 		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d", item.client, sid, item.size, item.modNano))[:32]
 		payload := SyncSessionRequest{
 			Device:    st.Device,
 			BatchKey:  batchKey,
 			Client:    item.client,
 			SessionID: sid,
-			Workspace: cwd,
+			Workspace: syncWorkspace,
+			Project:   filterProject,
 			At:        started,
 			Revision:  float64(item.modNano) / 1e9,
 			Messages:  msgs,
 		}
-		body, _ := json.Marshal(payload)
-		req, e := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/sync/session", bytes.NewReader(body))
+		rec, e := postSyncSession(ctx, httpClient, origin, token, payload)
 		if e != nil {
-			failed++
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, e := httpClient.Do(req)
-		if e != nil {
-			failed++
-			continue
-		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			failed++
-			continue
-		}
-		var rec SyncReceipt
-		if json.Unmarshal(raw, &rec) != nil {
 			failed++
 			continue
 		}
@@ -579,7 +642,35 @@ func syncOnce(ctx context.Context, home, server, platform, statePath string, por
 	return pushed, skipped, failed, nil
 }
 
+func postSyncSession(ctx context.Context, httpClient *http.Client, origin, token string, payload SyncSessionRequest) (SyncReceipt, error) {
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/sync/session", bytes.NewReader(body))
+	if err != nil {
+		return SyncReceipt{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return SyncReceipt{}, err
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return SyncReceipt{}, fmt.Errorf("sync HTTP %d", resp.StatusCode)
+	}
+	var rec SyncReceipt
+	if err = json.Unmarshal(raw, &rec); err != nil {
+		return SyncReceipt{}, err
+	}
+	return rec, nil
+}
+
 func runSyncCLI(ctx context.Context, server, platform, statePath string, port int, once bool, interval time.Duration) error {
+	return runSyncCLIWithOptions(ctx, server, platform, statePath, port, once, interval, syncOptions{})
+}
+
+func runSyncCLIWithOptions(ctx context.Context, server, platform, statePath string, port int, once bool, interval time.Duration, opts syncOptions) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -588,7 +679,7 @@ func runSyncCLI(ctx context.Context, server, platform, statePath string, port in
 		interval = 30 * time.Second
 	}
 	run := func() error {
-		pushed, skipped, failed, e := syncOnce(ctx, home, server, platform, statePath, port)
+		pushed, skipped, failed, e := syncOnceWithOptions(ctx, home, server, platform, statePath, port, opts)
 		if e != nil {
 			return e
 		}
@@ -618,4 +709,182 @@ func runSyncCLI(ctx context.Context, server, platform, statePath string, port in
 			}
 		}
 	}
+}
+
+func acquireSpoolLock(spoolDir string) (func(), bool) {
+	lockDir := filepath.Join(spoolDir, ".flush.lock")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if err := os.Mkdir(lockDir, 0700); err == nil {
+			return func() { _ = os.Remove(lockDir) }, true
+		}
+		if info, err := os.Stat(lockDir); err == nil && time.Since(info.ModTime()) > 2*time.Minute {
+			_ = os.Remove(lockDir)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return func() {}, false
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+}
+
+func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir string, port int, settleDelay time.Duration) (pushed, skipped, failed int, err error) {
+	origin, bucket, err := normalizeServerOrigin(server, port)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if spoolDir == "" {
+		spoolDir, err = remoteSpoolDir(bucket)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	if _, err := os.Stat(spoolDir); os.IsNotExist(err) {
+		return 0, 0, 0, nil
+	}
+	unlock, ok := acquireSpoolLock(spoolDir)
+	if !ok {
+		return 0, 0, 0, nil
+	}
+	defer unlock()
+
+	if settleDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return 0, 0, 0, ctx.Err()
+		case <-time.After(settleDelay):
+		}
+	}
+
+	entries, err := os.ReadDir(spoolDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, 0, nil
+		}
+		return 0, 0, 0, err
+	}
+
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "local-device"
+	}
+	device := excerpt(host, 48)
+	httpClient := loopbackClient(20 * time.Second)
+	defer httpClient.CloseIdleConnections()
+
+	var cachedToken string
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			break
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		p := filepath.Join(spoolDir, entry.Name())
+		info, e := entry.Info()
+		if e != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if time.Since(info.ModTime()) > 7*24*time.Hour {
+			_ = os.Remove(p)
+			skipped++
+			continue
+		}
+		raw, e := os.ReadFile(p)
+		if e != nil {
+			continue
+		}
+		var ev SpoolEvent
+		if json.Unmarshal(raw, &ev) != nil || entry.Name() != digest(ev.Client+"/"+ev.Session)+".json" {
+			_ = os.Remove(p)
+			skipped++
+			continue
+		}
+		path, e := validateFile(ev, home)
+		if e != nil {
+			if time.Since(info.ModTime()) > 30*time.Second {
+				_ = os.Remove(p)
+			}
+			skipped++
+			continue
+		}
+		var started, sessionRoot string
+		msgs, parseErr := scanConversation(ctx, ev, path, &started, &sessionRoot)
+		if parseErr != nil && strings.Contains(parseErr.Error(), "未完成") && settleDelay > 0 {
+			time.Sleep(400 * time.Millisecond)
+			msgs, parseErr = scanConversation(ctx, ev, path, &started, &sessionRoot)
+		}
+		if parseErr != nil || len(msgs) == 0 {
+			if time.Since(info.ModTime()) > 30*time.Second || (parseErr != nil && strings.Contains(parseErr.Error(), "没有可归档")) {
+				if current, ce := os.Lstat(p); ce == nil && os.SameFile(info, current) {
+					_ = os.Remove(p)
+				}
+			}
+			skipped++
+			continue
+		}
+		stat, e := os.Stat(path)
+		if e != nil {
+			skipped++
+			continue
+		}
+		workspace := strings.TrimSpace(ev.Root)
+		if workspace == "" {
+			workspace = strings.TrimSpace(sessionRoot)
+		}
+		if workspace != "" {
+			if r, ok := autoBindRoot(workspace); ok {
+				workspace = r
+			} else {
+				workspace = ""
+			}
+		}
+		clientPlatform := platform
+		if clientPlatform == "" {
+			clientPlatform = strings.ToLower(ev.Client)
+		}
+		if cachedToken == "" {
+			tok, te := clientKeyForServer(ctx, workspace, clientPlatform, server, port)
+			if te != nil {
+				failed++
+				continue
+			}
+			cachedToken = tok
+		}
+		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d", ev.Client, ev.Session, stat.Size(), stat.ModTime().UnixNano()))[:32]
+		payload := SyncSessionRequest{
+			Device:    device,
+			BatchKey:  batchKey,
+			Client:    ev.Client,
+			SessionID: ev.Session,
+			Workspace: workspace,
+			At:        started,
+			Revision:  float64(stat.ModTime().UnixNano()) / 1e9,
+			Messages:  msgs,
+		}
+		rec, e := postSyncSession(ctx, httpClient, origin, cachedToken, payload)
+		if e != nil {
+			failed++
+			continue
+		}
+		if current, ce := os.Lstat(p); ce == nil && os.SameFile(info, current) {
+			_ = os.Remove(p)
+		}
+		if rec.Added > 0 || rec.Updated > 0 {
+			pushed++
+		} else {
+			skipped++
+		}
+	}
+	return pushed, skipped, failed, nil
+}
+
+func runFlushSpoolCLI(ctx context.Context, server, platform string, port int) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	_, _, _, err = flushRemoteSpool(ctx, home, server, platform, "", port, 800*time.Millisecond)
+	return err
 }

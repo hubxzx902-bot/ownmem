@@ -1,6 +1,8 @@
 package ownmem
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,49 +87,123 @@ func (s *Store) matchWorkspaceProject(name string) string {
 	return name
 }
 
+// resolveLocalGitRoot returns the enclosing Git repository root for an existing
+// local directory without ascending into the user's home directory or filesystem root.
+func resolveLocalGitRoot(workspace string) string {
+	root, localExists := canonicalWorkspace(workspace)
+	if root == "" || !localExists {
+		return root
+	}
+	home, _ := os.UserHomeDir()
+	if root == home || filepath.Dir(root) == root {
+		return root
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return root
+	}
+	for dir := root; dir != home && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+		if info, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && (info.IsDir() || info.Mode().IsRegular()) {
+			return dir
+		}
+	}
+	return root
+}
+
+// autoBindRoot normalizes a workspace path into a bindable root when it refers
+// to a concrete project directory (never filesystem root, home dir, or scratch name).
+func autoBindRoot(workspace string) (string, bool) {
+	root, localExists := canonicalWorkspace(workspace)
+	if root == "" {
+		return "", false
+	}
+	if localExists {
+		home, _ := os.UserHomeDir()
+		if root == home || filepath.Dir(root) == root {
+			return "", false
+		}
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+			return "", false
+		}
+		root = resolveLocalGitRoot(root)
+		name := strings.TrimSpace(filepath.Base(root))
+		if name == "" || isScratchWorkspaceName(name) {
+			return "", false
+		}
+		return root, true
+	}
+	if isRootOrHomePath(root) {
+		return "", false
+	}
+	parts := strings.Split(strings.TrimRight(root, "/"), "/")
+	name := strings.TrimSpace(parts[len(parts)-1])
+	if name == "" || isScratchWorkspaceName(name) {
+		return "", false
+	}
+	return root, true
+}
+
+func ensureAutoBindingTx(ctx context.Context, tx *sql.Tx, root, project string) error {
+	project = strings.TrimSpace(project)
+	if root == "" || project == "" || project == defaultProject || len([]rune(project)) > 60 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT root FROM bindings")
+	if err != nil {
+		return err
+	}
+	var existing []string
+	for rows.Next() {
+		var r string
+		if err = rows.Scan(&r); err != nil {
+			rows.Close()
+			return err
+		}
+		existing = append(existing, r)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, r := range existing {
+		if pathUnder(r, root) {
+			return nil
+		}
+	}
+	_, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO bindings(root,project,recall,capture,extract) VALUES(?,?,1,1,1)", root, project)
+	return err
+}
+
+func (s *Store) ensureAutoBinding(ctx context.Context, workspace, project string) error {
+	project = strings.TrimSpace(project)
+	if project == "" || project == defaultProject || len([]rune(project)) > 60 {
+		return nil
+	}
+	if _, ok := s.bindingFor(workspace); ok {
+		return nil
+	}
+	root, ok := autoBindRoot(workspace)
+	if !ok {
+		return nil
+	}
+	project = s.loadProjectMatcher().canonicalAlias(project)
+	return s.transact(func(tx *sql.Tx) error {
+		return ensureAutoBindingTx(ctx, tx, root, project)
+	})
+}
+
 // Only writes infer a project. Reads still require an explicit scope.
 func (s *Store) writeBinding(workspace string) (Binding, bool) {
 	if w, ok := s.bindingFor(workspace); ok {
 		return w, true
 	}
 	w := Binding{Project: defaultProject, Capture: true, Extract: true}
-	root, localExists := canonicalWorkspace(workspace)
-	if root == "" {
-		return w, false
-	}
-	if localExists {
-		home, _ := os.UserHomeDir()
-		if root == home || filepath.Dir(root) == root {
-			return w, false
-		}
-		if info, err := os.Stat(root); err != nil || !info.IsDir() {
-			return w, false
-		}
-		for dir := root; dir != home && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
-			if info, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && (info.IsDir() || info.Mode().IsRegular()) {
-				root = dir
-				break
-			}
-		}
-		name := strings.TrimSpace(filepath.Base(root))
-		if isScratchWorkspaceName(name) {
-			return w, false
-		}
-		w.Root = root
-		if name != "" && len([]rune(name)) <= 60 {
-			w.Project = s.matchWorkspaceProject(name)
-		}
-		return w, false
-	}
-	// Remote client writing to a cloud server: infer project from path basename if valid.
-	if isRootOrHomePath(root) {
+	root, ok := autoBindRoot(workspace)
+	if !ok {
 		return w, false
 	}
 	parts := strings.Split(strings.TrimRight(root, "/"), "/")
 	name := strings.TrimSpace(parts[len(parts)-1])
-	if isScratchWorkspaceName(name) {
-		return w, false
-	}
 	w.Root = root
 	if name != "" && len([]rune(name)) <= 60 {
 		w.Project = s.matchWorkspaceProject(name)

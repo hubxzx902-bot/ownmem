@@ -31,10 +31,14 @@ func Run() {
 	publicURL := flag.String("public-url", "", "可选，云端 HTTPS 对外访问根地址（如 https://mem.example.com），用于远程 OAuth MCP 与多端接入")
 	serverURL := flag.String("server", "", "可选，客户端连接远端 Ownmem 的 HTTPS 地址（供 -mcp-login / -mcp-stdio / -hook / -sync 使用）")
 	remoteBind := flag.Bool("remote", false, "与 -bind-project 搭配，允许绑定未存在于当前服务器磁盘上的远端工作区路径")
-	syncMode := flag.Bool("sync", false, "作为本机跨设备采集同步器运行，扫描 Codex / Antigravity / Claude Code 会话并增量推送到 Ownmem")
+	syncMode := flag.Bool("sync", false, "作为本机跨设备采集同步器运行，支持按 -workspace/-project 指定范围或增量推送")
 	syncOnlyOnce := flag.Bool("sync-once", false, "与 -sync 搭配，执行一轮同步后退出")
 	syncInterval := flag.Duration("sync-interval", 30*time.Second, "与 -sync 搭配的轮询间隔")
 	syncStatePath := flag.String("sync-state", "", "可选，同步游标状态文件路径")
+	syncProject := flag.String("project", "", "可选，与 -sync 搭配指定目标项目名")
+	syncNewOnly := flag.Bool("sync-new-only", false, "可选，与 -sync 搭配仅同步启动基线之后的新对话")
+	flushSpool := flag.Bool("flush-spool", false, "将本机远程 Stop Hook 待发队列推送到 Ownmem 后退出")
+	setupMode := flag.Bool("setup", false, "一键完成浏览器授权并安全合并 Codex / Antigravity 的 MCP 与 Hook 配置")
 	dir := flag.String("data", "data", "数据库目录")
 	repair := flag.String("repair-times", "", "从本地核验清单补齐缺失的对话时间后退出")
 	backup := flag.String("backup", "", "导出完整 SQLite 快照后退出")
@@ -73,8 +77,30 @@ func Run() {
 	if *backupInterval < 0 {
 		log.Fatal("backup-interval 不能为负数")
 	}
-	if *noBrowser && !*login || *login && (*stdio || *hook != "" || *project != "") {
-		log.Fatal("请单独运行 -mcp-login，需要时可加 -no-browser")
+	if *noBrowser && !*login && !*setupMode || *login && (*stdio || *hook != "" || *project != "" || *setupMode) {
+		log.Fatal("请单独运行 -mcp-login 或 -setup，需要时可加 -no-browser")
+	}
+	if *setupMode {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		report, err := runSetup(ctx, setupOptions{
+			Server:    *serverURL,
+			Port:      *port,
+			Client:    *mcpClient,
+			Workspace: *workspace,
+			NoBrowser: *noBrowser,
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		printSetupSummary(report)
+		return
+	}
+	if *flushSpool {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		_ = runFlushSpoolCLI(ctx, *serverURL, *mcpClient, *port)
+		return
 	}
 	if *login {
 		adapter, err := adapterForServer(*mcpClient, *serverURL, *port)
@@ -102,7 +128,11 @@ func Run() {
 	if *syncMode {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := runSyncCLI(ctx, *serverURL, *mcpClient, *syncStatePath, *port, *syncOnlyOnce, *syncInterval); err != nil {
+		if err := runSyncCLIWithOptions(ctx, *serverURL, *mcpClient, *syncStatePath, *port, *syncOnlyOnce, *syncInterval, syncOptions{
+			Workspace: *workspace,
+			Project:   *syncProject,
+			NewOnly:   *syncNewOnly,
+		}); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -268,6 +298,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		mux.Handle("POST "+path, s.mcpHandler(base, client))
 	}
 	mux.HandleFunc("GET /extension.zip", extensionZIP)
+	mux.HandleFunc("GET /install.sh", serveInstallScript(auth))
 	mux.HandleFunc("POST /api/clip", func(w http.ResponseWriter, r *http.Request) {
 		var in Capture
 		if err := decode(w, r, &in); err != nil {

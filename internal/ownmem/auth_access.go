@@ -567,7 +567,7 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 	if read {
 		switch path {
-		case "/mark.svg", "/login.css", "/login.js":
+		case "/mark.svg", "/login.css", "/login.js", "/install.sh":
 			next.ServeHTTP(w, r)
 			return
 		case "/index.html":

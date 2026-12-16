@@ -22,7 +22,7 @@ def target_args(port, server):
     return ["-port", str(port)]
 
 
-def definition(client, target, include_stop=True):
+def definition(client, target, include_stop=True, timeout=2):
     cmd = shlex.join(
         [str(ROOT / "bin/ownmem"), "-hook", client, "-workspace", str(ROOT), *target]
     )
@@ -32,18 +32,18 @@ def definition(client, target, include_stop=True):
     keys.append("PreInvocation" if client == "antigravity" else "UserPromptSubmit")
     handlers = {}
     for event in keys:
-        spec = {"type": "command", "command": cmd, "timeout": 2}
+        spec = {"type": "command", "command": cmd, "timeout": timeout}
         handlers[event] = [spec] if client == "antigravity" else [{"hooks": [spec]}]
     return handlers
 
 
-def merge(client, target, replace=False, include_stop=True):
+def merge(client, target, replace=False, include_stop=True, timeout=2):
     folder = ".codex" if client == "codex" else ".agents"
     dst = ROOT / folder / "hooks.json"
     if dst.is_symlink() or dst.parent.is_symlink():
         raise RuntimeError("Refusing to follow a hook configuration symlink")
     data = json.loads(dst.read_text()) if dst.exists() else {}
-    handlers = definition(client, target, include_stop=include_stop)
+    handlers = definition(client, target, include_stop=include_stop, timeout=timeout)
     if client == "codex":
         events = data.setdefault("hooks", {})
         if replace:
@@ -95,5 +95,6 @@ if __name__ == "__main__":
         targs = target_args(args.port, args.server)
     except RuntimeError as exc:
         cli.error(str(exc))
+    timeout = 3 if args.server else 2
     for client in ["codex", "antigravity"]:
-        merge(client, targs, replace=args.replace, include_stop=not args.no_stop)
+        merge(client, targs, replace=args.replace, include_stop=not args.no_stop, timeout=timeout)

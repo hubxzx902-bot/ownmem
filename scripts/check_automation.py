@@ -234,7 +234,8 @@ def main(temp):
             assert saved() == {"global-codex":"fresh","global-antigravity":"未分类","global-bound":"Sample"}, saved()
             assert not (child / ".local").exists()
             fresh = next(x for x in request("/api/automation")["bindings"] if x["project"] == "fresh")
-            assert fresh["capture"] and fresh["extract"] and not fresh["recall"]
+            assert fresh["capture"] and fresh["extract"] and fresh["recall"]
+            assert tool("memory_overview", workspace=str(child))["resolved_project"] == "fresh"
             fresh["capture"] = False
             request("/api/automation", fresh, "PUT")
             auto("codex", "global-disabled", str(child))

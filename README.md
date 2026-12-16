@@ -134,7 +134,7 @@ docker compose down
 
 ### 绑定工作区与 Hook
 
-可选的全局自动写入适用于 Codex 和 Antigravity。在各客户端全局 Stop Hook 中调用 `/绝对路径/ownmem -hook codex -auto-capture /记忆库绝对目录`，Antigravity 将 `codex` 换成 `antigravity`。启用后所有项目在每轮结束时采集，已有绑定及关闭开关优先。新工作区使用最近的 Git 根目录名或当前目录名，首次采集会开启采集和本地候选提炼，保留召回关闭。无法识别时写入「未分类」，不绑定主目录。关闭全局 Stop Hook 可停止全局采集，项目单独安装的 Hook 仍独立运行。
+可选的全局自动写入适用于 Codex 和 Antigravity：本机库调用 `/绝对路径/ownmem -hook codex -auto-capture /记忆库绝对目录`，云端库直接调用 `/绝对路径/ownmem -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`；新设备可直接从网页「AI 接入 → 新设备一键命令」复制 `curl -fsSL https://<域名>/install.sh | sh -s -- --client all` 一步完成二进制安装、OAuth 授权与全局 MCP/Hook 合并）。启用后所有项目在每轮结束时异步采集推送，已有绑定及关闭开关优先；新工作区使用最近的 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启召回），无法识别或临时目录写入「未分类」且不绑定主目录。
 
 本机 stdio 和相同客户端的 Hook 召回共用本次授权。客户端未传 workspace 时，适配器使用进程当前目录。Antigravity 使用 `-mcp-stdio -mcp-client antigravity`，共享进程的客户端应显式传当前工作区。重复绑定时，`-bind-project` 加 `-keep-binding` 会保留原有项目名和别名，启用三个自动记忆开关。
 
@@ -148,8 +148,8 @@ python3 scripts/configure_hooks.py --port 17836
 
 `configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
-- **启动与按需语义召回**：`SessionStart` 注入项目核心记忆；`UserPromptSubmit` / `PreInvocation` 先做字面匹配，未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入），超时或离线自动 fail-open 返回 `{}`。
-- **异步采集与跨设备同步**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；多设备或云端场景可运行 `./bin/ownmem -sync -mcp-client codex -server https://<域名>` 自动增量同步本机 Codex、Antigravity 与 Claude Code 会话。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
+- **启动与按需语义召回**：`SessionStart` 注入项目核心记忆；`UserPromptSubmit` / `PreInvocation` 先做字面匹配，未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入），超时（本机 360ms / 云端 1800ms）或离线自动 fail-open 返回 `{}`。
+- **异步采集、云端直推与按需补传**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；云端 `Stop` Hook 落盘后以短命后台任务异步直推当次会话至 `POST /api/sync/session`（不扫历史、无常驻进程，首次写入自动建项目并持久化绑定）；如需按项目补传历史会话，可按需运行 `ownmem -sync -sync-once -mcp-client codex -server https://<域名> -workspace /项目绝对路径`。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
 
 ---
 

@@ -110,7 +110,21 @@ Markdown 对话可在首个角色标题之前写 `created_at: 2025-03-06T16:20:0
 
 **电脑浏览器**　在「记忆库设置 → 采集与接入」下载 [Chrome 扩展](http://127.0.0.1:17836/extension.zip)。解压后，在扩展管理页通过开发者模式加载已解压的文件夹。扩展支持配置本地（`http://127.0.0.1:17836`）或云端 HTTPS 服务地址，在 Gemini / ChatGPT / Claude / DeepSeek 网页中默认开启两项自动能力：① **输入浮出记忆提醒**：打字停顿时自动调用语义护栏检索，命中相关记忆后在输入框上方浮出卡片，点击即可一键塞入 `<ownmem-evidence>`；② **对话后自动静默同步**：回复输出稳定后自动按会话 ID 幂等更新到 Ownmem（自动剥离已注入的记忆标签并尊重删除墓碑）。同时也保留右键选中保存、手动一键抓取与弹窗「快捷召回」。
 
-**跨设备会话同步（Codex / Antigravity / Claude Code）**　云端部署或多机协作时，可在开发机运行 `./bin/ownmem -sync -mcp-client codex -server https://<域名>`（或 `-port 17836` 连接本机）。同步器维护持久化本地游标，增量发现并清洗敏感内容后通过 `POST /api/sync/session` 幂等推送，断网重连不丢消息且尊重删除墓碑。详见 [组件选型与分平台方案](platforms.md)。
+**新设备一键接入与云端实时同步（Codex / Antigravity）**　云端部署后，新电脑可直接从网页「AI 接入 → 新设备一键命令」复制执行：
+
+```sh
+curl -fsSL https://<域名>/install.sh | sh -s -- --client all
+```
+
+脚本自动下载并校验对应架构的 `ownmem` 单文件二进制，随后执行 `ownmem -setup -server https://<域名> -mcp-client all` 完成浏览器 OAuth 授权并安全合并全局 MCP 与 Hook（保留原有配置并写 `.ownmem.bak` 备份）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。
+
+**按需补传历史会话（`-sync`）**　仅当需要把某个旧项目的历史对话补传到云端时，可手动按目录或项目过滤执行：
+
+```sh
+ownmem -sync -sync-once -mcp-client codex -server https://<域名> -workspace /你的项目绝对路径
+```
+
+也可附加 `-project <项目名>` 指定目标项目，或使用 `-sync-new-only` 仅记录历史基线并同步后续新对话。所有同步请求均经敏感清洗并通过 `POST /api/sync/session` 幂等推送，断网重连不丢消息且尊重删除墓碑。详见 [组件选型与分平台方案](platforms.md)。
 
 **Mac**　复制需要记录的文字，双击 [save-clipboard.command](../scripts/save-clipboard.command)。该脚本只在启动时读取一次剪贴板。命令行也可传入文本。
 
@@ -133,7 +147,7 @@ inbox/
 
 ## MCP 与模型
 
-可选的全局自动写入适用于 Codex 和 Antigravity。在各客户端全局 Stop Hook 中调用 `/绝对路径/ownmem -hook codex -auto-capture /记忆库绝对目录`，Antigravity 将 `codex` 换成 `antigravity`。启用后所有项目在每轮结束时采集，已有绑定及关闭开关优先。新工作区使用最近的 Git 根目录名或当前目录名，首次采集会开启采集和本地候选提炼，保留召回关闭。无法识别时写入「未分类」，不绑定主目录。关闭全局 Stop Hook 可停止全局采集，项目单独安装的 Hook 仍独立运行。
+可选的全局自动写入适用于 Codex 和 Antigravity：本机库在全局 Stop Hook 中调用 `/绝对路径/ownmem -hook codex -auto-capture /记忆库绝对目录`；云端库直接调用 `/绝对路径/ownmem -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`，或直接通过 `ownmem -setup -server https://<域名> -mcp-client all` 一键合并配置）。启用后所有项目在每轮结束时异步采集并推送，已有绑定及关闭开关优先。新工作区使用最近的 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启采集、提炼与召回）。无法识别或临时目录写入「未分类」，不绑定主目录。关闭全局 Stop Hook 可停止全局采集，项目单独安装的 Hook 仍独立运行。
 
 stdio 通过 `-mcp-login` 完成本机授权。客户端未传 workspace 时，适配器使用进程当前目录。Antigravity 使用 `-mcp-stdio -mcp-client antigravity`，共享进程的客户端应显式传当前工作区。
 

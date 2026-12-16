@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -92,16 +94,63 @@ func spoolAt(event SpoolEvent, pending string) error {
 	return os.Rename(f.Name(), filepath.Join(pending, digest(event.Client+"/"+event.Session)+".json"))
 }
 
+func remoteSpoolDir(bucket string) (string, error) {
+	if custom := strings.TrimSpace(os.Getenv("OWNMEM_REMOTE_SPOOL_DIR")); custom != "" {
+		return filepath.Clean(custom), nil
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err != nil || !filepath.IsAbs(cfgDir) {
+		return "", errors.New("无法确定 Ownmem 远程队列目录")
+	}
+	return filepath.Join(cfgDir, "Ownmem", "remote-spool", bucket), nil
+}
+
+func spawnRemoteFlush(kind, origin string, port int) {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return
+	}
+	args := []string{"-flush-spool", "-mcp-client", kind, "-server", origin}
+	if port > 0 {
+		args = append(args, "-port", strconv.Itoa(port))
+	}
+	cmd := exec.Command(exe, args...)
+	detachProcess(cmd)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err == nil && cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+}
+
+func spoolRemoteStop(event SpoolEvent, kind, server string, port int) {
+	if !safeSession.MatchString(event.Session) || event.File == "" {
+		return
+	}
+	origin, bucket, err := normalizeServerOrigin(server, port)
+	if err != nil {
+		return
+	}
+	dir, err := remoteSpoolDir(bucket)
+	if err != nil {
+		return
+	}
+	if err := spoolAt(event, dir); err != nil {
+		return
+	}
+	if os.Getenv("OWNMEM_DISABLE_AUTO_FLUSH") == "1" {
+		return
+	}
+	spawnRemoteFlush(kind, origin, port)
+}
+
 func localHook(input HookInput, kind, workspace string, port int) any {
 	return remoteHook(input, kind, workspace, "", port)
 }
 
 func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	empty := struct{}{}
-	root, err := filepath.EvalSymlinks(workspace)
-	if err != nil || !filepath.IsAbs(root) || root == "/" {
-		return empty
-	}
 	client := "Codex"
 	if kind == "antigravity" {
 		client = "Antigravity"
@@ -112,22 +161,65 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 		if input.Root == "" && len(input.Workspaces) == 1 {
 			input.Root = input.Workspaces[0]
 		}
-		for _, p := range input.Workspaces {
-			dir, e := filepath.EvalSymlinks(p)
-			if e != nil || !under(root, dir) {
-				return empty
-			}
+		if len(input.Workspaces) > 1 && workspace == "" {
+			input.Root = ""
 		}
 	} else if kind != "codex" || input.Agent != "" {
 		return empty
 	}
-	cwd, err := filepath.EvalSymlinks(input.Root)
-	if err != nil || !under(root, cwd) || !safeSession.MatchString(input.Session) {
+	if !safeSession.MatchString(input.Session) {
 		return empty
 	}
+
+	var root string
+	if workspace != "" {
+		resolved, err := filepath.EvalSymlinks(workspace)
+		if err != nil || !filepath.IsAbs(resolved) || resolved == "/" {
+			return empty
+		}
+		root = resolved
+		if kind == "antigravity" {
+			for _, p := range input.Workspaces {
+				dir, e := filepath.EvalSymlinks(p)
+				if e != nil || !under(root, dir) {
+					return empty
+				}
+			}
+		}
+		cwd, err := filepath.EvalSymlinks(input.Root)
+		if err != nil || !under(root, cwd) {
+			return empty
+		}
+	} else {
+		// Global remote hook mode (-server https://... without -workspace).
+		if server == "" {
+			return empty
+		}
+		if input.Event == "Stop" {
+			if input.File != "" {
+				evRoot := ""
+				if r, ok := autoBindRoot(input.Root); ok {
+					evRoot = r
+				}
+				spoolRemoteStop(SpoolEvent{Root: evRoot, Client: client, Session: input.Session, File: input.File}, kind, server, port)
+			}
+			return empty
+		}
+		r, ok := autoBindRoot(input.Root)
+		if !ok {
+			return empty
+		}
+		root = r
+	}
+
 	if input.Event == "Stop" {
 		if input.File != "" {
-			_ = spool(SpoolEvent{Root: root, Client: client, Session: input.Session, File: input.File})
+			if server != "" {
+				evRoot := resolveLocalGitRoot(root)
+				spoolRemoteStop(SpoolEvent{Root: evRoot, Client: client, Session: input.Session, File: input.File}, kind, server, port)
+			} else {
+				_ = spool(SpoolEvent{Root: root, Client: client, Session: input.Session, File: input.File})
+			}
 		}
 		return empty
 	}
@@ -152,7 +244,7 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	raw, _ := json.Marshal(req)
 	timeout := 360 * time.Millisecond
 	if server != "" {
-		timeout = 900 * time.Millisecond
+		timeout = 1800 * time.Millisecond
 	}
 	httpClient := http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

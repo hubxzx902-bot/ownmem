@@ -63,7 +63,7 @@ ownmem/
 | 文件 | 职责 |
 | --- | --- |
 | [cmd/ownmem/main.go](../cmd/ownmem/main.go) | 可执行文件入口，调用 `ownmem.Run()` |
-| [server_app.go](../internal/ownmem/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-sync`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
+| [server_app.go](../internal/ownmem/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-flush-spool`、`-setup`、`-sync`、`-project`、`-sync-new-only`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配（含 `GET /install.sh` 一键安装脚本）、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
 | [server_settings.go](../internal/ownmem/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary 提供方与多套已保存模型配置（`profiles`，每次仅激活 1 套，按配置独立隔离与遮蔽密钥）校验、`autoConsolidate` / `autoRouteProject` 开关、人民币月度预算预留与结算（`spend` 表）、测试连接与手动摘要 |
 | [auth_access.go](../internal/ownmem/auth_access.go)、[auth_oauth.go](../internal/ownmem/auth_oauth.go)、[auth_grants.go](../internal/ownmem/auth_grants.go) | 单账户认领与登录（按客户端 IP 隔离限流 + 全局保护，`-public-url` 下仅信任回环/私网反代透传的 `X-Real-IP`/`X-Forwarded-For`）、会话 Cookie（云端 HTTPS 自动 `Secure`）、OAuth2 发现与授权码兑换、授权持久化与撤销 |
 | [auth_adapter.go](../internal/ownmem/auth_adapter.go) | `-mcp-login` 浏览器授权（同时支持本机端口与 `-server https://...`）、凭据保管与目录锁串行续期 |
@@ -98,9 +98,10 @@ ownmem/
 | [knowledge_projects.go](../internal/ownmem/knowledge_projects.go)、[knowledge_project_match.go](../internal/ownmem/knowledge_project_match.go)、[knowledge_workspace.go](../internal/ownmem/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、召回自动路由（显式提及/`未分类`/可选 `autoRouteProject` 跨项目高置信命中并标注 `[项目名]`）、项目概览聚合与项目 L0 简报（`project_briefs`） |
 | [knowledge_discussions.go](../internal/ownmem/knowledge_discussions.go)、[knowledge_library.go](../internal/ownmem/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
 | [agent_mcp.go](../internal/ownmem/agent_mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_save` |
-| [agent_hooks.go](../internal/ownmem/agent_hooks.go)、[agent_client.go](../internal/ownmem/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回、Stop 指针落盘 |
+| [agent_hooks.go](../internal/ownmem/agent_hooks.go)、[agent_client.go](../internal/ownmem/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS，含项目级与全局远程召回/Stop 异步队列直推）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回（远程超时 1800ms，fail-open）、Stop 指针落盘与脱离父进程的短命 `-flush-spool` 推送 |
 | [agent_collector.go](../internal/ownmem/agent_collector.go) | 本机后台队列消费协程（`automationLoop`），读取并清洗 Codex / Antigravity 会话与计划文档 |
-| [agent_sync.go](../internal/ownmem/agent_sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`）与本机多端扫描器（`-sync`，支持 Codex、Antigravity、Claude Code 持久化游标推送） |
+| [agent_sync.go](../internal/ownmem/agent_sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`，首次写入自动创建项目并持久化工作区绑定且默认开启召回，保留已有手动配置）、远程 Stop 队列短命推送器（`-flush-spool`）与按工作区/项目过滤或仅同步新对话的本机扫描器（`-sync`） |
+| [agent_setup.go](../internal/ownmem/agent_setup.go) | 新设备一键初始化（`-setup`，自动完成 OAuth 授权并安全增量合并 Codex / Antigravity 全局或项目级 MCP 与 Hook 配置）与 `GET /install.sh` 安装脚本渲染 |
 | [agent_automation_api.go](../internal/ownmem/agent_automation_api.go) | 概览、讨论、召回、Hook、工作区绑定、结构化结论、自动变更审计与回滚、健康度与压缩维护 HTTP API |
 
 ---

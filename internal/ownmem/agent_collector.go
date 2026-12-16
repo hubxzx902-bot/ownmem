@@ -267,7 +267,7 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 			return nil
 		}
 		if create && w.Root != "" {
-			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO bindings(root,project,capture,extract) VALUES(?,?,1,1)", w.Root, w.Project); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO bindings(root,project,recall,capture,extract) VALUES(?,?,1,1,1)", w.Root, w.Project); err != nil {
 				return err
 			}
 		}
