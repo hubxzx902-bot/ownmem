@@ -157,6 +157,41 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 	mux.HandleFunc("POST /api/handoffs/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, true, s.dismissHandoff(r.PathValue("id")))
 	})
+	mux.HandleFunc("GET /api/memories/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		turns, _ := strconv.Atoi(q.Get("turns"))
+		maxChars, _ := strconv.Atoi(q.Get("max_chars"))
+		summaryOnly := q.Get("summary_only") == "1" || q.Get("summary_only") == "true" || (q.Has("turns") && turns == 0)
+		bundle, err := s.buildResumeBundle(r.Context(), base, ResumeInput{
+			ID:          r.PathValue("id"),
+			Client:      q.Get("client"),
+			Workspace:   q.Get("workspace"),
+			RecentTurns: turns,
+			SummaryOnly: summaryOnly,
+			MaxChars:    maxChars,
+			Note:        q.Get("note"),
+		})
+		respond(w, bundle, err)
+	})
+	mux.HandleFunc("POST /api/memories/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		var in ResumeInput
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		in.ID = r.PathValue("id")
+		bundle, err := s.buildResumeBundle(r.Context(), base, in)
+		respond(w, bundle, err)
+	})
+	mux.HandleFunc("POST /api/resume", func(w http.ResponseWriter, r *http.Request) {
+		var in ResumeInput
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		bundle, err := s.buildResumeBundle(r.Context(), base, in)
+		respond(w, bundle, err)
+	})
 	mux.HandleFunc("POST /api/projects/alias-suggestions/accept", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Root      string `json:"root"`

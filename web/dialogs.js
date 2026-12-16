@@ -2,7 +2,7 @@ import { channels, selectedSources } from './library.js';
 import { bindPaste, parsePaste } from './connect.js';
 import { renderProse } from './markdown.js';
 import { settings } from './settings.js';
-import { $, st, esc, api, notify, copyText, ico } from './view.js';
+import { $, st, esc, api, notify, copyText, ico, sourceIcon } from './view.js';
 
 const dialog = $('#modal');
 const options = (values, current) =>
@@ -304,7 +304,8 @@ export async function showDialog(type, actions) {
     case 'manage':
       frame(
         '记忆操作',
-        choice('edit', 'Pencil', '编辑标题、项目与标签') +
+        choice('resume', 'MessagesSquare', '跨端续聊（Codex / Antigravity）') +
+          choice('edit', 'Pencil', '编辑标题、项目与标签') +
           choice('move', 'FolderOpen', '迁移到其他项目') +
           (!m.archived ? choice('derive', 'BookMarked', '提取结构化记忆') : '') +
           (!m.archived ? choice('summary', 'Sparkles', m.summary ? '重新提炼要点' : '提炼要点') : '') +
@@ -315,6 +316,117 @@ export async function showDialog(type, actions) {
         true,
       );
       break;
+    case 'resume': {
+      if (!m?.id) return;
+      const defaultClient = m.source === 'Codex' ? 'antigravity' : 'codex';
+      let loadTimer = null;
+      let loadSeq = 0;
+      frame(
+        '跨端续聊',
+        `<div id="resume-meta" class="resume-meta">正在整理会话上下文…</div>
+        <div class="pair">
+          <label>目标客户端<select id="resume-client">
+            <option value="codex" ${defaultClient === 'codex' ? 'selected' : ''}>Codex</option>
+            <option value="antigravity" ${defaultClient === 'antigravity' ? 'selected' : ''}>Antigravity</option>
+            <option value="generic">通用网页 AI（Gemini / ChatGPT / Claude）</option>
+          </select></label>
+          <label>上下文范围<select id="resume-turns">
+            <option value="6" selected>最近 6 轮原文 + 摘要（默认）</option>
+            <option value="12">最近 12 轮原文 + 摘要</option>
+            <option value="0">仅交接摘要与关键结论</option>
+          </select></label>
+        </div>
+        <label>补充下一步指令（可选）<input id="resume-note" maxlength="300" placeholder="例如：接着补完单测并验证边界情况，先不要改表结构"></label>
+        <div id="resume-cli-card" class="resume-card">
+          <div class="resume-card-head">
+            <b>方式一：一键拉起新会话（CLI）</b>
+            <button type="button" class="btn small" id="resume-copy-cli">${ico('Copy', 14)}复制命令</button>
+          </div>
+          <code id="resume-cli-cmd" class="resume-cmd"></code>
+          <p id="resume-cli-tip" class="help"></p>
+        </div>
+        <div id="resume-mcp-card" class="resume-card">
+          <div class="resume-card-head">
+            <b>方式二：在已接入 MCP 的对话中直接续聊</b>
+            <button type="button" class="btn small" id="resume-copy-mcp">${ico('Copy', 14)}复制口令</button>
+          </div>
+          <code id="resume-mcp-cmd" class="resume-cmd"></code>
+        </div>
+        <label>方式三：完整续聊提示词（可直接粘贴到任意 AI）<textarea id="resume-prompt" class="resume-prompt" rows="8" readonly></textarea></label>
+        <footer><button type="button" value="cancel" class="btn">关闭</button><button type="submit" class="btn primary">${ico('Copy', 15)}复制续聊提示词</button></footer>`,
+      );
+      dialog.className = 'resume-dialog';
+      const clientEl = $('#resume-client');
+      const turnsEl = $('#resume-turns');
+      const noteEl = $('#resume-note');
+      const metaEl = $('#resume-meta');
+      const cliCard = $('#resume-cli-card');
+      const cliCmdEl = $('#resume-cli-cmd');
+      const cliTipEl = $('#resume-cli-tip');
+      const mcpCard = $('#resume-mcp-card');
+      const mcpCmdEl = $('#resume-mcp-cmd');
+      const promptEl = $('#resume-prompt');
+
+      const refreshBundle = async () => {
+        const seq = ++loadSeq;
+        const client = clientEl.value;
+        const turns = Number(turnsEl.value);
+        const note = noteEl.value.trim();
+        $('#failure').textContent = '';
+        try {
+          const b = await api('memories/' + encodeURIComponent(m.id) + '/resume', 'POST', {
+            client,
+            recent_turns: turns,
+            summary_only: turns === 0,
+            note,
+          });
+          if (seq !== loadSeq) return;
+          const pills = [
+            `${b.project || '未分类'}`,
+            b.messages?.length
+              ? `附带 ${b.messages.length}/${b.message_count} 条原文`
+              : `仅摘要（共 ${b.message_count} 条）`,
+            b.insights?.length ? `${b.insights.length} 条关键结论` : '',
+            b.workspace ? `工作区：${b.workspace}` : '',
+          ].filter(Boolean);
+          metaEl.innerHTML = `<div class="resume-title">${sourceIcon(b.source)}<strong class="clip">${esc(b.title)}</strong></div>
+            <div class="resume-pills">${pills.map((p) => `<span>${esc(p)}</span>`).join('')}</div>`;
+          promptEl.value = b.prompt || '';
+          const showClientCards = client === 'codex' || client === 'antigravity';
+          cliCard.hidden = !showClientCards;
+          mcpCard.hidden = !showClientCards;
+          if (showClientCards) {
+            cliCmdEl.textContent = client === 'antigravity' ? b.commands?.antigravity || '' : b.commands?.codex || '';
+            cliTipEl.textContent =
+              client === 'antigravity'
+                ? '在 Antigravity 终端内运行将直接创建带上下文的新会话；在普通系统终端运行会自动复制到剪贴板。'
+                : '在终端运行将在项目目录直接拉起一条已带上下文的 Codex 新会话。';
+            mcpCmdEl.textContent = b.commands?.mcp || '';
+          }
+        } catch (ex) {
+          if (seq === loadSeq) error(ex);
+        }
+      };
+
+      clientEl.onchange = refreshBundle;
+      turnsEl.onchange = refreshBundle;
+      noteEl.oninput = () => {
+        clearTimeout(loadTimer);
+        loadTimer = setTimeout(refreshBundle, 240);
+      };
+      $('#resume-copy-cli').onclick = async () => {
+        if (!cliCmdEl.textContent) return;
+        await copyText(cliCmdEl.textContent);
+        notify('已复制一键拉起命令');
+      };
+      $('#resume-copy-mcp').onclick = async () => {
+        if (!mcpCmdEl.textContent) return;
+        await copyText(mcpCmdEl.textContent);
+        notify('已复制 MCP 续聊口令');
+      };
+      await refreshBundle();
+      break;
+    }
     case 'preview-file': {
       const file = (m?.files || []).find((x) => x.id === actions.fileId);
       if (!file) {
@@ -644,6 +756,12 @@ export async function showDialog(type, actions) {
         const nextKeep = st.active && !ids.includes(st.active) ? st.active : null;
         await actions.afterChange(nextKeep);
         notify(`已删除 ${res.affected} 条记忆`);
+      } else if (type === 'resume') {
+        const text = $('#resume-prompt')?.value || '';
+        if (!text) throw Error('续聊提示词尚未就绪');
+        await copyText(text);
+        notify('已复制跨端续聊提示词');
+        dialog.close();
       } else if (type === 'purge-auto-archived') {
         const res = await api('memories/purge-auto-archived', 'POST', {});
         dialog.close();

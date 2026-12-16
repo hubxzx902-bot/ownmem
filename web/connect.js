@@ -129,7 +129,7 @@ ${config}
 
 HTTP 接入使用 OAuth 浏览器授权。${login}请让我在浏览器核对客户端和返回地址，登录并允许访问。客户端会保管凭证。不支持 OAuth 或不能访问本机回环地址时请说明限制，不要索取密钥。
 
-用 MCP 的工具列表确认能发现 memory_overview、memory_search、memory_get、memory_save。说明是否已连接、是否需要重新加载。不要为了测试而读写私人记录。
+用 MCP 的工具列表确认能发现 memory_overview、memory_search、memory_get、memory_resume、memory_save。说明是否已连接、是否需要重新加载。不要为了测试而读写私人记录。
 
 将下方规则合并到当前项目的 ${rules}，保留其他规则，不修改全局规则。\n\n${durableRules}`;
 }

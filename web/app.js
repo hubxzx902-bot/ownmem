@@ -57,6 +57,7 @@ function openEntryMenu(id, anchor) {
   const item = (op, icon, label, danger = false) =>
     `<button type="button" role="menuitem" class="popover-item${danger ? ' danger' : ''}" data-action="entry-op" data-op="${op}" data-id="${esc(id)}">${ico(icon, 15)}<span>${label}</span></button>`;
   pop.innerHTML =
+    item('resume', 'MessagesSquare', '跨端续聊') +
     item('favorite', 'Star', h.favorite ? '取消收藏' : '收藏') +
     item('edit', 'Pencil', '编辑标题、项目与标签') +
     item('move', 'FolderOpen', '迁移到其他项目') +
@@ -458,6 +459,7 @@ async function perform(btn) {
       closeEntryMenu();
       const h = st.hits.find((x) => x.id === id);
       if (!h) return;
+      if (op === 'resume') return showDialog('resume', { browse, afterChange, memory: h });
       if (op === 'archive') return quickArchiveMemory(id);
       if (op === 'remove') return showDialog('remove', { browse, afterChange, memory: h });
       if (op === 'link') return copyText(location.origin + '/#' + id);
@@ -506,6 +508,9 @@ async function perform(btn) {
       if (a === 'revise') return reviseFact(item, done);
       return reviewFact(item, btn.dataset.review, done);
     }
+    case 'resume-handoff':
+      if (id) return showDialog('resume', { browse, afterChange, memory: { id } });
+      return;
     case 'copy-handoff': {
       const h = (st.handoffs || []).find((x) => x.memory === id);
       if (!h) return;

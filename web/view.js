@@ -415,6 +415,7 @@ export function drawHandoffs() {
           <div class="handoff-body">${esc(body || h.title)}</div>
         </div>
         <div class="handoff-ops">
+          <button type="button" class="btn small primary" data-action="resume-handoff" data-id="${esc(h.memory)}">续聊</button>
           <button type="button" class="btn small" data-action="copy-handoff" data-id="${esc(h.memory)}">复制交接</button>
           <button type="button" class="btn small" data-action="open-handoff" data-id="${esc(h.memory)}">原文</button>
           <button type="button" class="icon small" data-action="dismiss-handoff" data-id="${esc(h.memory)}" title="标记已交接" aria-label="标记已交接">${ico('X', 14)}</button>
@@ -613,6 +614,7 @@ export function drawDoc(focus = false) {
   <span class="flex"></span>
   ${action('format', st.raw ? 'BookOpen' : 'FileText', st.raw ? '阅读模式' : '显示原文')}
   ${action('favorite', 'Star', m.favorite ? '取消收藏' : '收藏', m.favorite ? 'aria-pressed="true"' : 'aria-pressed="false"')}
+  ${action('resume', 'MessagesSquare', '在 Codex / Antigravity 继续')}
   ${action('copy', 'Copy', '复制全部原文')}
   ${action('manage', 'Ellipsis', '更多操作')}
  </div>

@@ -3977,6 +3977,95 @@ label.check {
   overflow-wrap: anywhere;
 }
 
+.resume-dialog {
+  width: min(640px, calc(100vw - 24px));
+}
+
+.resume-meta {
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--list);
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--sub);
+}
+
+.resume-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+
+.resume-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.resume-pills span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  font-size: 11.5px;
+  color: var(--sub);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resume-card {
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--list);
+  padding: 10px 12px;
+  margin: 10px 0;
+}
+
+.resume-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.resume-card-head b {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.resume-cmd {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--body);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
+}
+
+.resume-card .help {
+  margin: 6px 0 0;
+}
+
+.resume-prompt {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  min-height: 168px;
+  resize: vertical;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

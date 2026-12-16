@@ -1,0 +1,319 @@
+package verblore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+)
+
+type ResumeCLIOptions struct {
+	ID        string
+	Client    string
+	Server    string
+	Port      int
+	Workspace string
+	Project   string
+	Query     string
+	Turns     int
+	TurnsSet  bool
+	Note      string
+	PrintOnly bool
+
+	HTTPClient *http.Client
+	Stdout     io.Writer
+	Stderr     io.Writer
+	Stdin      io.Reader
+	Getenv     func(string) string
+	RunCodex   func(ctx context.Context, workdir, prompt string, stdin io.Reader, stdout, stderr io.Writer) error
+	CopyClip   func(text string) error
+}
+
+type ResumeCLIResult struct {
+	Bundle         ResumeBundle
+	Client         string
+	ConversationID string
+	Workdir        string
+	Printed        bool
+	Copied         bool
+}
+
+func resolveResumeKey(ctx context.Context, workspace, client, server string, port int) (string, error) {
+	primary := client
+	if primary != "codex" && primary != "antigravity" {
+		primary = "codex"
+	}
+	key, err := clientKeyForServer(ctx, workspace, primary, server, port)
+	if err == nil && strings.TrimSpace(key) != "" {
+		return key, nil
+	}
+	fallback := "antigravity"
+	if primary == "antigravity" {
+		fallback = "codex"
+	}
+	if alt, altErr := clientKeyForServer(ctx, workspace, fallback, server, port); altErr == nil && strings.TrimSpace(alt) != "" {
+		return alt, nil
+	}
+	return "", err
+}
+
+func fetchResumeBundle(ctx context.Context, client *http.Client, opts ResumeCLIOptions) (ResumeBundle, error) {
+	origin, _, err := normalizeServerOrigin(opts.Server, opts.Port)
+	if err != nil {
+		return ResumeBundle{}, err
+	}
+	platform := normalizeResumeClient(opts.Client)
+	if platform == "" || platform == "generic" {
+		platform = "codex"
+	}
+	key, err := resolveResumeKey(ctx, opts.Workspace, platform, opts.Server, opts.Port)
+	if err != nil {
+		return ResumeBundle{}, fmt.Errorf("无法读取 Verblore 凭据，请先运行 verblore -mcp-login -mcp-client %s: %w", platform, err)
+	}
+	in := ResumeInput{
+		ID:          strings.TrimSpace(opts.ID),
+		Project:     strings.TrimSpace(opts.Project),
+		Workspace:   strings.TrimSpace(opts.Workspace),
+		Query:       strings.TrimSpace(opts.Query),
+		Client:      platform,
+		RecentTurns: opts.Turns,
+		SummaryOnly: opts.TurnsSet && opts.Turns == 0,
+		Note:        strings.TrimSpace(opts.Note),
+	}
+	if in.Client == "codex" {
+		in.ExcludeSource = "Codex"
+	} else if in.Client == "antigravity" {
+		in.ExcludeSource = "Antigravity"
+	}
+	body, err := json.Marshal(in)
+	if err != nil {
+		return ResumeBundle{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/resume", bytes.NewReader(body))
+	if err != nil {
+		return ResumeBundle{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ResumeBundle{}, fmt.Errorf("无法连接 Verblore 服务（%s）: %w", origin, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return ResumeBundle{}, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return ResumeBundle{}, errReauthorize
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errBody) == nil && errBody.Error != "" {
+			return ResumeBundle{}, errors.New(errBody.Error)
+		}
+		return ResumeBundle{}, fmt.Errorf("拉取续聊上下文失败 (HTTP %d)", resp.StatusCode)
+	}
+	var bundle ResumeBundle
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		return ResumeBundle{}, fmt.Errorf("解析续聊上下文失败: %w", err)
+	}
+	return bundle, nil
+}
+
+func defaultCopyClipboard(text string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		if _, err := exec.LookPath("pbcopy"); err == nil {
+			cmd = exec.Command("pbcopy")
+		}
+	default:
+		if _, err := exec.LookPath("wl-copy"); err == nil {
+			cmd = exec.Command("wl-copy")
+		} else if _, err := exec.LookPath("xclip"); err == nil {
+			cmd = exec.Command("xclip", "-selection", "clipboard")
+		} else if _, err := exec.LookPath("xsel"); err == nil {
+			cmd = exec.Command("xsel", "--clipboard", "--input")
+		}
+	}
+	if cmd == nil {
+		return errors.New("未找到剪贴板命令")
+	}
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run()
+}
+
+func defaultRunCodex(ctx context.Context, workdir, prompt string, stdin io.Reader, stdout, stderr io.Writer) error {
+	bin, err := exec.LookPath("codex")
+	if err != nil {
+		return errors.New("未在 PATH 中找到 codex 命令")
+	}
+	args := []string{}
+	if workdir != "" {
+		args = append(args, "-C", workdir)
+	}
+	args = append(args, prompt)
+	cmd := exec.CommandContext(ctx, bin, args...)
+	if workdir != "" {
+		cmd.Dir = workdir
+	}
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
+
+func isExistingDir(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+func createAntigravityConversation(ctx context.Context, client *http.Client, addr, csrf, projectID, title, prompt string) (string, error) {
+	endpoint := "http://" + strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(addr), "http://"), "https://") + "/product.v1.ConversationService/CreateConversation"
+	payload := map[string]any{
+		"title":  excerpt(strings.TrimSpace(title), 72),
+		"tags":   []string{"verblore-resume"},
+		"prompt": []map[string]string{{"text": prompt}},
+	}
+	if strings.TrimSpace(projectID) != "" {
+		payload["projectId"] = strings.TrimSpace(projectID)
+	}
+	rawBody, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("x-antigravity-csrf-token", csrf)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("无法连接 Antigravity 本地语言服务: %w", err)
+	}
+	defer resp.Body.Close()
+	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("Antigravity CreateConversation 返回 HTTP %d: %s", resp.StatusCode, excerpt(string(respRaw), 180))
+	}
+	var out struct {
+		Conversation struct {
+			ID string `json:"id"`
+		} `json:"conversation"`
+	}
+	if err := json.Unmarshal(respRaw, &out); err != nil {
+		return "", err
+	}
+	return out.Conversation.ID, nil
+}
+
+func runResumeCLI(ctx context.Context, opts ResumeCLIOptions) (ResumeCLIResult, error) {
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	stdin := opts.Stdin
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	getenv := opts.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = loopbackClient(20 * time.Second)
+		defer httpClient.CloseIdleConnections()
+	}
+	runCodex := opts.RunCodex
+	if runCodex == nil {
+		runCodex = defaultRunCodex
+	}
+	copyClip := opts.CopyClip
+	if copyClip == nil {
+		copyClip = defaultCopyClipboard
+	}
+
+	target := normalizeResumeClient(opts.Client)
+	if target == "" || target == "generic" {
+		target = "codex"
+	}
+	bundle, err := fetchResumeBundle(ctx, httpClient, opts)
+	if err != nil {
+		return ResumeCLIResult{}, err
+	}
+	res := ResumeCLIResult{Bundle: bundle, Client: target}
+
+	if opts.PrintOnly {
+		_, err = io.WriteString(stdout, bundle.Prompt)
+		res.Printed = true
+		return res, err
+	}
+
+	switch target {
+	case "antigravity":
+		addr := strings.TrimSpace(getenv("ANTIGRAVITY_LS_ADDRESS"))
+		csrf := strings.TrimSpace(getenv("ANTIGRAVITY_CSRF_TOKEN"))
+		if addr != "" && csrf != "" {
+			title := "Resume: " + excerpt(cleanHandoffLine(bundle.Title), 52)
+			convID, err := createAntigravityConversation(ctx, httpClient, addr, csrf, getenv("ANTIGRAVITY_PROJECT_ID"), title, bundle.Prompt)
+			if err != nil {
+				return res, err
+			}
+			res.ConversationID = convID
+			fmt.Fprintf(stdout, "已在 Antigravity 创建续聊会话：%s\n标题：%s\n来源记忆：%s（%s）\n", convID, title, bundle.Title, bundle.ID)
+			return res, nil
+		}
+		if err := copyClip(bundle.Prompt); err == nil {
+			res.Copied = true
+			fmt.Fprintf(stderr, "当前终端未暴露 Antigravity 本地语言服务环境；已将「%s」的续聊上下文复制到剪贴板。\n请直接在 Antigravity 新对话粘贴发送，或在已接入 Verblore MCP 的 Antigravity 对话中发送：\n  %s\n", bundle.Title, bundle.Commands.MCP)
+			return res, nil
+		}
+		res.Printed = true
+		fmt.Fprintf(stderr, "当前终端未连接 Antigravity 本地语言服务且剪贴板不可用，已将续聊上下文输出到标准输出：\n")
+		_, err = io.WriteString(stdout, bundle.Prompt)
+		return res, err
+
+	default: // codex
+		workdir := ""
+		if isExistingDir(opts.Workspace) {
+			workdir = opts.Workspace
+		} else if isExistingDir(bundle.Workspace) {
+			workdir = bundle.Workspace
+		} else if cwd, cwdErr := os.Getwd(); cwdErr == nil && isExistingDir(cwd) {
+			workdir = cwd
+		}
+		res.Workdir = workdir
+		if err := runCodex(ctx, workdir, bundle.Prompt, stdin, stdout, stderr); err != nil {
+			if clipErr := copyClip(bundle.Prompt); clipErr == nil {
+				res.Copied = true
+				return res, fmt.Errorf("拉起 Codex 失败（%v）；已将续聊上下文复制到剪贴板，可直接粘贴到 Codex 新会话", err)
+			}
+			return res, err
+		}
+		return res, nil
+	}
+}

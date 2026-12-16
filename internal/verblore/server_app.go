@@ -39,6 +39,10 @@ func Run() {
 	syncNewOnly := flag.Bool("sync-new-only", false, "可选，与 -sync 搭配仅同步启动基线之后的新对话")
 	flushSpool := flag.Bool("flush-spool", false, "将本机远程 Stop Hook 待发队列推送到 Verblore 后退出")
 	setupMode := flag.Bool("setup", false, "一键完成浏览器授权并安全合并 Codex / Antigravity 的 MCP 与 Hook 配置")
+	resumeID := flag.String("resume", "", "按记忆 ID（或 latest）拉取跨端续聊上下文并一键拉起 Codex 或 Antigravity 新会话")
+	resumeTurns := flag.Int("resume-turns", defaultResumeTurns, "与 -resume 搭配，附带最近几轮原文（0 表示仅摘要与结论，最多 16）")
+	resumeNote := flag.String("resume-note", "", "与 -resume 搭配，补充给目标 AI 的下一步指示")
+	resumePrint := flag.Bool("resume-print", false, "与 -resume 搭配，仅输出组装好的续聊提示词到标准输出而不拉起客户端")
 	workerOnce := flag.Bool("worker-once", false, "作为本机 CLI 整理 Worker（兼容 codex 与 agy）从 Verblore 领单整理后退出")
 	workerBackend := flag.String("worker-backend", defaultWorkerBackend, "本机 Worker 使用的 CLI 后端：auto（默认双端自动探测与降级）、codex、antigravity、codex,antigravity、antigravity,codex 或 off")
 	workerModel := flag.String("worker-model", "", "可选，覆盖本机 CLI Worker 使用的模型名")
@@ -72,9 +76,13 @@ func Run() {
 		return
 	}
 	backupIntervalSet := false
+	resumeTurnsSet := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "backup-interval" {
 			backupIntervalSet = true
+		}
+		if f.Name == "resume-turns" {
+			resumeTurnsSet = true
 		}
 	})
 	if *docker && !backupIntervalSet {
@@ -159,6 +167,25 @@ func Run() {
 			Workspace: *workspace,
 			Project:   *syncProject,
 			NewOnly:   *syncNewOnly,
+		}); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if strings.TrimSpace(*resumeID) != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if _, err := runResumeCLI(ctx, ResumeCLIOptions{
+			ID:        *resumeID,
+			Client:    *mcpClient,
+			Server:    *serverURL,
+			Port:      *port,
+			Workspace: *workspace,
+			Project:   *syncProject,
+			Turns:     *resumeTurns,
+			TurnsSet:  resumeTurnsSet,
+			Note:      *resumeNote,
+			PrintOnly: *resumePrint,
 		}); err != nil {
 			log.Fatal(err)
 		}

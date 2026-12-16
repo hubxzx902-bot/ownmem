@@ -919,6 +919,24 @@ async function test(url,keyFile) {
     await row2.waitFor({ state: 'detached' });
     await p.locator('#notice .notice-undo').click();
     await p.locator('.entry').filter({ hasText: '菜单与批量清理条目' }).waitFor();
+    // Cross-client resume dialog: switch client & context depth, verify CLI/MCP/prompt copy.
+    await p.locator('.entry').filter({ hasText: '菜单与批量清理条目' }).first().click();
+    await p.locator('#reader [data-action=resume]').click();
+    await p.locator('#modal.resume-dialog').waitFor();
+    await p.waitForFunction(() => document.querySelector('#resume-prompt')?.value.includes('<verblore-evidence>'));
+    assert(await p.locator('#resume-cli-cmd').innerText().then((t) => t.includes('verblore -resume')));
+    await p.locator('#resume-client').selectOption('antigravity');
+    await p.waitForFunction(() => document.querySelector('#resume-cli-cmd')?.textContent.includes('-mcp-client antigravity'));
+    await p.locator('#resume-copy-cli').click();
+    const cliCopied = await p.evaluate(() => navigator.clipboard.readText());
+    assert(cliCopied.includes('-mcp-client antigravity'));
+    await p.locator('#resume-turns').selectOption('0');
+    await p.waitForFunction(() => document.querySelector('#resume-cli-cmd')?.textContent.includes('-resume-turns 0'));
+    await p.locator('#modal button[type=submit]').click();
+    await waitMain();
+    const promptCopied = await p.evaluate(() => navigator.clipboard.readText());
+    assert(promptCopied.includes('<verblore-evidence>') && promptCopied.includes('仅摘要模式'));
+
     // Batch select & batch move both rows to MovedDest, then batch delete them there.
     await p.locator('[data-action=batch-toggle]').click();
     await p.locator('#batch-bar:not([hidden])').waitFor();
