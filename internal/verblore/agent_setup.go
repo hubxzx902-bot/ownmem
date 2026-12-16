@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,21 +20,27 @@ import (
 const defaultReleaseRepo = "hubxzx902-bot/verblore"
 
 type setupOptions struct {
-	Server    string
-	Port      int
-	Client    string
-	Workspace string
-	NoBrowser bool
-	SkipLogin bool
-	Binary    string
-	Home      string
+	Server        string
+	Port          int
+	Client        string
+	Workspace     string
+	NoBrowser     bool
+	SkipLogin     bool
+	Binary        string
+	Home          string
+	WorkerBackend string
+	SkipSchedule  bool
+	PlatformOS    string
 }
 
 type setupReport struct {
-	Origin  string
-	Binary  string
-	Clients []string
-	Files   []string
+	Origin         string
+	Binary         string
+	Clients        []string
+	Files          []string
+	WorkerBackend  string
+	WorkerSchedule string
+	WorkerDetected []string
 }
 
 func shellQuote(s string) string {
@@ -245,7 +253,7 @@ func writeFileAtomicWithBackup(path string, content []byte, perm os.FileMode) er
 }
 
 func runSetup(ctx context.Context, opts setupOptions) (setupReport, error) {
-	origin, _, err := normalizeServerOrigin(opts.Server, opts.Port)
+	origin, bucket, err := normalizeServerOrigin(opts.Server, opts.Port)
 	if err != nil {
 		return setupReport{}, err
 	}
@@ -377,7 +385,110 @@ func runSetup(ctx context.Context, opts setupOptions) (setupReport, error) {
 			report.Files = append(report.Files, mcpPath, hooksPath)
 		}
 	}
+
+	workerPref := strings.TrimSpace(opts.WorkerBackend)
+	if workerPref == "" {
+		workerPref = defaultWorkerBackend
+	}
+	if !strings.EqualFold(workerPref, "off") && !strings.EqualFold(workerPref, "none") {
+		if _, err := parseWorkerBackendList(workerPref); err != nil {
+			return report, err
+		}
+		report.WorkerBackend = workerPref
+		if isRemote {
+			targetOS := opts.PlatformOS
+			if targetOS == "" {
+				targetOS = runtime.GOOS
+			}
+			schedPath, schedFiles, schedErr := installWorkerSchedule(ctx, targetOS, home, binPath, origin, bucket, workerPref, opts.SkipSchedule || opts.Home != "")
+			if schedErr != nil {
+				return report, schedErr
+			}
+			report.WorkerSchedule = schedPath
+			report.Files = append(report.Files, schedFiles...)
+		}
+		if opts.Home == "" {
+			if found, err := detectAvailableBackends(ctx, workerPref, nil, nil); err == nil {
+				for _, b := range found {
+					report.WorkerDetected = append(report.WorkerDetected, b.Name)
+				}
+			}
+		}
+	}
 	return report, nil
+}
+
+func xmlEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
+	return r.Replace(s)
+}
+
+func renderLaunchAgentPlist(label, binPath, origin, backend, home string) string {
+	pathEnv := fmt.Sprintf("/opt/homebrew/bin:/usr/local/bin:%s/.local/bin:%s/.gemini/antigravity/bin:/usr/bin:/bin", home, home)
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	b.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
+	b.WriteString(`<plist version="1.0">` + "\n<dict>\n")
+	b.WriteString("  <key>Label</key>\n  <string>" + xmlEscape(label) + "</string>\n")
+	b.WriteString("  <key>ProgramArguments</key>\n  <array>\n")
+	for _, arg := range []string{binPath, "-worker-once", "-server", origin, "-worker-backend", backend, "-worker-max", strconv.Itoa(defaultWorkerMaxJobs)} {
+		b.WriteString("    <string>" + xmlEscape(arg) + "</string>\n")
+	}
+	b.WriteString("  </array>\n")
+	b.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
+	b.WriteString("    <key>PATH</key>\n    <string>" + xmlEscape(pathEnv) + "</string>\n")
+	b.WriteString("  </dict>\n")
+	b.WriteString("  <key>StartInterval</key>\n  <integer>900</integer>\n")
+	b.WriteString("  <key>RunAtLoad</key>\n  <true/>\n")
+	b.WriteString("</dict>\n</plist>\n")
+	return b.String()
+}
+
+func renderSystemdWorkerUnit(binPath, origin, backend, home string) (service, timer string) {
+	pathEnv := fmt.Sprintf("/usr/local/bin:%s/.local/bin:%s/.gemini/antigravity/bin:/usr/bin:/bin", home, home)
+	execLine := fmt.Sprintf("%s -worker-once -server %s -worker-backend %s -worker-max %d",
+		shellQuote(binPath), shellQuote(origin), shellQuote(backend), defaultWorkerMaxJobs)
+	service = "[Unit]\nDescription=Verblore Local CLI Memory Worker\n\n[Service]\nType=oneshot\nEnvironment=\"PATH=" + pathEnv + "\"\nExecStart=" + execLine + "\n"
+	timer = "[Unit]\nDescription=Run Verblore Local CLI Memory Worker every 15 minutes\n\n[Timer]\nOnBootSec=2m\nOnUnitActiveSec=15m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+	return service, timer
+}
+
+func installWorkerSchedule(ctx context.Context, targetOS, home, binPath, origin, bucket, backend string, skipActivate bool) (string, []string, error) {
+	switch targetOS {
+	case "darwin":
+		label := "io.verblore.worker." + bucket
+		plistPath := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+		content := renderLaunchAgentPlist(label, binPath, origin, backend, home)
+		if err := writeFileAtomicWithBackup(plistPath, []byte(content), 0600); err != nil {
+			return "", nil, err
+		}
+		if !skipActivate {
+			uid := strconv.Itoa(os.Getuid())
+			domain := "gui/" + uid
+			_ = exec.CommandContext(ctx, "launchctl", "bootout", domain, plistPath).Run()
+			_ = exec.CommandContext(ctx, "launchctl", "bootstrap", domain, plistPath).Run()
+		}
+		return plistPath, []string{plistPath}, nil
+	case "linux":
+		unitDir := filepath.Join(home, ".config", "systemd", "user")
+		name := "verblore-worker-" + bucket
+		svcPath := filepath.Join(unitDir, name+".service")
+		tmrPath := filepath.Join(unitDir, name+".timer")
+		svc, tmr := renderSystemdWorkerUnit(binPath, origin, backend, home)
+		if err := writeFileAtomicWithBackup(svcPath, []byte(svc), 0600); err != nil {
+			return "", nil, err
+		}
+		if err := writeFileAtomicWithBackup(tmrPath, []byte(tmr), 0600); err != nil {
+			return "", nil, err
+		}
+		if !skipActivate {
+			_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
+			_ = exec.CommandContext(ctx, "systemctl", "--user", "enable", "--now", name+".timer").Run()
+		}
+		return tmrPath, []string{svcPath, tmrPath}, nil
+	default:
+		return "", nil, nil
+	}
 }
 
 func renderInstallScript(origin string) string {
@@ -390,7 +501,8 @@ func renderInstallScript(origin string) string {
 	b.WriteString("BIN_DIR=\"$HOME/.local/bin\"\n")
 	b.WriteString("REPO=\"" + defaultReleaseRepo + "\"\n")
 	b.WriteString("VERSION=\"latest\"\n")
-	b.WriteString("NO_BROWSER=\"\"\n\n")
+	b.WriteString("NO_BROWSER=\"\"\n")
+	b.WriteString("WORKER_BACKEND=\"auto\"\n\n")
 	b.WriteString(`while [ "$#" -gt 0 ]; do
   case "$1" in
     --client) CLIENT="$2"; shift 2 ;;
@@ -398,9 +510,11 @@ func renderInstallScript(origin string) string {
     --bin-dir) BIN_DIR="$2"; shift 2 ;;
     --repo) REPO="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
+    --worker-backend) WORKER_BACKEND="$2"; shift 2 ;;
+    --no-worker) WORKER_BACKEND="off"; shift 1 ;;
     --no-browser) NO_BROWSER="-no-browser"; shift 1 ;;
     -h|--help)
-      echo "Usage: install.sh [--client codex|antigravity|all] [--workspace DIR] [--bin-dir DIR] [--repo OWNER/REPO] [--version TAG] [--no-browser]"
+      echo "Usage: install.sh [--client codex|antigravity|all] [--workspace DIR] [--bin-dir DIR] [--worker-backend auto|codex|antigravity|off] [--no-worker] [--repo OWNER/REPO] [--version TAG] [--no-browser]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -467,7 +581,7 @@ if ! download_release; then
 fi
 
 echo "正在完成授权与客户端接入 (${CLIENT})..."
-set -- -setup -server "$SERVER" -mcp-client "$CLIENT"
+set -- -setup -server "$SERVER" -mcp-client "$CLIENT" -worker-backend "$WORKER_BACKEND"
 if [ -n "$WORKSPACE" ]; then
   set -- "$@" -workspace "$WORKSPACE"
 fi
@@ -499,6 +613,19 @@ func printSetupSummary(r setupReport) {
 	fmt.Printf("已配置客户端：%s\n", strings.Join(r.Clients, ", "))
 	for _, f := range r.Files {
 		fmt.Printf("  - %s\n", f)
+	}
+	if r.WorkerBackend != "" {
+		fmt.Printf("本机 CLI 整理 Worker：%s", r.WorkerBackend)
+		if len(r.WorkerDetected) > 0 {
+			fmt.Printf("（已检测到可用 CLI：%s）", strings.Join(r.WorkerDetected, ", "))
+		} else {
+			fmt.Print("（尚未检测到已登录的 codex / agy，安装并登录后自动生效）")
+		}
+		fmt.Println()
+		if r.WorkerSchedule != "" {
+			fmt.Printf("  - 定时任务（每 15 分钟静默领单）：%s\n", r.WorkerSchedule)
+		}
+		fmt.Printf("  - 手动触发整理：%s -worker-once -server %s -worker-backend %s\n", shellQuote(r.Binary), shellQuote(r.Origin), shellQuote(r.WorkerBackend))
 	}
 	if slices.Contains(r.Clients, "codex") {
 		fmt.Println("下一步（Codex）：打开 Codex 的 /hooks 或「设置 → Hooks」，核对并信任 Verblore Hook（enabled=true, trustStatus=trusted）。")

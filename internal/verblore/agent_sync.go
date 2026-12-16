@@ -276,7 +276,7 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 			return err
 		}
 		if extract && (changes.Added > 0 || changes.Updated > 0) {
-			if err = queueKnowledge(tx, m.ID); err != nil {
+			if err = queueKnowledgeDelayed(tx, m.ID, syncDebounceForMemory(m, time.Now().UTC())); err != nil {
 				return err
 			}
 		}
@@ -938,5 +938,8 @@ func runFlushSpoolCLI(ctx context.Context, server, platform string, port int) er
 		return err
 	}
 	_, _, _, err = flushRemoteSpool(ctx, home, server, platform, "", port, 800*time.Millisecond)
+	if err == nil && ctx.Err() == nil {
+		runOpportunisticWorker(ctx, server, port)
+	}
 	return err
 }

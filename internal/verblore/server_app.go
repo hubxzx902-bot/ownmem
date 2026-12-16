@@ -39,6 +39,12 @@ func Run() {
 	syncNewOnly := flag.Bool("sync-new-only", false, "可选，与 -sync 搭配仅同步启动基线之后的新对话")
 	flushSpool := flag.Bool("flush-spool", false, "将本机远程 Stop Hook 待发队列推送到 Verblore 后退出")
 	setupMode := flag.Bool("setup", false, "一键完成浏览器授权并安全合并 Codex / Antigravity 的 MCP 与 Hook 配置")
+	workerOnce := flag.Bool("worker-once", false, "作为本机 CLI 整理 Worker（兼容 codex 与 agy）从 Verblore 领单整理后退出")
+	workerBackend := flag.String("worker-backend", defaultWorkerBackend, "本机 Worker 使用的 CLI 后端：auto（默认双端自动探测与降级）、codex、antigravity、codex,antigravity、antigravity,codex 或 off")
+	workerModel := flag.String("worker-model", "", "可选，覆盖本机 CLI Worker 使用的模型名")
+	workerMax := flag.Int("worker-max", defaultWorkerMaxJobs, "单次 -worker-once 最多处理的任务数（1 至 20）")
+	workerTimeout := flag.Duration("worker-timeout", defaultWorkerTimeout, "单条本机 CLI 整理任务超时时间")
+	workerForce := flag.Bool("worker-force", false, "强制本机 Worker 领单（即使云端当前未切换为本机 CLI Worker 模式）")
 	dir := flag.String("data", "data", "数据库目录")
 	repair := flag.String("repair-times", "", "从本地核验清单补齐缺失的对话时间后退出")
 	backup := flag.String("backup", "", "导出完整 SQLite 快照后退出")
@@ -84,11 +90,12 @@ func Run() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		report, err := runSetup(ctx, setupOptions{
-			Server:    *serverURL,
-			Port:      *port,
-			Client:    *mcpClient,
-			Workspace: *workspace,
-			NoBrowser: *noBrowser,
+			Server:        *serverURL,
+			Port:          *port,
+			Client:        *mcpClient,
+			Workspace:     *workspace,
+			NoBrowser:     *noBrowser,
+			WorkerBackend: *workerBackend,
 		})
 		if err != nil {
 			log.Fatal(err)
@@ -96,8 +103,28 @@ func Run() {
 		printSetupSummary(report)
 		return
 	}
+	if *workerOnce {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		rep, err := runWorkerOnce(ctx, WorkerOptions{
+			Server:  *serverURL,
+			Port:    *port,
+			Backend: *workerBackend,
+			Model:   *workerModel,
+			MaxJobs: *workerMax,
+			Timeout: *workerTimeout,
+			Force:   *workerForce,
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		if rep.Claimed > 0 || rep.Completed > 0 || rep.Failed > 0 {
+			log.Printf("Verblore 本机 Worker 完成：后端 %v，认领 %d，完成 %d，失败 %d", rep.Used, rep.Claimed, rep.Completed, rep.Failed)
+		}
+		return
+	}
 	if *flushSpool {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
 		_ = runFlushSpoolCLI(ctx, *serverURL, *mcpClient, *port)
 		return
@@ -296,6 +323,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	s.versionAPI(mux)
 	s.libraryAPI(mux)
 	s.automationAPI(mux, base)
+	s.workerAPI(mux)
 	mux.HandleFunc("GET /api/attachments/{id}", s.serveAttachment)
 	mux.HandleFunc("GET /api/files/{id}", s.serveMemoryFile)
 	for path, client := range mcpResources {

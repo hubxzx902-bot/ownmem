@@ -344,7 +344,7 @@ func TestRunSetupAndInstallScript(t *testing.T) {
 		Home:      home,
 	}
 	rep, err := runSetup(t.Context(), opts)
-	if err != nil || len(rep.Clients) != 2 || len(rep.Files) != 4 {
+	if err != nil || len(rep.Clients) != 2 || len(rep.Files) < 4 {
 		t.Fatalf("runSetup rep=%+v err=%v", rep, err)
 	}
 	// Idempotent second run.

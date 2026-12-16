@@ -116,7 +116,18 @@ Markdown 对话可在首个角色标题之前写 `created_at: 2025-03-06T16:20:0
 curl -fsSL https://<域名>/install.sh | sh -s -- --client all
 ```
 
-脚本自动下载并校验对应架构的 `verblore` 单文件二进制，随后执行 `verblore -setup -server https://<域名> -mcp-client all` 完成浏览器 OAuth 授权并安全合并全局 MCP 与 Hook（保留原有配置并写 `.verblore.bak` 备份）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。同步与本机自动采集均会自动识别对话中通过 `file://` 或 Markdown 图片引用的本地文档/媒体（以及 Antigravity 会话的 `.user_uploaded/` 附件），在安全路径与密钥校验通过后随会话一并去重上传（单文件文本上限 2 MB、媒体/PDF/DOCX 上限 6 MB，单会话最多 12 个 / 总计 12 MB），并在网页端转为可点击预览与下载的引用文件。
+脚本自动下载并校验对应架构的 `verblore` 单文件二进制，随后执行 `verblore -setup -server https://<域名> -mcp-client all -worker-backend auto` 完成浏览器 OAuth 授权、安全合并全局 MCP 与 Hook（保留原有配置并写 `.verblore.bak` 备份），并自动为本机安装轻量 15 分钟定时整理任务（macOS `LaunchAgent` / Linux `systemd --user` timer；可用 `--no-worker` 关闭或 `--worker-backend antigravity,codex` 指定优先后端）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。同步与本机自动采集均会自动识别对话中通过 `file://` 或 Markdown 图片引用的本地文档/媒体（以及 Antigravity 会话的 `.user_uploaded/` 附件），在安全路径与密钥校验通过后随会话一并去重上传（单文件文本上限 2 MB、媒体/PDF/DOCX 上限 6 MB，单会话最多 12 个 / 总计 12 MB），并在网页端转为可点击预览与下载的引用文件。
+
+**跨软件续聊（从记忆库拉回 Codex / Antigravity 继续）**　任意已入库会话（无论来自 Gemini、ChatGPT、Codex、Antigravity 还是另一台设备）均可通过三种入口打包为受控上下文并在新会话中继续，不改写任何客户端私有历史库：
+
+1. **网页端一键续聊**：在会话详情顶栏、列表右键菜单或「近期跨端交接」卡片点 **跨端续聊 / 续聊**，选择目标客户端（Codex / Antigravity / 通用网页 AI）、附带轮数（默认 6 轮、12 轮或仅摘要）与可选下一步指令，一键复制续聊提示词、MCP 口令或本机拉起命令。
+2. **MCP 直接调用 `memory_resume`**：在已接入 Verblore MCP 的 Codex 或 Antigravity 对话中直接说「继续记忆 `<id>`」或「接着刚才的话题继续」，一次取回进度摘要、已确认结论、引用文件与最近原文摘录。
+3. **本机 CLI 一键拉起（`-resume`）**：
+   ```sh
+   verblore -resume <memory-id或latest> -mcp-client codex -server https://<域名>
+   verblore -resume <memory-id或latest> -mcp-client antigravity -server https://<域名>
+   ```
+   Codex 会在绑定的项目目录直接拉起带上下文的交互式新会话；Antigravity 在语言服务环境下会调用 `ConversationService/CreateConversation` 自动创建新对话（在外部系统终端运行则自动复制到剪贴板）；加 `-resume-print` 可只输出提示词。
 
 **按需补传历史会话（`-sync`）**　仅当需要把某个旧项目的历史对话补传到云端时，可手动按目录或项目过滤执行：
 
@@ -164,7 +175,8 @@ stdio 通过 `-mcp-login` 完成本机授权。客户端未传 workspace 时，�
 在「记忆库设置 → 模型与用量」单独配置向量检索和内容整理。
 
 - **本地**　默认使用 Ollama，不要求配置外部密钥。向量模型 `qwen3-embedding:0.6b-q8_0`，内容整理模型 `qwen3:4b`。模型名可改，关闭向量后仍能全文检索。
-- **外部**　使用 OpenAI 兼容 Base URL、模型 ID 和 Key。系统分别调用 `/embeddings` 和 `/chat/completions`。保存前会要求确认外部向量重建。外部内容整理仅在单条记录中点击「更多操作 → 提炼要点」并确认后发送。
+- **外部**　使用 OpenAI 兼容 Base URL、模型 ID 和 Key。系统分别调用 `/embeddings` 和 `/chat/completions`，并按服务商返回的缓存命中 Token 自动折算月度账本与退回 4xx/5xx 失败预扣；实时同步会话默认 5 分钟静默防抖后入队整理。
+- **本机 CLI Worker（仅内容整理）**　云端不发起外部整理 API 请求（零整理 API 费），由任意一台已通过 `install.sh` / `verblore -setup` 接入的本机电脑自动认领云端到期整理单，复用本机已登录的 `codex`（`codex exec --ephemeral --ignore-user-config --output-schema`）或 `agy`（Antigravity CLI `agy -p --output-format json --json-schema`）执行结构化提炼并回写云端。默认 `auto` 模式支持双端自动探测与限额/异常自动切换，内置 `VERBLORE_WORKER_SUBPROCESS=1` Hook 熔断与采集哨兵，杜绝递归死循环；支持随 `-flush-spool` 冷却顺带触发、定时兜底或手动运行 `verblore -worker-once -server https://<域名>`。
 - **费用**　填写人民币每百万 Token 单价。按请求字节数和最大输出预留估算费用，有用量回执时按回执结算。默认月预算 10 元，按北京时间月份计算，0 元停用付费请求。估算依赖填写的价格和服务商回执，不能替代服务商的硬限额。测试外部连接也会计入。
 - **密钥**　配置单独存储在数据目录下的 `settings.json`，权限 0600，明文保存。读取配置接口不会回显 Key，SQLite 快照不包含 Key。迁移到新设备需要重新配置。
 

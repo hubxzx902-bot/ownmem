@@ -130,6 +130,7 @@ docker compose down
 | `memory_overview` | 列出项目概况，或按 `project`/`workspace` 返回常用标签、最多 6 条已确认背景与 12 个主题名；传 `include_discussions=true` 可附带参考讨论组 |
 | `memory_search` | `manual` 支持 512 字主动检索；`auto` 限 200 字且须指定项目/工作区、最多返回 3 条，无充分证据返回空。支持 `source`、`channel` 过滤，命中助手提议且存在后续确认时附带 `user_reply_link` |
 | `memory_get` | 按 `id`、`seq`、`offset` 回读原文，支持 `before=1..4` 取前文与 `next` 分页 |
+| `memory_resume` | 将记忆库中任意会话（支持传 `id` 或留空/`latest` 自动匹配）打包为跨端续聊上下文：一次返回进度摘要、关键结论、引用文件与最近原文摘录，供 Codex / Antigravity 接着继续 |
 | `memory_save` | 仅在用户明确要求保存时调用；传当前工作区绝对路径 workspace，显式 project（或 proj）优先。首次保存自动创建项目，无法识别时归入「未分类」。支持 `type`、`topic`、`status`、`locked`、`supersedes`、`occurred_at` |
 
 ### 绑定工作区与 Hook
@@ -149,7 +150,7 @@ python3 scripts/configure_hooks.py --port 17836
 `configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
 - **启动与按需语义召回**：`SessionStart` 注入项目核心记忆；`UserPromptSubmit` / `PreInvocation` 先做字面匹配，未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入），超时（本机 360ms / 云端 1800ms）或离线自动 fail-open 返回 `{}`。
-- **异步采集、云端直推与按需补传**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；云端 `Stop` Hook 落盘后以短命后台任务异步直推当次会话至 `POST /api/sync/session`（不扫历史、无常驻进程，首次写入自动建项目并持久化绑定）；如需按项目补传历史会话，可按需运行 `verblore -sync -sync-once -mcp-client codex -server https://<域名> -workspace /项目绝对路径`。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
+- **异步采集、云端直推与零费本机 CLI 整理**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；云端 `Stop` Hook 落盘后以短命后台任务异步直推当次会话至 `POST /api/sync/session`（不扫历史、无常驻进程，首次写入自动建项目并持久化绑定），实时会话默认静默 5 分钟防抖后整理，避免多轮对话重复消耗模型。在「记忆库设置 → 内容整理」切换为 **本机 CLI Worker** 后，云端不消耗外部整理 API，由已接入电脑上的 `codex` 或 `agy`（Antigravity CLI）自动领单、双端容错切换并回写（新设备通过 `curl -fsSL https://<域名>/install.sh | sh` 一键生效）；如需按项目补传历史会话，可按需运行 `verblore -sync -sync-once -mcp-client codex -server https://<域名> -workspace /项目绝对路径`。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
 
 ---
 

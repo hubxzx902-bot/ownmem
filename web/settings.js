@@ -17,23 +17,40 @@ function profileBar(key, activeName) {
  </div>`;
 }
 
-function provider(key, p) {
+function formatWorkerStatus(status) {
+  if (!status) return '尚未收到本机 CLI Worker 上报。';
+  const parts = [];
+  if (status.last_at) {
+    parts.push(`最近完成：${new Date(status.last_at).toLocaleString('zh-CN')}`);
+    if (status.device) parts.push(`设备 ${status.device}`);
+    if (status.backend) parts.push(`后端 ${status.backend}`);
+  } else {
+    parts.push('尚未收到本机 Worker 执行记录');
+  }
+  parts.push(`累计完成 ${status.completed || 0} 条`);
+  if (status.pending_jobs) parts.push(`待整理 ${status.pending_jobs} 条（到期 ${status.due_jobs || 0}）`);
+  if (status.last_error) parts.push(`最近异常：${status.last_error}`);
+  return parts.join(' · ');
+}
+
+function provider(key, p, workerStatus) {
   const name = (field) => key + '-' + field;
   const isVector = key === 'embedding';
   const input = (field, label, hint, type = 'text') =>
     `<label>${label}<input autocomplete="off" name="${name(field)}" placeholder="${esc(hint)}" type="${type}" ${type === 'number' ? 'min="0" step="any"' : ''} value="${esc(p[field] || '')}"></label>`;
+  const modeOpts = isVector
+    ? { local: '本地 Ollama', external: '外部 API', off: '关闭' }
+    : { local: '本地 Ollama', external: '外部 API', worker: '本机 CLI Worker（零 API 费 · Codex / Antigravity）', off: '关闭' };
+  const installCmd = `curl -fsSL ${location.origin}/install.sh | sh`;
+  const manualWorkerCmd = `verblore -worker-once -server ${location.origin}`;
   return `<section class="model-set" data-feature="${key}">
  <div class="set-title"><strong>${ico(isVector ? 'Layers' : 'Sparkles')}${providers[key]}</strong>
- <select name="${name('mode')}" aria-label="${providers[key]}提供方">${Object.entries({
-   local: '本地 Ollama',
-   external: '外部 API',
-   off: '关闭',
- })
+ <select name="${name('mode')}" aria-label="${providers[key]}提供方">${Object.entries(modeOpts)
    .map(
      ([value, title]) => `<option value="${value}" ${value === p.mode ? 'selected' : ''}>${title}</option>`,
    )
    .join('')}</select></div>
- <p class="help">${isVector ? '为未归档文本和搜索词生成向量。可保存多套配置随时切换，每次仅激活当前选中项。' : '用于自动整理与按需提炼要点。可保存多套配置随时切换，每次仅激活当前选中项。'}</p>
+ <p class="help">${isVector ? '为未归档文本和搜索词生成向量。可保存多套配置随时切换，每次仅激活当前选中项。' : '用于自动整理与按需提炼要点。支持切换为本机 CLI Worker，直接复用已登录的 Codex 或 Antigravity CLI 免费整理。'}</p>
  ${profileBar(key, '')}
  <div class="pair" data-mode="local">
  ${input('base', 'Ollama 地址', 'http://127.0.0.1:11434')}
@@ -49,6 +66,14 @@ function provider(key, p) {
  ${isVector ? '' : input('outputRate', '输出单价（元 / 百万 Token）', '按实际费率填写', 'number')}</div>
  ${isVector ? `<label class="check consent"><input name="confirm" type="checkbox">我同意将已有和未来的未归档文本片段、标题和搜索词发送至上述向量服务，启用后会重建索引。</label>` : '<p class="help">每次提炼会把选中的对话原文发送给上述服务。</p>'}
  </div>
+ ${isVector ? '' : `<div class="fields" data-mode="worker">
+ <p class="help">云端不发起外部整理 API 请求，实时同步的对话静默 5 分钟后自动排单，由任意一台已接入电脑上的 <code>codex</code> 或 <code>agy</code>（Antigravity CLI）领单整理并回写云端（双端自动探测与容错降级，仍支持锁定保护与一键撤销）。</p>
+ <small id="worker-status" class="help" role="status">${esc(formatWorkerStatus(workerStatus))}</small>
+ <p class="help">新设备一键接入（含 MCP、Hook 与 15 分钟本机 Worker 定时兜底）：</p>
+ <button class="test" type="button" data-copy="${esc(installCmd)}">${ico('Copy', 15)} <code>${esc(installCmd)}</code></button>
+ <p class="help">也可在已安装设备随时手动触发一次整理：</p>
+ <button class="test" type="button" data-copy="${esc(manualWorkerCmd)}">${ico('Copy', 15)} <code>${esc(manualWorkerCmd)}</code></button>
+ </div>`}
  <button type="button" class="test" data-probe="${key}">测试连接</button></section>`;
 }
 function formatRerankStatus(status) {
@@ -172,6 +197,7 @@ function automation({ bindings, jobs, failed }, health, events, config, projects
   <p class="help">热记忆 ${health.memories_hot} · 冷层 ${health.memories_cold} · 已归档 ${health.memories_archived}${health.memories_auto_archived ? `（含自动归档 ${health.memories_auto_archived}）` : ''}；已确认 ${health.insights_confirmed}（锁定 ${health.insights_locked}）· 自动整理 ${health.insights_inferred} · 待核对 ${health.insights_candidate} · 过时 ${health.insights_stale}</p>
   <p class="help">语义索引：${health.insights_embedded} / ${health.insights_active} 条活跃结论已向量化 · Int8 内存缓存 ${health.vector_cache_items} 条（${health.vector_cache_kb} KB）</p>
   <p class="help">本次运行：Hook 命中 ${health.hook_hits}/${health.hook_calls}（语义 ${health.hook_semantic_hits}）· 自动召回 ${health.auto_recall_hits}/${health.auto_recall_calls}（语义 ${health.auto_semantic_hits}）· 自动整理 ${health.consolidate_runs} 次</p>
+  ${health.worker && (health.worker.enabled || health.worker.completed > 0) ? `<p class="help">本机 CLI Worker：${esc(formatWorkerStatus(health.worker))}</p>` : ''}
   ${health.backup_enabled ? `<p class="help">自动明文备份：每 ${health.backup_interval_hours} 小时快照，已保留 ${health.backup_count}/${health.backup_keep} 份${health.backup_last_at ? `（最近 ${esc(new Date(health.backup_last_at).toLocaleString('zh-CN'))}，${Math.max(1, Math.round((health.backup_last_bytes || 0) / 1024))} KB）` : '（等待首次备份）'}${health.backup_last_error ? ` · 最近异常：${esc(health.backup_last_error)}` : ''}</p>` : ''}
   <div class="pair"><label>历史记忆补跑自动整理<select id="backfill-project"><option value="">全部未整理项目</option>${projectOpts}</select></label>
   <div class="pair-action"><button type="button" class="test" id="run-backfill">入队补跑自动整理</button></div></div>
@@ -212,8 +238,8 @@ export async function settings() {
  <div class="settings-main">
  <div data-pane="models" class="fields">
  <p id="models-facets" class="help">${st.facets.all} 条未归档记忆 · ${st.facets.ready} / ${st.facets.parts} 个片段已向量化</p>
- ${actions.map((key) => provider(key, config[key])).join('')}
- <label class="check"><input type="checkbox" name="autoConsolidate" ${config.autoConsolidate ? 'checked' : ''}>启用自动整理与乐观合并（允许后台使用已配置的本地或外部内容整理模型自动写入生效记忆、印证升级与替换未锁定旧结论，所有变更可一键撤销）</label>
+ ${actions.map((key) => provider(key, config[key], key === 'summary' ? data.worker_status : null)).join('')}
+ <label class="check"><input type="checkbox" name="autoConsolidate" ${config.autoConsolidate ? 'checked' : ''}>启用自动整理与乐观合并（允许后台使用本地、外部或本机 CLI Worker 自动写入生效记忆、印证升级与替换未锁定旧结论，所有变更可一键撤销）</label>
  ${reranker(config.reranker, data.rerank_status)}
  <div class="pair"><label>每月外部预算（元）<input type="number" name="monthly" min="0" max="100000" step="0.01" value="${config.monthly}"></label>
  <label>本月估算费用（元）<output id="monthly-spent">${Number(data.spent).toFixed(4)}</output></label></div>
@@ -336,7 +362,7 @@ export async function settings() {
   function applyProfileToForm(feature, p, keepOffMode = false) {
     if (!p) return;
     const curMode = field(feature + '-mode')?.value;
-    if (!(keepOffMode && curMode === 'off')) {
+    if (!(keepOffMode && (curMode === 'off' || curMode === 'worker'))) {
       field(feature + '-mode').value = p.mode === 'local' ? 'local' : 'external';
     }
     field(feature + '-profileName').value = p.name || '';
@@ -458,10 +484,13 @@ export async function settings() {
     list('.model-set[data-feature]').forEach((el) => {
       const feat = el.dataset.feature;
       const mode = field(feat + '-mode').value;
+      const hideProfile = mode === 'off' || mode === 'worker';
       el.querySelectorAll('[data-mode]').forEach((t) => (t.hidden = t.dataset.mode !== mode));
-      el.querySelector('[data-probe]').hidden = mode === 'off';
+      el.querySelector('[data-probe]').hidden = hideProfile;
       const nameWrap = el.querySelector(`[data-profile-name-wrap="${feat}"]`);
-      if (nameWrap) nameWrap.hidden = mode === 'off';
+      if (nameWrap) nameWrap.hidden = hideProfile;
+      const pBar = el.querySelector('.profile-bar');
+      if (pBar) pBar.hidden = hideProfile;
     });
     const rMode = field('reranker-mode').value;
     field('reranker-port').disabled = field('reranker-timeout').disabled = rMode !== 'local';
@@ -668,7 +697,9 @@ export async function settings() {
     if (b.dataset.copy) {
       await copyText(b.dataset.copy);
       b.setAttribute('title', '已复制');
-      $('#copied').textContent = '已复制到剪贴板';
+      const copiedEl = $('#copied');
+      if (copiedEl) copiedEl.textContent = '已复制到剪贴板';
+      notify('已复制到剪贴板');
       return;
     }
     if (b.dataset.probe) {
@@ -782,6 +813,8 @@ export async function settings() {
         if (out) out.textContent = Number(fresh.spent).toFixed(4);
         const rStatus = $('#rerank-status');
         if (rStatus && fresh.rerank_status) rStatus.textContent = formatRerankStatus(fresh.rerank_status);
+        const wStatus = $('#worker-status');
+        if (wStatus && fresh.worker_status) wStatus.textContent = formatWorkerStatus(fresh.worker_status);
       }
       st.facets = await api('status');
       const facetsEl = $('#models-facets');

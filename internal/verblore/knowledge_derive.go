@@ -146,12 +146,7 @@ func (s *Store) modelConsolidationsFull(ctx context.Context, m Memory, allowExte
 	return items, mh, mentions, err
 }
 
-func (s *Store) modelConsolidationsWithRetention(ctx context.Context, m Memory, allowExternal bool) ([]consolidationItem, *modelHandoff, []modelEntityMention, string, string, error) {
-	cfg := s.cfg.active.Load()
-	mode := cfg.Summary.Mode
-	if mode != "local" && !(mode == "external" && allowExternal) {
-		return nil, nil, nil, "", "", errors.New("自动提炼需要启用本地模型或在设置中开启外部自动整理")
-	}
+func (s *Store) buildConsolidationPrompt(ctx context.Context, m Memory) (string, string, map[string]any, bool) {
 	var lines []string
 	var probeText strings.Builder
 	probeText.WriteString(m.Title)
@@ -173,7 +168,7 @@ func (s *Store) modelConsolidationsWithRetention(ctx context.Context, m Memory, 
 		size += len(raw)
 	}
 	if len(lines) == 0 {
-		return nil, nil, nil, "", "", nil
+		return "", "", nil, false
 	}
 	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
 		lines[i], lines[j] = lines[j], lines[i]
@@ -277,48 +272,10 @@ func (s *Store) modelConsolidationsWithRetention(ctx context.Context, m Memory, 
 			"retention_reason": map[string]string{"type": "string"},
 		},
 	}
+	return sysPrompt, userPrompt.String(), schema, true
+}
 
-	var answer struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	model := cfg.Summary
-	call := providerCall{store: s, config: cfg, provider: model}
-	if mode == "local" {
-		input := map[string]any{"model": model.Model, "format": schema, "think": false, "stream": false, "keep_alive": "2m", "options": map[string]any{"num_ctx": 4096, "num_predict": 680, "temperature": 0}, "messages": []map[string]string{
-			{"role": "system", "content": sysPrompt},
-			{"role": "user", "content": userPrompt.String()},
-		}}
-		if err := call.request(ctx, "/api/chat", input, 0, &answer); err != nil {
-			return nil, nil, nil, "", "", err
-		}
-	} else {
-		input := map[string]any{
-			"model":           model.ExternalModel,
-			"stream":          false,
-			"temperature":     0,
-			"max_tokens":      760,
-			"response_format": map[string]string{"type": "json_object"},
-			"messages": []map[string]string{
-				{"role": "system", "content": sysPrompt},
-				{"role": "user", "content": userPrompt.String()},
-			},
-		}
-		if err := call.request(ctx, "/chat/completions", input, 760, &answer); err != nil {
-			return nil, nil, nil, "", "", err
-		}
-	}
-
-	rawContent := answer.Message.Content
-	if len(answer.Choices) > 0 && strings.TrimSpace(answer.Choices[0].Message.Content) != "" {
-		rawContent = answer.Choices[0].Message.Content
-	}
+func cleanModelJSON(rawContent string) string {
 	if pos := strings.LastIndex(rawContent, "</think>"); pos >= 0 {
 		rawContent = rawContent[pos+len("</think>"):]
 	}
@@ -328,7 +285,11 @@ func (s *Store) modelConsolidationsWithRetention(ctx context.Context, m Memory, 
 			rawContent = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "```"))
 		}
 	}
+	return rawContent
+}
 
+func parseConsolidationPayload(m Memory, rawContent string) ([]consolidationItem, *modelHandoff, []modelEntityMention, string, string, error) {
+	rawContent = cleanModelJSON(rawContent)
 	var parsed struct {
 		Items []struct {
 			Action    string `json:"action"`
@@ -390,11 +351,21 @@ func (s *Store) modelConsolidationsWithRetention(ctx context.Context, m Memory, 
 				Input:     in,
 				UserQuote: userQuote,
 			})
+			if len(out) >= 3 {
+				break
+			}
 		}
 	}
 	var mh *modelHandoff
 	if parsed.Handoff != nil && strings.TrimSpace(parsed.Handoff.Goal) != "" {
+		if len(parsed.Handoff.Keywords) > 6 {
+			parsed.Handoff.Keywords = parsed.Handoff.Keywords[:6]
+		}
 		mh = parsed.Handoff
+	}
+	mentions := parsed.Mentions
+	if len(mentions) > 3 {
+		mentions = mentions[:3]
 	}
 	retention := strings.ToLower(strings.TrimSpace(parsed.Retention))
 	if retention != "keep" && retention != "ephemeral" {
@@ -405,7 +376,62 @@ func (s *Store) modelConsolidationsWithRetention(ctx context.Context, m Memory, 
 		retention = "keep"
 		retentionReason = ""
 	}
-	return out, mh, parsed.Mentions, retention, retentionReason, nil
+	return out, mh, mentions, retention, retentionReason, nil
+}
+
+func (s *Store) modelConsolidationsWithRetention(ctx context.Context, m Memory, allowExternal bool) ([]consolidationItem, *modelHandoff, []modelEntityMention, string, string, error) {
+	cfg := s.cfg.active.Load()
+	mode := cfg.Summary.Mode
+	if mode != "local" && !(mode == "external" && allowExternal) {
+		return nil, nil, nil, "", "", errors.New("自动提炼需要启用本地模型或在设置中开启外部自动整理")
+	}
+	sysPrompt, userPrompt, schema, ok := s.buildConsolidationPrompt(ctx, m)
+	if !ok {
+		return nil, nil, nil, "", "", nil
+	}
+
+	var answer struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	model := cfg.Summary
+	call := providerCall{store: s, config: cfg, provider: model}
+	if mode == "local" {
+		input := map[string]any{"model": model.Model, "format": schema, "think": false, "stream": false, "keep_alive": "2m", "options": map[string]any{"num_ctx": 4096, "num_predict": 680, "temperature": 0}, "messages": []map[string]string{
+			{"role": "system", "content": sysPrompt},
+			{"role": "user", "content": userPrompt},
+		}}
+		if err := call.request(ctx, "/api/chat", input, 0, &answer); err != nil {
+			return nil, nil, nil, "", "", err
+		}
+	} else {
+		input := map[string]any{
+			"model":           model.ExternalModel,
+			"stream":          false,
+			"temperature":     0,
+			"max_tokens":      760,
+			"response_format": map[string]string{"type": "json_object"},
+			"messages": []map[string]string{
+				{"role": "system", "content": sysPrompt},
+				{"role": "user", "content": userPrompt},
+			},
+		}
+		if err := call.request(ctx, "/chat/completions", input, 760, &answer); err != nil {
+			return nil, nil, nil, "", "", err
+		}
+	}
+
+	rawContent := answer.Message.Content
+	if len(answer.Choices) > 0 && strings.TrimSpace(answer.Choices[0].Message.Content) != "" {
+		rawContent = answer.Choices[0].Message.Content
+	}
+	return parseConsolidationPayload(m, rawContent)
 }
 
 // isProtectedManualInsight returns true when an insight is locked or was
@@ -663,12 +689,7 @@ type modelInsightEntity struct {
 // modelEntityExtraction performs lightweight entity/thread discovery for a memory
 // that already has structured insights, without creating or modifying insights,
 // handoffs, or retention flags.
-func (s *Store) modelEntityExtraction(ctx context.Context, m Memory, activeInsights []Insight, allowExternal bool) ([]modelEntityMention, []modelInsightEntity, error) {
-	cfg := s.cfg.active.Load()
-	mode := cfg.Summary.Mode
-	if mode != "local" && !(mode == "external" && allowExternal) {
-		return nil, nil, errors.New("模型补抽线索需要启用本地模型或在设置中开启外部自动整理")
-	}
+func buildEntityExtractionPrompt(m Memory, activeInsights []Insight) (string, string, map[string]any, bool) {
 	var lines []string
 	size := 0
 	for i := len(m.Messages) - 1; i >= 0 && len(lines) < 14; i-- {
@@ -684,7 +705,7 @@ func (s *Store) modelEntityExtraction(ctx context.Context, m Memory, activeInsig
 		size += len(raw)
 	}
 	if len(lines) == 0 {
-		return nil, nil, nil
+		return "", "", nil, false
 	}
 	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
 		lines[i], lines[j] = lines[j], lines[i]
@@ -753,6 +774,37 @@ func (s *Store) modelEntityExtraction(ctx context.Context, m Memory, activeInsig
 			"insight_entities": insightEntitiesSchema,
 		},
 	}
+	return sysPrompt, userPrompt.String(), schema, true
+}
+
+func parseEntityExtractionPayload(rawContent string) ([]modelEntityMention, []modelInsightEntity, error) {
+	rawContent = cleanModelJSON(rawContent)
+	var parsed struct {
+		Mentions        []modelEntityMention `json:"mentions"`
+		InsightEntities []modelInsightEntity `json:"insight_entities"`
+	}
+	if json.Unmarshal([]byte(rawContent), &parsed) != nil {
+		return nil, nil, errors.New("线索抽取返回格式有误")
+	}
+	if len(parsed.Mentions) > 3 {
+		parsed.Mentions = parsed.Mentions[:3]
+	}
+	if len(parsed.InsightEntities) > 12 {
+		parsed.InsightEntities = parsed.InsightEntities[:12]
+	}
+	return parsed.Mentions, parsed.InsightEntities, nil
+}
+
+func (s *Store) modelEntityExtraction(ctx context.Context, m Memory, activeInsights []Insight, allowExternal bool) ([]modelEntityMention, []modelInsightEntity, error) {
+	cfg := s.cfg.active.Load()
+	mode := cfg.Summary.Mode
+	if mode != "local" && !(mode == "external" && allowExternal) {
+		return nil, nil, errors.New("模型补抽线索需要启用本地模型或在设置中开启外部自动整理")
+	}
+	sysPrompt, userPrompt, schema, ok := buildEntityExtractionPrompt(m, activeInsights)
+	if !ok {
+		return nil, nil, nil
+	}
 
 	var answer struct {
 		Message struct {
@@ -769,7 +821,7 @@ func (s *Store) modelEntityExtraction(ctx context.Context, m Memory, activeInsig
 	if mode == "local" {
 		input := map[string]any{"model": model.Model, "format": schema, "think": false, "stream": false, "keep_alive": "2m", "options": map[string]any{"num_ctx": 4096, "num_predict": 360, "temperature": 0}, "messages": []map[string]string{
 			{"role": "system", "content": sysPrompt},
-			{"role": "user", "content": userPrompt.String()},
+			{"role": "user", "content": userPrompt},
 		}}
 		if err := call.request(ctx, "/api/chat", input, 0, &answer); err != nil {
 			return nil, nil, err
@@ -783,7 +835,7 @@ func (s *Store) modelEntityExtraction(ctx context.Context, m Memory, activeInsig
 			"response_format": map[string]string{"type": "json_object"},
 			"messages": []map[string]string{
 				{"role": "system", "content": sysPrompt},
-				{"role": "user", "content": userPrompt.String()},
+				{"role": "user", "content": userPrompt},
 			},
 		}
 		if err := call.request(ctx, "/chat/completions", input, 420, &answer); err != nil {
@@ -795,30 +847,95 @@ func (s *Store) modelEntityExtraction(ctx context.Context, m Memory, activeInsig
 	if len(answer.Choices) > 0 && strings.TrimSpace(answer.Choices[0].Message.Content) != "" {
 		rawContent = answer.Choices[0].Message.Content
 	}
-	if pos := strings.LastIndex(rawContent, "</think>"); pos >= 0 {
-		rawContent = rawContent[pos+len("</think>"):]
+	return parseEntityExtractionPayload(rawContent)
+}
+
+func (s *Store) applyEntityExtractionTx(tx *sql.Tx, m Memory, hash string, activeIns []Insight, mentions []modelEntityMention, insEntities []modelInsightEntity) error {
+	var valid bool
+	if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM knowledge_jobs j JOIN memories m ON j.memory=m.id WHERE j.memory=? AND j.digest=? AND m.digest=j.digest AND m.archived=0)`, m.ID, hash).Scan(&valid); e != nil || !valid {
+		return e
 	}
-	rawContent = strings.TrimSpace(rawContent)
-	if strings.HasPrefix(rawContent, "```") {
-		if _, rest, ok := strings.Cut(rawContent, "\n"); ok {
-			rawContent = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "```"))
+	byID := map[string]Insight{}
+	for _, f := range activeIns {
+		byID[f.ID] = f
+	}
+	if len(mentions) > 0 {
+		if err := applyModelMentionsTx(tx, m, mentions); err != nil {
+			return err
 		}
 	}
+	for _, ie := range insEntities {
+		entName := strings.TrimSpace(ie.Entity)
+		f, ok := byID[strings.TrimSpace(ie.InsightID)]
+		if !ok || entName == "" {
+			continue
+		}
+		if f.Start < 0 || f.End < f.Start || f.End >= len(m.Messages) {
+			continue
+		}
+		_ = linkSingleInsightToEntities(tx, m, f.ID, InsightInput{
+			Type:      f.Type,
+			Topic:     f.Topic,
+			Statement: f.Statement,
+			Start:     f.Start,
+			End:       f.End,
+			Scope:     f.Scope,
+		}, entName)
+	}
+	if err := deriveEntities(tx, &m); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE memories SET entities_digest=? WHERE id=?", hash, m.ID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM knowledge_jobs WHERE memory=? AND digest=?", m.ID, hash)
+	return err
+}
 
-	var parsed struct {
-		Mentions        []modelEntityMention `json:"mentions"`
-		InsightEntities []modelInsightEntity `json:"insight_entities"`
+func (s *Store) applyConsolidationTx(tx *sql.Tx, m Memory, hash string, items []consolidationItem, mh *modelHandoff, mentions []modelEntityMention, retention, retentionReason string, autonomous bool) error {
+	var valid bool
+	if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM knowledge_jobs j JOIN memories m ON j.memory=m.id WHERE j.memory=? AND j.digest=? AND m.digest=j.digest AND m.archived=0)`, m.ID, hash).Scan(&valid); e != nil || !valid {
+		return e
 	}
-	if json.Unmarshal([]byte(rawContent), &parsed) != nil {
-		return nil, nil, errors.New("线索抽取返回格式有误")
+	for _, item := range items {
+		if err := s.applyConsolidationItem(tx, m, item, autonomous); err != nil {
+			return err
+		}
 	}
-	return parsed.Mentions, parsed.InsightEntities, nil
+	if mh != nil {
+		if err := applyModelHandoff(tx, m, *mh); err != nil {
+			return err
+		}
+	}
+	if len(mentions) > 0 {
+		if err := applyModelMentionsTx(tx, m, mentions); err != nil {
+			return err
+		}
+	}
+	if err := deriveEntities(tx, &m); err != nil {
+		return err
+	}
+	if retention == "ephemeral" || retention == "keep" {
+		if len(items) > 0 {
+			retention = "keep"
+			retentionReason = ""
+		}
+		if _, err := tx.Exec(`UPDATE memories SET retention=?,retention_reason=?,retention_at=? WHERE id=? AND retention<>'pinned'`, retention, retentionReason, stamp(), m.ID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("UPDATE memories SET entities_digest=? WHERE id=?", hash, m.ID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM knowledge_jobs WHERE memory=? AND digest=?", m.ID, hash)
+	return err
 }
 
 func (s *Store) workKnowledge(ctx context.Context) error {
+	now := stamp()
 	var id, hash, jobMode string
 	err := s.db.QueryRowContext(ctx, `SELECT j.memory,j.digest,coalesce(nullif(j.mode,''),'full') FROM knowledge_jobs j JOIN memories m ON m.id=j.memory
- WHERE m.archived=0 AND j.tries<3 AND j.retry_at<=? ORDER BY j.rowid LIMIT 1`, stamp()).Scan(&id, &hash, &jobMode)
+ WHERE m.archived=0 AND j.tries<3 AND j.retry_at<=? AND (j.claimed_until='' OR j.claimed_until<=?) ORDER BY j.rowid LIMIT 1`, now, now).Scan(&id, &hash, &jobMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -836,52 +953,14 @@ func (s *Store) workKnowledge(ctx context.Context) error {
 		activeIns, _ := insights(s.db, `i.memory=? AND i.valid=1 AND i.status IN ('confirmed','inferred') ORDER BY i.locked DESC,(i.status='confirmed') DESC,i.saved DESC LIMIT 12`, id)
 		mentions, insEntities, err := s.modelEntityExtraction(ctx, m, activeIns, autonomous)
 		if err != nil {
-			_, e := s.db.ExecContext(ctx, `UPDATE knowledge_jobs SET tries=tries+1,retry_at=?,error='线索抽取未完成' WHERE memory=? AND digest=?`, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), id, hash)
+			_, e := s.db.ExecContext(ctx, `UPDATE knowledge_jobs SET tries=tries+1,retry_at=?,error='线索抽取未完成',claimed_by='',claimed_until='' WHERE memory=? AND digest=?`, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), id, hash)
 			return e
 		}
 		if s.metrics != nil {
 			s.metrics.consolidateRuns.Add(1)
 		}
-		byID := map[string]Insight{}
-		for _, f := range activeIns {
-			byID[f.ID] = f
-		}
 		err = s.transact(func(tx *sql.Tx) error {
-			var valid bool
-			if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM knowledge_jobs j JOIN memories m ON j.memory=m.id WHERE j.memory=? AND j.digest=? AND m.digest=j.digest AND m.archived=0)`, id, hash).Scan(&valid); e != nil || !valid {
-				return e
-			}
-			if len(mentions) > 0 {
-				if err := applyModelMentionsTx(tx, m, mentions); err != nil {
-					return err
-				}
-			}
-			for _, ie := range insEntities {
-				entName := strings.TrimSpace(ie.Entity)
-				f, ok := byID[strings.TrimSpace(ie.InsightID)]
-				if !ok || entName == "" {
-					continue
-				}
-				if f.Start < 0 || f.End < f.Start || f.End >= len(m.Messages) {
-					continue
-				}
-				_ = linkSingleInsightToEntities(tx, m, f.ID, InsightInput{
-					Type:      f.Type,
-					Topic:     f.Topic,
-					Statement: f.Statement,
-					Start:     f.Start,
-					End:       f.End,
-					Scope:     f.Scope,
-				}, entName)
-			}
-			if err := deriveEntities(tx, &m); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("UPDATE memories SET entities_digest=? WHERE id=?", hash, id); err != nil {
-				return err
-			}
-			_, err := tx.Exec("DELETE FROM knowledge_jobs WHERE memory=? AND digest=?", id, hash)
-			return err
+			return s.applyEntityExtractionTx(tx, m, hash, activeIns, mentions, insEntities)
 		})
 		if err == nil {
 			s.libraryRevision.Add(1)
@@ -891,49 +970,14 @@ func (s *Store) workKnowledge(ctx context.Context) error {
 
 	items, mh, mentions, retention, retentionReason, err := s.modelConsolidationsWithRetention(ctx, m, autonomous)
 	if err != nil {
-		_, e := s.db.ExecContext(ctx, `UPDATE knowledge_jobs SET tries=tries+1,retry_at=?,error='自动整理未完成' WHERE memory=? AND digest=?`, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), id, hash)
+		_, e := s.db.ExecContext(ctx, `UPDATE knowledge_jobs SET tries=tries+1,retry_at=?,error='自动整理未完成',claimed_by='',claimed_until='' WHERE memory=? AND digest=?`, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), id, hash)
 		return e
 	}
 	if s.metrics != nil {
 		s.metrics.consolidateRuns.Add(1)
 	}
 	err = s.transact(func(tx *sql.Tx) error {
-		var valid bool
-		if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM knowledge_jobs j JOIN memories m ON j.memory=m.id WHERE j.memory=? AND j.digest=? AND m.digest=j.digest AND m.archived=0)`, id, hash).Scan(&valid); e != nil || !valid {
-			return e
-		}
-		for _, item := range items {
-			if err := s.applyConsolidationItem(tx, m, item, autonomous); err != nil {
-				return err
-			}
-		}
-		if mh != nil {
-			if err := applyModelHandoff(tx, m, *mh); err != nil {
-				return err
-			}
-		}
-		if len(mentions) > 0 {
-			if err := applyModelMentionsTx(tx, m, mentions); err != nil {
-				return err
-			}
-		}
-		if err := deriveEntities(tx, &m); err != nil {
-			return err
-		}
-		if retention == "ephemeral" || retention == "keep" {
-			if len(items) > 0 {
-				retention = "keep"
-				retentionReason = ""
-			}
-			if _, err := tx.Exec(`UPDATE memories SET retention=?,retention_reason=?,retention_at=? WHERE id=? AND retention<>'pinned'`, retention, retentionReason, stamp(), id); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec("UPDATE memories SET entities_digest=? WHERE id=?", hash, id); err != nil {
-			return err
-		}
-		_, err := tx.Exec("DELETE FROM knowledge_jobs WHERE memory=? AND digest=?", id, hash)
-		return err
+		return s.applyConsolidationTx(tx, m, hash, items, mh, mentions, retention, retentionReason, autonomous)
 	})
 	if err == nil {
 		s.libraryRevision.Add(1)

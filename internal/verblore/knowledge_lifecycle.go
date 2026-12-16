@@ -309,6 +309,7 @@ type MemoryHealth struct {
 	ColdDemoted       int64  `json:"cold_demoted"`
 	AutoArchived      int64  `json:"auto_archived"`
 	BackupStatus
+	Worker WorkerStatus `json:"worker"`
 }
 
 func (s *Store) memoryHealth(ctx context.Context) (MemoryHealth, error) {
@@ -361,6 +362,7 @@ func (s *Store) memoryHealth(ctx context.Context) (MemoryHealth, error) {
 		h.AutoArchived = s.metrics.autoArchived.Load()
 	}
 	h.BackupStatus = s.backupStatus()
+	h.Worker = s.workerStatus(ctx)
 	return h, nil
 }
 

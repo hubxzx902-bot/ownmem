@@ -102,7 +102,7 @@ function quickstart(client) {
   const oneLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}${extra}`;
   const bothLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client all${extra}`;
   const backfill = `verblore -sync -sync-once -mcp-client ${platform} ${isRemote ? `-server ${location.origin}` : `-port ${location.port || '17836'}`} -workspace /你的项目绝对路径`;
-  return `# 1) 在新电脑终端粘贴执行（自动下载 verblore、浏览器授权并配置全局 MCP 与 Stop Hook）
+  return `# 1) 在新电脑终端粘贴执行（自动下载 verblore、浏览器授权、配置全局 MCP 与 Stop Hook，并自动启用本机 CLI 整理 Worker，兼容 codex 与 agy）
 ${oneLiner}
 
 # 如需同时配置 Codex 与 Antigravity，改用：

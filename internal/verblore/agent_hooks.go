@@ -151,6 +151,9 @@ func localHook(input HookInput, kind, workspace string, port int) any {
 
 func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	empty := struct{}{}
+	if os.Getenv(workerSubprocessEnv) == "1" {
+		return empty
+	}
 	client := "Codex"
 	if kind == "antigravity" {
 		client = "Antigravity"
@@ -277,6 +280,9 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 // Global hooks write only a pointer to the private service directory.
 // Project inference and transcript validation run in the background.
 func globalStop(in HookInput, kind, data string) {
+	if os.Getenv(workerSubprocessEnv) == "1" {
+		return
+	}
 	ev := SpoolEvent{Root: in.Root, Client: "Codex", Session: in.Session, File: in.File}
 	switch kind {
 	case "codex":

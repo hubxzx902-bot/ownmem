@@ -159,9 +159,13 @@ func hasRefreshTokenPrefix(raw string) bool {
 	return strings.HasPrefix(raw, "sk-verblore-rt-") || strings.HasPrefix(raw, "sk-ownmem-rt-")
 }
 
+func isWorkerEndpoint(path string) bool {
+	return path == "/api/knowledge/worker/claim" || path == "/api/knowledge/worker/complete" || path == "/api/knowledge/worker/fail"
+}
+
 func (a *mcpAuthorization) authorized(r *http.Request) bool {
 	path := r.URL.Path
-	if r.Method != http.MethodPost || (!mcpResource(path) && path != "/api/hooks/context" && path != "/api/sync/session") {
+	if r.Method != http.MethodPost || (!mcpResource(path) && path != "/api/hooks/context" && path != "/api/sync/session" && path != "/api/resume" && !isWorkerEndpoint(path)) {
 		return false
 	}
 	raw := bearerToken(r)
@@ -177,7 +181,7 @@ func (a *mcpAuthorization) authorized(r *http.Request) bool {
 			continue
 		}
 		origin := requestOriginFor(r, a.publicOrigin, a.publicHost)
-		if path == "/api/hooks/context" || path == "/api/sync/session" {
+		if path == "/api/hooks/context" || path == "/api/sync/session" || path == "/api/resume" || isWorkerEndpoint(path) {
 			if !hasScope(g.Scope, "hooks") || (g.Resource != origin+"/mcp" && g.Resource != origin+"/mcp/antigravity") {
 				return false
 			}

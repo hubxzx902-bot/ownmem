@@ -207,6 +207,9 @@ func scanConversation(ctx context.Context, event SpoolEvent, file string, starte
 	if len(direct) == 0 {
 		return nil, errors.New("没有可归档的自然语言消息")
 	}
+	if isWorkerTranscript(direct) {
+		return nil, errors.New("内部整理任务，没有可归档的对话")
+	}
 	return direct, nil
 }
 
@@ -384,7 +387,7 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 			return err
 		}
 		if w.Extract {
-			return queueKnowledge(tx, m.ID)
+			return queueKnowledgeDelayed(tx, m.ID, syncDebounceForMemory(m, time.Now().UTC()))
 		}
 		return nil
 	})

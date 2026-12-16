@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -415,26 +416,82 @@ func (s *Store) review(id string, r Review) error {
 		return err
 	})
 }
+const defaultSyncExtractDebounce = 5 * time.Minute
+
+var syncExtractDebounce = defaultSyncExtractDebounce
+
 func queueKnowledge(tx *sql.Tx, id string) error {
-	_, err := tx.Exec(`INSERT OR REPLACE INTO knowledge_jobs(memory,digest,mode) SELECT id,digest,'full' FROM memories WHERE id=? AND archived=0`, id)
+	return queueKnowledgeDelayed(tx, id, 0)
+}
+
+func queueKnowledgeDelayed(tx *sql.Tx, id string, delay time.Duration) error {
+	retryAt := ""
+	if delay > 0 {
+		retryAt = time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
+	}
+	_, err := tx.Exec(`INSERT OR REPLACE INTO knowledge_jobs(memory,digest,tries,retry_at,error,mode,claimed_by,claimed_until)
+ SELECT id,digest,0,?,'','full','','' FROM memories WHERE id=? AND archived=0`, retryAt, id)
 	return err
 }
 
+// syncDebounceForMemory defers consolidation for actively updating conversations
+// while allowing historical/already-quiet synced conversations to run immediately.
+func syncDebounceForMemory(m Memory, now time.Time) time.Duration {
+	if syncExtractDebounce <= 0 {
+		return 0
+	}
+	var latest time.Time
+	if len(m.Messages) > 0 {
+		if ts, ok := parseMemoryTime(m.Messages[len(m.Messages)-1].At); ok {
+			latest = ts
+		}
+	}
+	if latest.IsZero() && m.revision > 0 {
+		sec := int64(m.revision)
+		nsec := int64((m.revision - float64(sec)) * 1e9)
+		latest = time.Unix(sec, nsec).UTC()
+	}
+	if latest.IsZero() {
+		if ts, ok := parseMemoryTime(m.At); ok {
+			latest = ts
+		}
+	}
+	if !latest.IsZero() && now.Sub(latest) >= syncExtractDebounce {
+		return 0
+	}
+	return syncExtractDebounce
+}
+
+func parseMemoryTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
 func queueKnowledgeEntities(tx *sql.Tx, id string) error {
-	_, err := tx.Exec(`INSERT INTO knowledge_jobs(memory,digest,mode)
- SELECT id,digest,'entities' FROM memories WHERE id=? AND archived=0
+	_, err := tx.Exec(`INSERT INTO knowledge_jobs(memory,digest,mode,claimed_by,claimed_until)
+ SELECT id,digest,'entities','','' FROM memories WHERE id=? AND archived=0
  ON CONFLICT(memory) DO UPDATE SET
   digest=excluded.digest,
   mode=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN 'full' ELSE 'entities' END,
   tries=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.tries ELSE 0 END,
   retry_at=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.retry_at ELSE '' END,
-  error=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.error ELSE '' END`, id)
+  error=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.error ELSE '' END,
+  claimed_by=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.claimed_by ELSE '' END,
+  claimed_until=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.claimed_until ELSE '' END`, id)
 	return err
 }
 
 func (s *Store) autoExtractEnabled() bool {
 	cfg := s.cfg.active.Load()
-	return cfg != nil && cfg.AutoConsolidate && (cfg.Summary.Mode == "local" || cfg.Summary.Mode == "external")
+	return cfg != nil && cfg.AutoConsolidate && (cfg.Summary.Mode == "local" || cfg.Summary.Mode == "external" || cfg.Summary.Mode == "worker")
 }
 
 func projectExtractDisabledTx(tx *sql.Tx, project string) bool {
