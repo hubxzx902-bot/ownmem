@@ -59,6 +59,7 @@ function openEntryMenu(id, anchor) {
   pop.innerHTML =
     item('favorite', 'Star', h.favorite ? '取消收藏' : '收藏') +
     item('edit', 'Pencil', '编辑标题、项目与标签') +
+    item('move', 'FolderOpen', '迁移到其他项目') +
     (!h.archived ? item('derive', 'BookMarked', '提取结构化记忆') : '') +
     (!h.archived ? item('summary', 'Sparkles', '提炼要点') : '') +
     item('link', 'Link2', '复制本地链接') +
@@ -412,6 +413,19 @@ async function perform(btn) {
       );
       return;
     }
+    case 'batch-move': {
+      const ids = [...st.selectedIds];
+      if (!ids.length) return;
+      return showDialog('batch-move', {
+        browse,
+        afterChange,
+        ids,
+        onDone: () => {
+          st.batchMode = false;
+          st.selectedIds.clear();
+        },
+      });
+    }
     case 'batch-delete': {
       const ids = [...st.selectedIds];
       if (!ids.length) return;
@@ -448,6 +462,7 @@ async function perform(btn) {
       if (op === 'remove') return showDialog('remove', { browse, afterChange, memory: h });
       if (op === 'link') return copyText(location.origin + '/#' + id);
       if (op === 'favorite') return toggleFavoriteById(id);
+      if (op === 'move') return showDialog('move', { browse, afterChange, memory: h });
       if (op === 'summary') return showDialog('summary', { browse, afterChange, memory: h });
       if (op === 'derive') {
         const settings = await api('settings');

@@ -549,14 +549,24 @@ func (s *Store) remove(id string) error {
 }
 
 type BatchMemoryRequest struct {
-	Action string   `json:"action"` // archive, unarchive, delete
-	IDs    []string `json:"ids"`
+	Action  string   `json:"action"` // archive, unarchive, delete, move
+	IDs     []string `json:"ids"`
+	Project string   `json:"project,omitempty"`
 }
 
 func (s *Store) batchMemories(req BatchMemoryRequest) (int, error) {
 	act := strings.ToLower(strings.TrimSpace(req.Action))
-	if act != "archive" && act != "unarchive" && act != "delete" {
-		return 0, errors.New("批量操作必须为 archive、unarchive 或 delete")
+	if act != "archive" && act != "unarchive" && act != "delete" && act != "move" {
+		return 0, errors.New("批量操作必须为 archive、unarchive、delete 或 move")
+	}
+	targetProject := strings.TrimSpace(req.Project)
+	if act == "move" {
+		if targetProject == "" {
+			targetProject = defaultProject
+		}
+		if utf8.RuneCountInString(targetProject) > 60 {
+			return 0, errors.New("项目名不能超过 60 字")
+		}
 	}
 	seen := make(map[string]bool, len(req.IDs))
 	ids := make([]string, 0, len(req.IDs))
@@ -581,6 +591,25 @@ func (s *Store) batchMemories(req BatchMemoryRequest) (int, error) {
 				res, err = tx.Exec("UPDATE memories SET archived=1,auto_archived=0 WHERE id=? AND archived=0", id)
 			case "unarchive":
 				res, err = tx.Exec("UPDATE memories SET archived=0,auto_archived=0,retention='pinned',retention_reason='' WHERE id=? AND archived=1", id)
+			case "move":
+				m, readErr := readMemory(tx, id)
+				if errors.Is(readErr, sql.ErrNoRows) {
+					continue
+				}
+				if readErr != nil {
+					return readErr
+				}
+				if m.Project == targetProject {
+					continue
+				}
+				m.Project = targetProject
+				res, err = tx.Exec("UPDATE memories SET project=? WHERE id=?", targetProject, id)
+				if err != nil {
+					return err
+				}
+				if err = reindex(tx, &m); err != nil {
+					return err
+				}
 			case "delete":
 				var exists bool
 				if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?)", id).Scan(&exists); err != nil {

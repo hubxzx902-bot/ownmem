@@ -458,6 +458,7 @@ export function drawBatchBar() {
   bar.innerHTML = `<span class="batch-count">已选 <b>${n}</b> 条</span>
     <span class="flex"></span>
     <button type="button" class="btn small" data-action="batch-select-all">${allChecked ? '取消全选' : '全选'}</button>
+    <button type="button" class="btn small" data-action="batch-move" ${n ? '' : 'disabled'}>迁移</button>
     <button type="button" class="btn small" data-action="batch-archive" ${n ? '' : 'disabled'}>${inArchive ? '移出归档' : '归档'}</button>
     <button type="button" class="btn small danger" data-action="batch-delete" ${n ? '' : 'disabled'}>删除</button>
     <button type="button" class="btn small" data-action="batch-toggle">完成</button>`;

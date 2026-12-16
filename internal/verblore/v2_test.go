@@ -775,13 +775,27 @@ func TestBatchMemoriesAndPurgeAutoArchived(t *testing.T) {
 		t.Fatalf("expected tombstone for purged auto-archived memory %s", r1.ID)
 	}
 
-	// Batch unarchive r3 -> pinned, batch delete r2 -> deleted + tombstoned.
+	// Batch unarchive r3 -> pinned, batch move r3 to another project, batch delete r2 -> deleted + tombstoned.
 	if n, err = s.batchMemories(BatchMemoryRequest{Action: "unarchive", IDs: []string{r3.ID}}); err != nil || n != 1 {
 		t.Fatalf("batch unarchive affected=%d err=%v", n, err)
 	}
 	m3, _ := readMemory(s.db, r3.ID)
 	if m3.Archived || m3.Retention != "pinned" {
 		t.Fatalf("expected r3 pinned after batch unarchive, got %+v", m3)
+	}
+	if n, err = s.batchMemories(BatchMemoryRequest{Action: "move", IDs: []string{r3.ID}, Project: "新投资研究"}); err != nil || n != 1 {
+		t.Fatalf("batch move affected=%d err=%v", n, err)
+	}
+	m3, _ = readMemory(s.db, r3.ID)
+	if m3.Project != "新投资研究" {
+		t.Fatalf("expected r3 moved to 新投资研究, got %+v", m3)
+	}
+	if got := query(t, s, Filter{Project: "新投资研究"}); got.Total != 1 || got.Hits[0].ID != r3.ID {
+		t.Fatalf("moved memory not indexed in new project: %+v", got)
+	}
+	// Moving again to the same project is a no-op.
+	if n, err = s.batchMemories(BatchMemoryRequest{Action: "move", IDs: []string{r3.ID}, Project: "新投资研究"}); err != nil || n != 0 {
+		t.Fatalf("same-project move affected=%d err=%v", n, err)
 	}
 	if n, err = s.batchMemories(BatchMemoryRequest{Action: "delete", IDs: []string{r2.ID}}); err != nil || n != 1 {
 		t.Fatalf("batch delete affected=%d err=%v", n, err)

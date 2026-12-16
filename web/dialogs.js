@@ -305,6 +305,7 @@ export async function showDialog(type, actions) {
       frame(
         '记忆操作',
         choice('edit', 'Pencil', '编辑标题、项目与标签') +
+          choice('move', 'FolderOpen', '迁移到其他项目') +
           (!m.archived ? choice('derive', 'BookMarked', '提取结构化记忆') : '') +
           (!m.archived ? choice('summary', 'Sparkles', m.summary ? '重新提炼要点' : '提炼要点') : '') +
           (m.summary ? choice('unsummarize', 'X', '移除要点') : '') +
@@ -377,6 +378,44 @@ export async function showDialog(type, actions) {
         const copyBtn = $('#file-copy-text');
         if (copyBtn) copyBtn.onclick = () => copyText(rawText);
       }
+      break;
+    }
+    case 'move':
+    case 'batch-move': {
+      const isBatch = type === 'batch-move';
+      const ids = actions.ids || [];
+      if (isBatch && !ids.length) return;
+      const currentProject = isBatch ? '' : m?.project || '未分类';
+      const known = Object.keys(f?.projects || {});
+      const list = [...new Set([...known, '未分类'])];
+      const preferred = list.find((p) => p !== currentProject) || '';
+      const opts =
+        list
+          .map(
+            (p) =>
+              `<option value="${esc(p)}" ${p === preferred ? 'selected' : ''}>${esc(p)}${p === currentProject ? '（当前）' : ''}${f?.projects?.[p] ? ' · ' + f.projects[p] + ' 条' : ''}</option>`,
+          )
+          .join('') + `<option value="" data-new ${!preferred ? 'selected' : ''}>＋ 新建项目</option>`;
+      const desc = isBatch
+        ? `<p class="help">将已选的 <b>${ids.length}</b> 条记忆（含关联的结构化结论与交接记录）迁移到目标项目。</p>`
+        : `<p class="help">将「${esc(m.title)}」从「<b>${esc(currentProject)}</b>」迁移到目标项目。</p>`;
+      frame(
+        isBatch ? `迁移已选 ${ids.length} 条记忆` : '迁移到其他项目',
+        `${desc}<label>目标项目<select name="project" id="move-project">${opts}</select></label>
+        <label id="move-new-wrap" hidden>新项目名称<input id="move-new-project" maxlength="60" placeholder="输入项目名称"></label>${footer('确认迁移')}`,
+        true,
+      );
+      const sel = $('#move-project');
+      const wrap = $('#move-new-wrap');
+      const input = $('#move-new-project');
+      const syncNew = () => {
+        const isNew = Boolean(sel.selectedOptions[0]?.hasAttribute('data-new'));
+        wrap.hidden = !isNew;
+        input.required = isNew;
+        if (isNew) input.focus();
+      };
+      sel.onchange = syncNew;
+      syncNew();
       break;
     }
     case 'remove':
@@ -558,6 +597,39 @@ export async function showDialog(type, actions) {
         if (!actions.memory || m.id === st.active) await actions.afterChange(m.id, true);
         else await actions.afterChange(st.active || null);
         notify('修改已保存');
+      } else if (type === 'move') {
+        const sel = $('#move-project');
+        const target = sel.selectedOptions[0]?.hasAttribute('data-new')
+          ? $('#move-new-project').value.trim()
+          : (payload.project || '').trim();
+        if (!target) throw Error('请输入目标项目名称');
+        if (target === (m.project || '未分类')) throw Error('请选择其他目标项目');
+        const prevProject = m.project || '未分类';
+        await api('memories/' + m.id, 'PATCH', { project: target });
+        dialog.close();
+        const movedOutActive = m.id === st.active && st.filter.project && st.filter.project !== target;
+        await actions.afterChange(movedOutActive ? null : st.active || null);
+        notify(`已迁移到「${target}」`, {
+          label: '撤销',
+          onClick: async () => {
+            await api('memories/' + encodeURIComponent(m.id), 'PATCH', { project: prevProject });
+            await actions.afterChange(st.active || null);
+            notify(`已迁回「${prevProject}」`);
+          },
+        });
+      } else if (type === 'batch-move') {
+        const ids = actions.ids || [];
+        const sel = $('#move-project');
+        const target = sel.selectedOptions[0]?.hasAttribute('data-new')
+          ? $('#move-new-project').value.trim()
+          : (payload.project || '').trim();
+        if (!target) throw Error('请输入目标项目名称');
+        const res = await api('memories/batch', 'POST', { action: 'move', ids, project: target });
+        dialog.close();
+        if (actions.onDone) actions.onDone();
+        const movedOutActive = st.active && ids.includes(st.active) && st.filter.project && st.filter.project !== target;
+        await actions.afterChange(movedOutActive ? null : st.active || null);
+        notify(`已迁移 ${res.affected} 条记忆到「${target}」`);
       } else if (type === 'remove') {
         await api('memories/' + m.id, 'DELETE');
         dialog.close();

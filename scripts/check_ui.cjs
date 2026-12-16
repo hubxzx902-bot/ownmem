@@ -900,18 +900,41 @@ async function test(url,keyFile) {
     // Undo via toast button restores immediately.
     await p.locator('#notice .notice-undo').click();
     await p.locator('.entry').filter({ hasText: '快捷归档验证条目' }).waitFor();
-    // Open floating popover menu on a row and toggle favorite + edit without opening the row first.
+    // Open floating popover menu on a row and toggle favorite + move to another project + undo without opening the row first.
     const row2 = p.locator('.entry').filter({ hasText: '菜单与批量清理条目' }).first();
     await row2.hover();
     await row2.locator('[data-action=entry-menu]').click();
     await p.locator('#entry-popover:not([hidden])').waitFor();
     await p.locator('#entry-popover [data-op=favorite]').click();
     await p.locator('#notice').filter({ hasText: '已收藏' }).waitFor();
-    // Batch select & batch delete both rows.
+    await row2.hover();
+    await row2.locator('[data-action=entry-menu]').click();
+    await p.locator('#entry-popover [data-op=move]').click();
+    await p.locator('#modal').filter({ hasText: '迁移到其他项目' }).waitFor();
+    await p.locator('#move-project').selectOption({ label: '＋ 新建项目' });
+    await p.locator('#move-new-project').fill('MovedDest');
+    await submit();
+    await waitMain();
+    await p.locator('#notice').filter({ hasText: '已迁移到「MovedDest」' }).waitFor();
+    await row2.waitFor({ state: 'detached' });
+    await p.locator('#notice .notice-undo').click();
+    await p.locator('.entry').filter({ hasText: '菜单与批量清理条目' }).waitFor();
+    // Batch select & batch move both rows to MovedDest, then batch delete them there.
     await p.locator('[data-action=batch-toggle]').click();
     await p.locator('#batch-bar:not([hidden])').waitFor();
     await p.locator('[data-action=batch-select-all]').click();
     await p.locator('#batch-bar').filter({ hasText: '已选 2 条' }).waitFor();
+    await p.locator('[data-action=batch-move]').click();
+    await p.locator('#modal').filter({ hasText: '迁移已选 2 条记忆' }).waitFor();
+    await p.locator('#move-project').selectOption({ label: '＋ 新建项目' });
+    await p.locator('#move-new-project').fill('MovedDest');
+    await submit();
+    await waitMain();
+    await p.locator('#notice').filter({ hasText: '已迁移 2 条记忆到「MovedDest」' }).waitFor();
+    await p.locator('#groups [data-action=project]').filter({ hasText: 'MovedDest' }).click();
+    await p.locator('.entry').nth(1).waitFor();
+    await p.locator('[data-action=batch-toggle]').click();
+    await p.locator('[data-action=batch-select-all]').click();
     await p.locator('[data-action=batch-delete]').click();
     await p.locator('#modal').filter({ hasText: '删除已选 2 条记忆' }).waitFor();
     await submit();
