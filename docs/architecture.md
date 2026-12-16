@@ -93,9 +93,10 @@ ownmem/
 | 文件 | 职责 |
 | --- | --- |
 | [knowledge_core.go](../internal/ownmem/knowledge_core.go) | 结构化结论（`insights` 表）创建、核对（confirm/reject/lock/unlock）、显式修订、锚点校验与 `knowledge_jobs` 队列 |
-| [knowledge_derive.go](../internal/ownmem/knowledge_derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），读取项目现有活跃结论与新对话比对，支持本地 Ollama 与受预算约束的外部 `/chat/completions` API，执行 `ADD / REINFORCE / SUPERSEDE / NOOP` |
+| [knowledge_derive.go](../internal/ownmem/knowledge_derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），读取项目现有活跃结论与新对话比对，支持本地 Ollama 与受预算约束的外部 `/chat/completions` API，执行 `ADD / REINFORCE / SUPERSEDE / NOOP`，并在同次调用中标注跨端 `scope="global"` 偏好与精炼 `handoffs` 热交接摘要 |
+| [knowledge_handoff.go](../internal/ownmem/knowledge_handoff.go) | Schema v7 迁移（`initV7`）、跨端热交接层（`handoffs` 表：写入 0 ms 规则生成 + 复用 `parts` 向量键 + 后台模型精炼）、Hook/MCP/扩展热交接检索排序、手动移出（dismiss）与高重合项目别名自动建议 |
 | [knowledge_lifecycle.go](../internal/ownmem/knowledge_lifecycle.go) | Schema v6 迁移（`initV6`）、6 小时定时维护协程（`lifecycleLoop`：`compact` 冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、记忆健康度指标（`memoryHealth`）与 `insight_events` 一键回滚 |
-| [knowledge_projects.go](../internal/ownmem/knowledge_projects.go)、[knowledge_project_match.go](../internal/ownmem/knowledge_project_match.go)、[knowledge_workspace.go](../internal/ownmem/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、召回自动路由（显式提及/`未分类`/可选 `autoRouteProject` 跨项目高置信命中并标注 `[项目名]`）、项目概览聚合与项目 L0 简报（`project_briefs`） |
+| [knowledge_projects.go](../internal/ownmem/knowledge_projects.go)、[knowledge_project_match.go](../internal/ownmem/knowledge_project_match.go)、[knowledge_workspace.go](../internal/ownmem/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、跨端 `scope="global"` 通用偏好/事实/目标共享、默认启用的 `autoRouteProject` 跨项目软路由（高置信命中标注 `[项目名]`）、项目概览聚合与近期交接（`recent_handoffs`）及项目 L0 简报（`project_briefs`） |
 | [knowledge_discussions.go](../internal/ownmem/knowledge_discussions.go)、[knowledge_library.go](../internal/ownmem/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
 | [agent_mcp.go](../internal/ownmem/agent_mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_save` |
 | [agent_hooks.go](../internal/ownmem/agent_hooks.go)、[agent_client.go](../internal/ownmem/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS，含项目级与全局远程召回/Stop 异步队列直推）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回（远程超时 1800ms，fail-open）、Stop 指针落盘与脱离父进程的短命 `-flush-spool` 推送 |
@@ -106,7 +107,7 @@ ownmem/
 
 ---
 
-## 4. 数据库模型（`PRAGMA user_version = 6`）
+## 4. 数据库模型（`PRAGMA user_version = 7`）
 
 所有升级均为幂等向前迁移，打开更高版本数据库时拒绝降级运行。
 
@@ -118,6 +119,7 @@ ownmem/
 | `versions` | 同一稳定 ID 历史版本与冲突副本 |
 | `blobs` + `asset_links` | 二进制附件内容寻址存储与引用计数回收（`clear_blob` 触发器） |
 | `insights` + `knowledge_jobs` + `insight_events` | 结构化结论（`confirmed`/`inferred`/`candidate`/`superseded`/`rejected`）、`locked`、`supersedes` 链、置信度/印证次数/过时标志/向量键、异步整理队列与可一键回滚的自动变更审计日志 |
+| `handoffs` | 跨端热交接层（外键级联删除）：记录近期对话的目标、已敲定要点、下一步与主题关键词；规则基线复用 `parts` 向量键（零额外向量成本），模型精炼后独立向量化供 Int8 语义接续 |
 | `project_briefs` | 按项目缓存的 L0 工作记忆简报 |
 | `sync_receipts` | 跨设备增量会话同步幂等回执表 |
 | `summaries` | 单条记忆摘要缓存（正文变更由 `invalidate_summary` 失效） |
@@ -168,11 +170,11 @@ Web /api/memories 或 MCP memory_search(mode=manual)
 ### 认证与访问控制
 - 认证文件独立存于 `<数据目录>/auth/`（`0700` / `0600`），不进入 SQLite 快照与设置接口。
 - 默认仅接受回环 Host（`127.0.0.1` / `localhost` / `::1`）与同源 Origin；显式传入 `-public-url https://<域名>` 时放行该唯一可信 HTTPS 域名、启用 `Secure` Cookie 并允许远程 HTTPS OAuth 回调（供 ChatGPT / Claude Remote MCP 接入）。
-- Chrome 扩展固定 ID（`afjolnojhgibafgadcmdmiikfepcdcdf`）仅放行 `/api/clip` 与 `/api/clip/search` 的 CORS 预检与 POST，且仍须携带有效 Bearer 凭据。
+- Chrome 扩展固定 ID（`afjolnojhgibafgadcmdmiikfepcdcdf`）仅放行 `/api/clip`、`/api/clip/search` 与 `/api/clip/handoffs` 的 CORS 预检与 POST，且仍须携带有效 Bearer 凭据。
 
 ### 接口分组
 - **认证与授权**：`GET /api/auth/status`、`POST /api/auth/{register,login,logout}`、`GET /.well-known/oauth-{protected-resource,authorization-server}`、`POST /oauth/{register,token}`、`GET/POST /api/auth/authorize`、`GET /api/auth/grants`、`DELETE /api/auth/grants/{id}`；另有仅限本机直连回环的容器健康检查端点 `GET /healthz`
-- **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`GET /api/attachments/{id}`、`GET /api/status`
-- **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/{preview,delete}`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
+- **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`POST /api/clip/handoffs`、`GET /api/attachments/{id}`、`GET /api/status`
+- **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/alias-suggestions/accept`、`POST /api/projects/{preview,delete}`、`GET /api/handoffs/recent`、`POST /api/handoffs/{id}/dismiss`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
 - **自动化、同步与设置**：`GET /api/overview`、`POST /api/recall`、`POST /api/hooks/context`、`POST /api/sync/session`、`GET/PUT /api/automation`、`POST /api/bindings`、`GET/PUT /api/settings`、`POST /api/settings/test`、`POST/DELETE /api/memories/{id}/summary`
 - **MCP 端点**：`POST /mcp` 及 `/mcp/{codex,claude,gemini,antigravity,deepseek,chatgpt,notebooklm,other}`

@@ -6,9 +6,11 @@ import {
   api,
   copyText,
   drawDoc,
+  drawHandoffs,
   drawList,
   drawNav,
   drawStatus,
+  formatHandoffBlock,
   ico,
   initial,
   notify,
@@ -93,7 +95,8 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
     const { project, view, source, tag, channel } = st.filter;
     const scope = new URLSearchParams({ project, view, source, tag, channel }).toString();
     const showOverview = !more && !focusLink && !prefer && projectScope();
-    const [data, options, topics, discussions] = await Promise.all([
+    const showHandoffs = !more && !st.filter.q && st.filter.view !== 'archive';
+    const [data, options, topics, discussions, handoffData] = await Promise.all([
       api('memories?' + p, 'GET', undefined, controller.signal),
       st.optionsScope === scope ? null : api('filters?' + scope, 'GET', undefined, controller.signal),
       showOverview
@@ -120,8 +123,27 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
             return [];
           })
         : [],
+      showHandoffs
+        ? api(
+            'handoffs/recent?limit=3&project=' + encodeURIComponent(project || ''),
+            'GET',
+            undefined,
+            controller.signal,
+          ).catch((err) => {
+            if (err.name === 'AbortError') throw err;
+            return null;
+          })
+        : null,
     ]);
     if (no !== searchNo) return;
+    if (handoffData) {
+      st.handoffs = handoffData.handoffs || [];
+      st.aliasSuggestions = handoffData.alias_suggestions || [];
+    } else if (!more) {
+      st.handoffs = [];
+      st.aliasSuggestions = [];
+    }
+    drawHandoffs();
     if (options) {
       st.options = options;
       st.optionsScope = scope;
@@ -246,6 +268,33 @@ async function perform(btn) {
       if (a === 'revise') return reviseFact(item, done);
       return reviewFact(item, btn.dataset.review, done);
     }
+    case 'copy-handoff': {
+      const h = (st.handoffs || []).find((x) => x.memory === id);
+      if (!h) return;
+      await copyText(formatHandoffBlock(h));
+      return;
+    }
+    case 'open-handoff':
+      if (id) await openDoc(id, 0, false, true);
+      return;
+    case 'dismiss-handoff':
+      if (!id) return;
+      await api('handoffs/' + encodeURIComponent(id) + '/dismiss', 'POST', {});
+      st.handoffs = (st.handoffs || []).filter((x) => x.memory !== id);
+      drawHandoffs();
+      notify('已从近期交接中移出');
+      return;
+    case 'accept-alias':
+      await api('projects/alias-suggestions/accept', 'POST', {
+        root: btn.dataset.root || '',
+        project: btn.dataset.project || '',
+        candidate: btn.dataset.candidate || '',
+      });
+      st.aliasSuggestions = (st.aliasSuggestions || []).filter((x) => x.candidate !== btn.dataset.candidate);
+      drawHandoffs();
+      await refresh();
+      notify(`已将「${btn.dataset.candidate}」合并为「${btn.dataset.project}」的别名`);
+      return;
     case 'copy-overview':
       return copyOverview();
     case 'library':

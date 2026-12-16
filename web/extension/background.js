@@ -179,9 +179,19 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg.type === 'suggest') {
-    apiPost('/api/clip/search', { query: msg.query, project: msg.project || '', mode: 'auto', limit: 3 }, { silent: true })
+    apiPost('/api/clip/search', { query: msg.query, project: msg.project || '', source: msg.source || '', mode: 'auto', limit: 3 }, { silent: true })
       .then((data) => reply({ matches: data?.matches || [] }))
       .catch(() => reply({ matches: [] }));
+    return true;
+  }
+  if (msg.type === 'recent_handoffs') {
+    apiPost(
+      '/api/clip/handoffs',
+      { exclude_source: msg.source || '', project: msg.project || '', window_hours: 12, limit: 2 },
+      { silent: true },
+    )
+      .then((data) => reply({ handoffs: data?.handoffs || [] }))
+      .catch(() => reply({ handoffs: [] }));
     return true;
   }
   if (msg.type === 'auto_sync') {

@@ -101,7 +101,7 @@ func (s *Store) loadSettings(path string, e *Engine) error {
 	} else {
 		local.Mode = "off"
 	}
-	c := Settings{Embedding: local, Summary: Provider{Mode: "local", Base: local.Base, Model: "qwen3:4b"}, Monthly: 10}
+	c := Settings{Embedding: local, Summary: Provider{Mode: "local", Base: local.Base, Model: "qwen3:4b"}, Monthly: 10, AutoRouteProject: true}
 	c.Reranker = RerankSettings{Mode: "off", Port: defaultRerankPort, TimeoutMS: defaultRerankTimeout}
 	data, err := os.ReadFile(filepath.Join(s.cfg.dir, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {

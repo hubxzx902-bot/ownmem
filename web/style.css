@@ -3209,6 +3209,123 @@ label.check {
   }
 }
 
+.handoff-strip {
+  margin: 0 12px 10px;
+  min-width: 0;
+}
+
+.handoff-box {
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--list);
+  overflow: hidden;
+}
+
+.handoff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  list-style: none;
+}
+
+.handoff-head::-webkit-details-marker {
+  display: none;
+}
+
+.handoff-count {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--sub);
+}
+
+.handoff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
+}
+
+.handoff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  min-width: 0;
+}
+
+.handoff-main {
+  min-width: 0;
+}
+
+.handoff-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--sub);
+  margin-bottom: 3px;
+  min-width: 0;
+}
+
+.handoff-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.handoff-body {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+
+.handoff-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.handoff-ops .btn.small {
+  padding: 3px 8px;
+  font-size: 11.5px;
+  min-height: 26px;
+}
+
+.handoff-ops .icon.small {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+}
+
+.alias-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px dashed var(--rule);
+  font-size: 12px;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

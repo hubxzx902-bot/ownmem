@@ -46,13 +46,14 @@ type OverviewInput struct {
 	IncludeDiscussions bool   `json:"include_discussions,omitempty" jsonschema:"仅在用户要求浏览项目相关讨论时开启。分组只供找原文，不能用作已确认结论。"`
 }
 type Overview struct {
-	Resolved    string        `json:"resolved_project,omitempty"`
-	Brief       string        `json:"brief,omitempty"`
-	Projects    []ProjectInfo `json:"projects"`
-	Tags        []string      `json:"tags"`
-	Context     []Evidence    `json:"context"`
-	Topics      []string      `json:"topics,omitempty"`
-	Discussions []Discussion  `json:"discussions,omitempty"`
+	Resolved       string        `json:"resolved_project,omitempty"`
+	Brief          string        `json:"brief,omitempty"`
+	Projects       []ProjectInfo `json:"projects"`
+	Tags           []string      `json:"tags"`
+	Context        []Evidence    `json:"context"`
+	RecentHandoffs []Handoff     `json:"recent_handoffs,omitempty"`
+	Topics         []string      `json:"topics,omitempty"`
+	Discussions    []Discussion  `json:"discussions,omitempty"`
 }
 
 // Group references at read time. A topic name alone never supersedes a decision.
@@ -348,6 +349,9 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 		}
 	}
 	if name == "" {
+		if hs, hErr := s.recentHandoffs(ctx, base, HandoffQuery{WindowHours: 24, Limit: 3}); hErr == nil && len(hs) > 0 {
+			out.RecentHandoffs = hs
+		}
 		return out, nil
 	}
 	family := s.projectFamily(name)
@@ -397,6 +401,9 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 	if bErr := s.db.QueryRowContext(ctx, "SELECT content FROM project_briefs WHERE project=?", name).Scan(&out.Brief); bErr != nil || out.Brief == "" {
 		out.Brief = formatBrief(name, briefFacts, 950)
 	}
+	if hs, hErr := s.recentHandoffs(ctx, base, HandoffQuery{Project: name, WindowHours: 24, Limit: 3}); hErr == nil && len(hs) > 0 {
+		out.RecentHandoffs = hs
+	}
 	if in.IncludeDiscussions {
 		out.Discussions, err = s.discussions(ctx, base, name, 5, 4)
 	}
@@ -413,7 +420,7 @@ func (s *Store) currentFrom(project string, filter Filter, global bool) ([]Insig
 	placeholders := strings.Repeat("?,", len(family))
 	placeholders = placeholders[:len(placeholders)-1]
 	cond, args := filter.where()
-	cond += " AND i.valid=1 AND i.status='confirmed' AND (m.project IN (" + placeholders + ") OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
+	cond += " AND i.valid=1 AND i.status='confirmed' AND (m.project IN (" + placeholders + ") OR (? AND i.scope='global' AND i.kind IN ('preference','fact','goal')))"
 	for _, p := range family {
 		args = append(args, p)
 	}
@@ -428,7 +435,7 @@ func (s *Store) activeInsights(project string, filter Filter, global bool) ([]In
 	placeholders := strings.Repeat("?,", len(family))
 	placeholders = placeholders[:len(placeholders)-1]
 	cond, args := filter.where()
-	cond += " AND i.valid=1 AND i.stale=0 AND i.status IN ('confirmed','inferred') AND (m.project IN (" + placeholders + ") OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
+	cond += " AND i.valid=1 AND i.stale=0 AND i.status IN ('confirmed','inferred') AND (m.project IN (" + placeholders + ") OR (? AND i.scope='global' AND i.kind IN ('preference','fact','goal')))"
 	for _, p := range family {
 		args = append(args, p)
 	}

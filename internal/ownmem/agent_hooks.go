@@ -230,7 +230,7 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 		if input.Event != "UserPromptSubmit" && input.Event != "PreInvocation" {
 			return empty
 		}
-		if len(input.Prompt) > 4096 || privateText(input.Prompt) || (!recallIntent(input.Prompt) && utf8RuneLen(strings.TrimSpace(input.Prompt)) < 8) {
+		if len(input.Prompt) > 4096 || privateText(input.Prompt) || (!recallIntent(input.Prompt) && !handoffContinueIntent.MatchString(input.Prompt) && utf8RuneLen(strings.TrimSpace(input.Prompt)) < 8) {
 			return empty
 		}
 	} else {
@@ -332,19 +332,20 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	}
 	startup := in.Event == "SessionStart"
 	hasIntent := recallIntent(in.Query)
+	continueCue := handoffContinueIntent.MatchString(in.Query)
 	if !startup {
 		if in.Event != "UserPromptSubmit" && in.Event != "PreInvocation" || skipWords.MatchString(in.Query) || privateText(in.Query) {
 			return empty, nil
 		}
-		if !hasIntent && (s.embedder() == nil || utf8RuneLen(strings.TrimSpace(in.Query)) < 8) {
+		if !hasIntent && !continueCue && (s.embedder() == nil || utf8RuneLen(strings.TrimSpace(in.Query)) < 8) {
 			return empty, nil
 		}
 	}
-	// Read active structured insights (confirmed + autonomous inferred).
-	// Full-text raw scans are never run during a hook; optional fast semantic
-	// matching only scans the tiny per-project insight vector cache.
+	// Read active structured insights (confirmed + autonomous inferred) and
+	// recent cross-tool handoffs. Full-text raw scans are never run during a hook.
 	primaryFamily := s.projectFamily(w.Project)
 	var fs []Insight
+	var hs []Handoff
 	var err error
 	semanticHit := false
 	if startup {
@@ -352,10 +353,22 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 		if err != nil {
 			return empty, err
 		}
+		hs, _, err = s.matchHookHandoffs(ctx, base, w.Project, in.Client, "", true)
+		if err != nil {
+			return empty, err
+		}
 	} else {
 		fs, semanticHit, _, err = s.matchAutoInsights(ctx, w.Project, Filter{}, in.Query, hasIntent, 220*time.Millisecond, true)
 		if err != nil {
 			return empty, err
+		}
+		if len(fs) == 0 || continueCue {
+			var hSem bool
+			hs, hSem, err = s.matchHookHandoffs(ctx, base, w.Project, in.Client, in.Query, false)
+			if err != nil {
+				return empty, err
+			}
+			semanticHit = semanticHit || hSem
 		}
 	}
 	scope := digest(w.Root + "\x00" + in.Client + "\x00" + in.Session)
@@ -365,6 +378,7 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	}
 	defer tx.Rollback()
 	var items []Evidence
+	seenMems := map[string]bool{}
 	if startup {
 		var started bool
 		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM hook_seen WHERE session=? AND item='startup')", scope).Scan(&started); err != nil || started {
@@ -386,23 +400,50 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 			continue
 		}
 		items = append(items, factEvidence(base, f))
+		seenMems[f.Memory] = true
 		if len(items) == 3 {
+			break
+		}
+	}
+	var handoffItems []Handoff
+	for _, h := range hs {
+		if seenMems[h.Memory] && h.Decisions == "" && h.NextSteps == "" {
+			continue
+		}
+		var exists bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM hook_seen WHERE session=? AND item=?)", scope, "handoff:"+h.Memory).Scan(&exists); err != nil {
+			return empty, err
+		}
+		if exists {
+			continue
+		}
+		handoffItems = append(handoffItems, h)
+		if len(handoffItems) == 2 {
 			break
 		}
 	}
 	budget := 300
 	if startup {
 		budget = 500
+		if len(handoffItems) > 0 {
+			budget = 840
+		}
+	} else if len(handoffItems) > 0 {
+		budget = 520
 	}
-	text, ids := contextBlockFor(items, budget, primaryFamily)
+	text, insightIDs, handoffIDs := contextBlockWithHandoffs(items, handoffItems, budget, primaryFamily)
 	if text == "" {
 		return empty, nil
 	}
-	injectedIDs := append([]string(nil), ids...)
-	if startup {
-		ids = append(ids, "startup")
+	injectedIDs := append([]string(nil), insightIDs...)
+	seenKeys := append([]string(nil), insightIDs...)
+	for _, mid := range handoffIDs {
+		seenKeys = append(seenKeys, "handoff:"+mid)
 	}
-	for _, id := range ids {
+	if startup {
+		seenKeys = append(seenKeys, "startup")
+	}
+	for _, id := range seenKeys {
 		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO hook_seen VALUES(?,?,unixepoch())", scope, id); err != nil {
 			return empty, err
 		}
@@ -413,7 +454,9 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	s.recordInsightAccess(injectedIDs)
+	if len(injectedIDs) > 0 {
+		s.recordInsightAccess(injectedIDs)
+	}
 	if s.metrics != nil {
 		s.metrics.hookHits.Add(1)
 		if semanticHit {

@@ -515,7 +515,7 @@ func rebuildBriefsTx(ctx context.Context, tx *sql.Tx) (int, error) {
 	now := stamp()
 	for _, project := range projects {
 		fs, err := insights(tx, `m.archived=0 AND i.valid=1 AND i.stale=0 AND i.status IN ('confirmed','inferred')
- AND (m.project=? OR (i.scope='global' AND i.kind='preference' AND i.locked=1))
+ AND (m.project=? OR (i.scope='global' AND i.kind IN ('preference','fact','goal')))
  ORDER BY i.locked DESC,(i.status='confirmed') DESC,i.support_count DESC,i.access_count DESC,i.saved DESC LIMIT 40`, project)
 		if err != nil {
 			return updated, err

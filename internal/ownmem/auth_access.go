@@ -612,7 +612,7 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 		return
 	}
 	// Machine endpoints never inherit browser permissions.
-	if len(r.Header.Values("Authorization")) == 0 && !strings.HasPrefix(path, "/mcp") && path != "/api/hooks/context" && path != "/api/clip" && path != "/api/clip/search" && path != "/api/sync/session" && (a.session(r, false) || (read && a.staticSession(r))) {
+	if len(r.Header.Values("Authorization")) == 0 && !strings.HasPrefix(path, "/mcp") && path != "/api/hooks/context" && path != "/api/clip" && path != "/api/clip/search" && path != "/api/clip/handoffs" && path != "/api/sync/session" && (a.session(r, false) || (read && a.staticSession(r))) {
 		if !read && r.Header.Get("Origin") != origin {
 			authError(w, 403, "仅允许同源请求")
 			return

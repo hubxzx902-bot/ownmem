@@ -141,6 +141,35 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 	}
 
 	if len(texts) < 8 {
+		hrows, err := s.db.QueryContext(ctx, `SELECT h.vector_key,m.title,h.goal,h.decisions,h.next_steps,h.keywords FROM handoffs h JOIN memories m ON m.id=h.memory
+ WHERE m.archived=0 AND h.dismissed=0 AND h.origin='model' AND h.vector_key<>''
+ AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=h.vector_key AND v.model=?) ORDER BY h.updated_at DESC LIMIT 16`, e.model)
+		if err != nil {
+			return 0, err
+		}
+		for hrows.Next() {
+			var key, title, goal, dec, next, kws string
+			if err = hrows.Scan(&key, &title, &goal, &dec, &next, &kws); err != nil {
+				hrows.Close()
+				return 0, err
+			}
+			if present[key] {
+				continue
+			}
+			present[key] = true
+			keys = append(keys, key)
+			texts = append(texts, handoffEmbedText(title, goal, dec, next, kws))
+			if len(texts) >= 8 {
+				break
+			}
+		}
+		hrows.Close()
+		if err = hrows.Err(); err != nil {
+			return 0, err
+		}
+	}
+
+	if len(texts) < 8 {
 		rows, err := s.db.QueryContext(ctx, `SELECT p.vector_key,CASE WHEN p.seq=0 THEN m.title ELSE '' END,p.passage FROM parts p JOIN memories m ON m.id=p.memory
  WHERE m.archived=0 AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=p.vector_key AND v.model=?) ORDER BY p.id DESC LIMIT 64`, e.model)
 		if err != nil {
@@ -186,7 +215,7 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 	defer tx.Rollback()
 	for i, key := range keys {
 		if _, err = tx.Exec(`INSERT OR IGNORE INTO vectors(key,model,vec) SELECT ?,?,?
- WHERE EXISTS(SELECT 1 FROM parts WHERE vector_key=?) OR EXISTS(SELECT 1 FROM insights WHERE vector_key=?)`, key, e.model, floats(vecs[i]), key, key); err != nil {
+ WHERE EXISTS(SELECT 1 FROM parts WHERE vector_key=?) OR EXISTS(SELECT 1 FROM insights WHERE vector_key=?) OR EXISTS(SELECT 1 FROM handoffs WHERE vector_key=?)`, key, e.model, floats(vecs[i]), key, key, key); err != nil {
 			return 0, err
 		}
 	}

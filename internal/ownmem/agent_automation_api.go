@@ -43,6 +43,76 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 		v, err := s.hookContext(r.Context(), base, in)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/handoffs/recent", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		window, _ := strconv.Atoi(q.Get("window"))
+		hs, err := s.recentHandoffs(r.Context(), base, HandoffQuery{
+			Project:       q.Get("project"),
+			ExcludeSource: q.Get("exclude_source"),
+			WindowHours:   window,
+			Limit:         limit,
+		})
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		suggestions, _ := s.suggestProjectAliases(r.Context())
+		respond(w, map[string]any{"handoffs": hs, "alias_suggestions": suggestions}, nil)
+	})
+	mux.HandleFunc("POST /api/handoffs/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, true, s.dismissHandoff(r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /api/projects/alias-suggestions/accept", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Root      string `json:"root"`
+			Project   string `json:"project"`
+			Candidate string `json:"candidate"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		cand := strings.TrimSpace(in.Candidate)
+		if cand == "" || len([]rune(cand)) > 60 {
+			respond(w, nil, errors.New("无效的项目别名"))
+			return
+		}
+		ws, err := s.bindings()
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		var target *Binding
+		for i := range ws {
+			if (in.Root != "" && ws[i].Root == in.Root) || (in.Project != "" && ws[i].Project == in.Project) {
+				target = &ws[i]
+				break
+			}
+		}
+		if target == nil {
+			respond(w, nil, sql.ErrNoRows)
+			return
+		}
+		existing := splitAliases(target.Aliases)
+		found := false
+		for _, a := range existing {
+			if strings.EqualFold(a, cand) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			existing = append(existing, cand)
+		}
+		merged := strings.Join(existing, ", ")
+		if len(merged) > 400 {
+			respond(w, nil, errors.New("项目别名过长"))
+			return
+		}
+		target.Aliases = merged
+		respond(w, true, s.updateBinding(*target))
+	})
 	mux.HandleFunc("GET /api/automation", func(w http.ResponseWriter, r *http.Request) {
 		ws, err := s.bindings()
 		if err != nil {

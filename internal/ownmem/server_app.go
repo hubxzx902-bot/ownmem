@@ -327,6 +327,18 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		result, err := s.evidence(r.Context(), base, in)
 		respond(w, result, err)
 	})
+	mux.HandleFunc("POST /api/clip/handoffs", func(w http.ResponseWriter, r *http.Request) {
+		var in HandoffQuery
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		if in.Limit <= 0 || in.Limit > 5 {
+			in.Limit = 3
+		}
+		hs, err := s.recentHandoffs(r.Context(), base, in)
+		respond(w, map[string]any{"handoffs": hs}, err)
+	})
 	mux.HandleFunc("POST /api/sync/session", func(w http.ResponseWriter, r *http.Request) {
 		var in SyncSessionRequest
 		if err := decode(w, r, &in); err != nil {
@@ -439,7 +451,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 			(auth.publicHost != "" && strings.EqualFold(host, auth.publicHost))
 		extTarget := r.Host == strings.TrimPrefix(base, "http://") || r.Host == strings.TrimPrefix(base, "https://") ||
 			(auth.publicHost != "" && strings.EqualFold(host, auth.publicHost))
-		extPath := r.URL.Path == "/api/clip" || r.URL.Path == "/api/clip/search"
+		extPath := r.URL.Path == "/api/clip" || r.URL.Path == "/api/clip/search" || r.URL.Path == "/api/clip/handoffs"
 		if origin == "chrome-extension://afjolnojhgibafgadcmdmiikfepcdcdf" && extTarget && extPath && (r.Method == "OPTIONS" || r.Method == "POST") {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "POST")

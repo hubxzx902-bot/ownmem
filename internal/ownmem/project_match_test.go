@@ -263,6 +263,11 @@ func TestRecallAutoProjectRouting(t *testing.T) {
 	}
 
 	// 3. Without AutoRouteProject, implicit cross-project query stays isolated.
+	cfgOff := s.cfg.active.Load().Settings
+	cfgOff.AutoRouteProject = false
+	if err := s.apply(cfgOff, true); err != nil {
+		t.Fatal(err)
+	}
 	isolated, err := s.evidence(t.Context(), localBase, SearchInput{
 		Mode:      "auto",
 		Workspace: appRoot,
