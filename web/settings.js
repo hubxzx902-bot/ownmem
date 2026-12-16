@@ -176,6 +176,9 @@ function automation({ bindings, jobs, failed }, health, events, config, projects
   <div class="pair"><label>历史记忆补跑自动整理<select id="backfill-project"><option value="">全部未整理项目</option>${projectOpts}</select></label>
   <div class="pair-action"><button type="button" class="test" id="run-backfill">入队补跑自动整理</button></div></div>
   <small id="backfill-status" class="help" role="status"></small>
+  <div class="pair"><label>历史线索按项目补跑<select id="entity-backfill-project"><option value="">全部项目</option>${projectOpts}</select></label>
+  <div class="pair-action"><button type="button" class="test" id="run-entity-rules">规则回填（免费）</button><button type="button" class="test" id="run-entity-model">模型发现新线索</button></div></div>
+  <small id="entity-backfill-status" class="help" role="status"></small>
   <button type="button" class="test" id="run-compact">立即运行冷热归档与简报刷新</button>
   <small id="compact-status" class="help" role="status"></small></section>` : ''}
  ${eventList ? `<section class="model-set"><h3>近期自动变更（支持一键回滚）</h3><div id="event-list">${eventList}</div></section>` : ''}
@@ -606,6 +609,28 @@ export async function settings() {
         out.textContent = rep.queued
           ? `已入队 ${rep.queued} 条记忆（跳过已有结论或排队中 ${rep.skipped} 条），后台将按月预算逐步自动整理。`
           : `没有需要补跑的记忆（跳过 ${rep.skipped} 条）。`;
+      } catch (err) {
+        out.textContent = err.message;
+      } finally {
+        busy = b.disabled = false;
+      }
+      return;
+    }
+    if (b.id === 'run-entity-rules' || b.id === 'run-entity-model') {
+      busy = b.disabled = true;
+      const out = $('#entity-backfill-status');
+      const project = $('#entity-backfill-project')?.value || '';
+      const mode = b.id === 'run-entity-model' ? 'model' : 'rules';
+      out.textContent = mode === 'model' ? '正在规则回填并入队模型抽取…' : '正在扫描历史记忆…';
+      try {
+        const rep = await api('entities/backfill', 'POST', { project, mode });
+        if (mode === 'model') {
+          out.textContent = rep.queued
+            ? `规则扫描 ${rep.scanned} 条、新增 ${rep.linked} 处关联；已入队 ${rep.queued} 条模型线索补抽（跳过已扫描或排队中 ${rep.skipped} 条），后台将按月预算逐步处理。`
+            : `规则扫描 ${rep.scanned} 条、新增 ${rep.linked} 处关联；没有待模型补抽的记忆（跳过 ${rep.skipped} 条）。`;
+        } else {
+          out.textContent = `规则回填完成：扫描 ${rep.scanned} 条记忆，新增 ${rep.linked} 处线索关联（0 Token）。`;
+        }
       } catch (err) {
         out.textContent = err.message;
       } finally {

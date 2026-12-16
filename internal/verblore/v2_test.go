@@ -55,9 +55,17 @@ func TestSchemaV5ToV6Migration(t *testing.T) {
 	}
 	defer s.db.Close()
 	var ver int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 10 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 11 {
 		t.Fatalf("user_version=%d err=%v", ver, err)
 	}
+	var entitiesDigest string
+	if err = s.db.QueryRow("SELECT entities_digest FROM memories WHERE id='m_old'").Scan(&entitiesDigest); err != nil || entitiesDigest != "" {
+		t.Fatalf("entities_digest=%q err=%v", entitiesDigest, err)
+	}
+	if _, err = s.db.Exec("INSERT INTO knowledge_jobs(memory,digest,mode) VALUES('m_old','d1','entities')"); err != nil {
+		t.Fatalf("knowledge_jobs.mode column missing: %v", err)
+	}
+	_, _ = s.db.Exec("DELETE FROM knowledge_jobs WHERE memory='m_old'")
 	var mfTable string
 	if err = s.db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='memory_files'").Scan(&mfTable); err != nil || mfTable != "memory_files" {
 		t.Fatalf("memory_files table missing: %q err=%v", mfTable, err)

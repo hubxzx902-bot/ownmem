@@ -58,6 +58,7 @@ export function drawEntityList() {
     <input type="search" id="entity-search" placeholder="筛选线索或别名" value="${esc(st.entityQuery || '')}" aria-label="筛选线索" />
     <div class="entity-bar-ops">
       <label class="entity-toggle"><input type="checkbox" data-action="entity-toggle-candidates" ${st.entityShowCandidates ? 'checked' : ''} />含候选</label>
+      <button type="button" class="btn small" data-action="entity-backfill">补跑线索</button>
       <button type="button" class="btn small" data-action="entity-create">${ico('Plus', 14)}新建线索</button>
     </div>
   </div>`;
@@ -283,6 +284,8 @@ export async function handleEntityAction(action, btn, refreshNav) {
     }
     case 'entity-create':
       return openEntityModal('create', null, refreshNav);
+    case 'entity-backfill':
+      return openEntityModal('backfill', null, refreshNav);
     case 'entity-add-alias':
       if (!e) return;
       return openEntityModal('alias', e, refreshNav);
@@ -292,7 +295,7 @@ export async function handleEntityAction(action, btn, refreshNav) {
   }
 }
 
-function openEntityModal(mode, entity, refreshNav) {
+async function openEntityModal(mode, entity, refreshNav) {
   const modal = $('#modal');
   if (mode === 'create') {
     modal.innerHTML = `<form method="dialog" class="modal-form" id="entity-modal-form">
@@ -301,8 +304,32 @@ function openEntityModal(mode, entity, refreshNav) {
         <label>线索名称<input name="name" required maxlength="48" placeholder="例如：Verblore、NVDA、个人求职" /></label>
         <label>类型<select name="kind"><option value="custom">自建（人物 / 标的 / 组织）</option><option value="object">对象（产品 / 项目 / 服务）</option><option value="thread">线索（长期主题）</option></select></label>
         <label>同义别名（逗号分隔，可选）<input name="aliases" maxlength="200" placeholder="例如：SuperSleep, 个人外脑" /></label>
+        <p class="hint">创建后会自动按名称和别名回扫历史记忆并关联已有结论（0 Token）。</p>
       </div>
       <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">创建</button></div>
+    </form>`;
+  } else if (mode === 'backfill') {
+    let projects = [];
+    try {
+      const list = await api('projects');
+      projects = Array.isArray(list) ? list : [];
+    } catch {
+      projects = [];
+    }
+    const opts = projects
+      .map((p) => `<option value="${esc(p.name)}">${esc(p.name)}（${p.count} 条）</option>`)
+      .join('');
+    modal.innerHTML = `<form method="dialog" class="modal-form" id="entity-modal-form">
+      <div class="modal-head"><h3 id="modalTitle">按项目补跑历史线索</h3><button type="button" class="icon" data-close aria-label="关闭">${ico('X', 18)}</button></div>
+      <div class="modal-body">
+        <label>目标项目<select name="project"><option value="">全部项目</option>${opts}</select></label>
+        <label>补跑方式<select name="mode">
+          <option value="rules">规则回填（免费 · 即时关联已绑定项目与已确认线索/别名）</option>
+          <option value="model">模型发现新线索（后台队列 · 已有结论的对话仅补抽线索，不改写结论）</option>
+        </select></label>
+        <p class="hint">规则回填 0 Token、即时生效；模型补抽按所选项目最多入队最近 200 条未扫描记忆，并受月度预算约束，不会重复扫描已处理的正文。</p>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">开始补跑</button></div>
     </form>`;
   } else if (mode === 'alias') {
     modal.innerHTML = `<form method="dialog" class="modal-form" id="entity-modal-form">
@@ -346,15 +373,29 @@ function openEntityModal(mode, entity, refreshNav) {
           aliases,
         });
         modal.close();
-        notify(`已创建线索「${created.name}」`);
+        notify(`已创建线索「${created.name}」并回扫历史记录`);
         await refreshNav();
         await loadEntities(created.id, st.entityShowCandidates);
+      } else if (mode === 'backfill') {
+        const project = String(fd.get('project') || '').trim();
+        const runMode = String(fd.get('mode') || 'rules');
+        const rep = await api('entities/backfill', 'POST', { project, mode: runMode });
+        modal.close();
+        if (runMode === 'model') {
+          notify(
+            `已扫描 ${rep.scanned} 条、规则新增 ${rep.linked} 处关联；模型补抽入队 ${rep.queued || 0} 条（跳过 ${rep.skipped || 0} 条）`,
+          );
+        } else {
+          notify(`规则回填完成：扫描 ${rep.scanned} 条，新增 ${rep.linked} 处线索关联`);
+        }
+        await refreshNav();
+        await loadEntities(st.activeEntity, st.entityShowCandidates);
       } else if (mode === 'alias') {
         await api(`entities/${encodeURIComponent(entity.id)}/aliases`, 'POST', {
           display: String(fd.get('display') || '').trim(),
         });
         modal.close();
-        notify('已添加已确认别名');
+        notify('已添加已确认别名并回扫历史记录');
         await openEntity(entity.id, false);
       } else if (mode === 'merge') {
         const targetId = String(fd.get('target_id') || '');

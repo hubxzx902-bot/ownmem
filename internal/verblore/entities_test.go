@@ -468,3 +468,244 @@ func TestEntityAggregationPrecisionRecallAndTimeline(t *testing.T) {
 		t.Fatalf("expected 1 candidate cross-project conflict, got %d err=%v", conflictCnt, err)
 	}
 }
+
+func TestEntityBackfillRulesAndAutoRescan(t *testing.T) {
+	s := testStore(t, nil)
+	base := "http://127.0.0.1:17836"
+
+	// 1. Save two historical memories in two projects BEFORE creating custom entities or bindings.
+	alphaRes, err := s.capture(Capture{
+		Source:  "Gemini",
+		Project: "AlphaProj",
+		Title:   "探讨 ApolloChip 散热设计",
+		Topic:   "散热方案",
+		Type:    "decision",
+		Status:  "confirmed",
+		Text:    "决定 ApolloChip 采用均热板方案。",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaRes, err := s.capture(Capture{
+		Source:  "ChatGPT",
+		Project: "BetaProj",
+		Title:   "BetaProj 架构讨论",
+		Topic:   "队列设计",
+		Type:    "decision",
+		Status:  "confirmed",
+		Text:    "BetaProj 使用单连接队列。",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Creating a custom entity automatically rescans historical memories & insights (0 token).
+	apollo, err := s.createCustomEntity("ApolloChip", "object", []string{"阿波罗芯片"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.entityDetail(t.Context(), base, apollo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Timeline) != 1 || detail.Timeline[0].Memory != alphaRes.ID {
+		t.Fatalf("expected custom entity creation to auto-rescan historical memory, got %+v", detail.Timeline)
+	}
+	if len(detail.Current) != 1 || detail.Current[0].ID != alphaRes.InsightID {
+		t.Fatalf("expected custom entity creation to auto-link historical insight, got %+v", detail.Current)
+	}
+
+	// 3. Adding a new alias automatically rescans historical memories mentioning that alias.
+	extraAliasMem := Memory{
+		Meta:     Meta{ID: "x_alias_hist", Title: "复盘 HeliosCore 功耗", Source: "Codex", Project: "AlphaProj", Kind: "开发"},
+		Messages: []Message{{Role: "user", Text: "HeliosCore 的待机功耗降到 1.2W。"}},
+	}
+	if err := s.transact(func(tx *sql.Tx) error {
+		return saveMemory(tx, &extraAliasMem, &Change{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.addEntityAlias(apollo.ID, "HeliosCore"); err != nil {
+		t.Fatal(err)
+	}
+	detailAfterAlias, err := s.entityDetail(t.Context(), base, apollo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detailAfterAlias.Timeline) != 2 {
+		t.Fatalf("expected addEntityAlias to auto-rescan historical memory, got %d items", len(detailAfterAlias.Timeline))
+	}
+
+	// 4. Bind BetaProj retroactively without re-saving betaRes; project-scoped rules backfill must ONLY link BetaProj.
+	if err := s.bind(Binding{Root: t.TempDir(), Project: "BetaProj", Recall: true, Capture: true, Extract: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Clear any links on alphaRes and simulate a user unlink on extraAliasMem to ensure rejected stays rejected.
+	if err := s.unlinkEntityMemory(apollo.ID, extraAliasMem.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	repBeta, err := s.backfillEntityRules("BetaProj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repBeta.Scanned != 1 || repBeta.Linked < 1 {
+		t.Fatalf("expected BetaProj backfill to scan 1 memory and create links, got %+v", repBeta)
+	}
+	// Verify BetaProj entity exists and links betaRes, while unlinked extraAliasMem stayed unlinked.
+	ents, err := s.listEntities(t.Context(), "BetaProj", false)
+	if err != nil || len(ents) != 1 || ents[0].MemoryCount != 1 {
+		t.Fatalf("expected BetaProj entity linked via project backfill, got %+v err=%v", ents, err)
+	}
+	repAlpha, err := s.backfillEntityRules("AlphaProj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repAlpha.Scanned != 2 {
+		t.Fatalf("expected AlphaProj rules backfill to scan 2 memories, got %+v", repAlpha)
+	}
+	afterAlpha, err := s.entityDetail(t.Context(), base, apollo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range afterAlpha.Timeline {
+		if tl.Memory == extraAliasMem.ID {
+			t.Fatalf("rejected link was resurrected by backfillEntityRules: %+v", tl)
+		}
+	}
+	_ = betaRes
+}
+
+func TestEntityModelBackfillProjectScoped(t *testing.T) {
+	s := testStore(t, nil)
+	base := "http://127.0.0.1:17836"
+
+	// Prepare 3 memories:
+	// - memWithInsight (AlphaProj): already has a confirmed insight -> must queue in 'entities' mode and NOT modify/duplicate insights.
+	// - memWithoutInsight (AlphaProj): has no insight yet -> must queue in 'full' mode.
+	// - memOtherProj (OtherProj): different project -> must NOT be queued when targeting AlphaProj.
+	memWith, err := s.capture(Capture{
+		Source:  "Gemini",
+		Project: "AlphaProj",
+		Title:   "NebulaDB 存储引擎选型",
+		Topic:   "存储引擎",
+		Type:    "decision",
+		Status:  "confirmed",
+		Text:    "我决定在 NebulaDB 上使用 LSM 引擎。",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memWithout := Memory{
+		Meta:     Meta{ID: "x_alpha_no_ins", Title: "NebulaDB 压缩策略", Source: "Codex", Project: "AlphaProj", Kind: "开发"},
+		Messages: []Message{{Role: "user", Text: "NebulaDB 后台压缩统一采用 zstd。"}},
+	}
+	memOther := Memory{
+		Meta:     Meta{ID: "x_other_proj", Title: "其他项目记录", Source: "ChatGPT", Project: "OtherProj", Kind: "研究"},
+		Messages: []Message{{Role: "user", Text: "聊一下 OrionApp 的界面规划。"}},
+	}
+	if err := s.transact(func(tx *sql.Tx) error {
+		if err := saveMemory(tx, &memWithout, &Change{}); err != nil {
+			return err
+		}
+		return saveMemory(tx, &memOther, &Change{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rawBody, _ := json.Marshal(body)
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(rawBody), "insight_entities") {
+			// Entity-only mode response for memWith
+			resp := `{"message":{"content":"{\"mentions\":[{\"name\":\"NebulaDB\",\"seq\":0,\"kind\":\"object\"}],\"insight_entities\":[{\"insight_id\":\"` + memWith.InsightID + `\",\"entity\":\"NebulaDB\"}]}"}}`
+			_, _ = w.Write([]byte(resp))
+			return
+		}
+		// Full consolidation response for memWithout
+		resp := `{"message":{"content":"{\"items\":[{\"action\":\"add\",\"seq\":0,\"type\":\"decision\",\"scope\":\"project\",\"entity\":\"NebulaDB\",\"topic\":\"压缩算法\",\"statement\":\"NebulaDB 后台压缩统一采用 zstd。\"}],\"mentions\":[{\"name\":\"NebulaDB\",\"seq\":0,\"kind\":\"object\"}],\"retention\":\"keep\"}"}}`
+		_, _ = w.Write([]byte(resp))
+	}))
+	defer mockLLM.Close()
+
+	cfg := s.cfg.active.Load().Settings
+	cfg.Summary = Provider{Mode: "local", Base: mockLLM.URL, Model: "qwen3:4b"}
+	cfg.AutoConsolidate = true
+	if err := s.apply(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger project-scoped model backfill via HTTP API.
+	mux := http.NewServeMux()
+	s.automationAPI(mux, base)
+	req := httptest.NewRequest(http.MethodPost, "/api/entities/backfill", bytes.NewBufferString(`{"project":"AlphaProj","mode":"model"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/entities/backfill failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rep EntityBackfillReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Queued != 2 || rep.Skipped != 0 {
+		t.Fatalf("unexpected backfill report: %+v", rep)
+	}
+
+	// Verify job modes: memWith -> entities, memWithout -> full, memOther -> absent.
+	var modeWith, modeWithout string
+	if err := s.db.QueryRow("SELECT mode FROM knowledge_jobs WHERE memory=?", memWith.ID).Scan(&modeWith); err != nil || modeWith != "entities" {
+		t.Fatalf("memWith job mode=%q err=%v", modeWith, err)
+	}
+	if err := s.db.QueryRow("SELECT mode FROM knowledge_jobs WHERE memory=?", memWithout.ID).Scan(&modeWithout); err != nil || modeWithout != "full" {
+		t.Fatalf("memWithout job mode=%q err=%v", modeWithout, err)
+	}
+	var otherQueued int
+	_ = s.db.QueryRow("SELECT count(*) FROM knowledge_jobs WHERE memory=?", memOther.ID).Scan(&otherQueued)
+	if otherQueued != 0 {
+		t.Fatalf("OtherProj memory should not be queued when targeting AlphaProj")
+	}
+
+	// Execute both queued jobs.
+	if err := s.workKnowledge(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.workKnowledge(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 model calls, got %d", calls.Load())
+	}
+
+	// Verify memWith's original confirmed insight was untouched (no duplicate insights created).
+	var withInsCnt int
+	if err := s.db.QueryRow("SELECT count(*) FROM insights WHERE memory=?", memWith.ID).Scan(&withInsCnt); err != nil || withInsCnt != 1 {
+		t.Fatalf("expected memWith to still have exactly 1 insight, got %d err=%v", withInsCnt, err)
+	}
+
+	// Verify NebulaDB activated across the 2 distinct conversation fingerprints and links both insights!
+	ents, err := s.listEntities(t.Context(), "NebulaDB", false)
+	if err != nil || len(ents) != 1 || ents[0].State != "active" {
+		t.Fatalf("expected NebulaDB active across 2 conversations, got %+v err=%v", ents, err)
+	}
+	nebDetail, err := s.entityDetail(t.Context(), base, ents[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nebDetail.Timeline) != 2 || len(nebDetail.Current) != 2 {
+		t.Fatalf("expected NebulaDB to aggregate 2 conversations and 2 insights, got timeline=%d current=%d", len(nebDetail.Timeline), len(nebDetail.Current))
+	}
+
+	// Re-triggering model backfill for AlphaProj must skip both already-scanned memories (no duplicate tokens!).
+	rep2, err := s.enqueueEntityModelBackfill("AlphaProj", false, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Queued != 0 || rep2.Skipped != 2 {
+		t.Fatalf("expected second backfill to skip 2 already-scanned memories, got %+v", rep2)
+	}
+}

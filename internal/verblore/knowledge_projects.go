@@ -472,6 +472,9 @@ func (s *Store) updateBinding(w Binding) error {
 	if !w.Extract {
 		_, err = s.db.Exec("DELETE FROM knowledge_jobs WHERE memory IN (SELECT memory FROM sync_sources WHERE root=?)", w.Root)
 	}
+	if err == nil && strings.TrimSpace(w.Project) != "" {
+		_, _ = s.backfillEntityRules(w.Project)
+	}
 	return err
 }
 func (s *Store) reportSync(root, info string) {

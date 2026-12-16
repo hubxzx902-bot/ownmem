@@ -2570,6 +2570,13 @@ dialog h3 {
   gap: 12px;
 }
 
+.pair-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
 dialog label {
   display: flex;
   min-width: 0;
@@ -3767,6 +3774,7 @@ label.check {
 
 .entity-bar-ops {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;

@@ -94,7 +94,7 @@ verblore/
 | --- | --- |
 | [knowledge_core.go](../internal/verblore/knowledge_core.go) | 结构化结论（`insights` 表）创建、核对（confirm/reject/lock/unlock）、显式修订、锚点校验、`scope="global"`（偏好/事实/目标）统一校验与 `knowledge_jobs` 队列 |
 | [knowledge_derive.go](../internal/verblore/knowledge_derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），读取项目与同线索跨项目活跃结论并执行 `ADD / REINFORCE / SUPERSEDE / NOOP`（硬保护 `locked` 与人工确认记录、禁止 `未分类` 跨会话互替、跨项目线索冲突一律挂起为 `candidate`），在同次调用中顺带标注 `scope="global"`、精炼 `handoffs`、输出实体 `mentions` 及 `retention`（`keep`/`ephemeral`）留存判定 |
-| [knowledge_entities.go](../internal/verblore/knowledge_entities.go) | Schema v9 迁移（`initV9`）、轻量跨端实体/线索聚合（`entities` / `entity_aliases` / `entity_links` 三表与复合外键级联清理）：支持 `object`/`thread`/`custom` 三类、泛化词屏蔽、2 次独立会话指纹激活、身份优先精确召回、跨端原文时间线及合并/解绑/恢复/屏蔽 |
+| [knowledge_entities.go](../internal/verblore/knowledge_entities.go) | Schema v9/v11 迁移（`initV9`、`initV11`）、轻量跨端实体/线索聚合（`entities` / `entity_aliases` / `entity_links` 三表与复合外键级联清理）：支持 `object`/`thread`/`custom` 三类、泛化词屏蔽、2 次独立会话指纹激活、身份优先精确召回、跨端原文时间线、合并/解绑/恢复/屏蔽，以及按项目/全库的 0 Token 规则回填（含新建/激活/别名变更自动回扫）与按项目仅线索模型补抽入队 |
 | [knowledge_handoff.go](../internal/verblore/knowledge_handoff.go) | Schema v7 迁移（`initV7`）、跨端热交接层（`handoffs` 表：写入 0 ms 规则生成 + 复用 `parts` 向量键 + 后台模型精炼）、Hook/MCP/扩展热交接检索排序、手动移出（dismiss）与高重合项目别名自动建议 |
 | [knowledge_lifecycle.go](../internal/verblore/knowledge_lifecycle.go) | Schema v6/v10 迁移（`initV6`、`initV10`）、6 小时定时维护协程（`lifecycleLoop`：`compact` 冷静期自动归档一次性低价值对话、冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、记忆健康度指标（`memoryHealth`）与 `insight_events` 一键回滚 |
 | [knowledge_projects.go](../internal/verblore/knowledge_projects.go)、[knowledge_project_match.go](../internal/verblore/knowledge_project_match.go)、[knowledge_workspace.go](../internal/verblore/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、跨端 `scope="global"` 通用偏好/事实/目标共享、默认启用的 `autoRouteProject` 跨项目软路由（高置信命中标注 `[项目名]`）、项目概览聚合与近期交接（`recent_handoffs`）及项目 L0 简报（`project_briefs`） |
@@ -108,18 +108,18 @@ verblore/
 
 ---
 
-## 4. 数据库模型（`PRAGMA user_version = 10`）
+## 4. 数据库模型（`PRAGMA user_version = 11`）
 
 所有升级均为幂等向前迁移，打开更高版本数据库时拒绝降级运行。
 
 | 表名 | 作用 |
 | --- | --- |
-| `memories` | 原始消息体 `body`（未加密 UTF-8 JSON）、元数据、摘要 `digest`、修订戳 `revision`、冷热分层 `tier`（`hot`/`cold`）、留存判定（`retention`/`retention_reason`/`retention_at`/`auto_archived`）与访问统计（`access_count`/`last_accessed_at`） |
+| `memories` | 原始消息体 `body`（未加密 UTF-8 JSON）、元数据、摘要 `digest`、修订戳 `revision`、冷热分层 `tier`（`hot`/`cold`）、留存判定（`retention`/`retention_reason`/`retention_at`/`auto_archived`）、线索模型扫描水位（`entities_digest`）与访问统计（`access_count`/`last_accessed_at`） |
 | `parts` + `terms` (FTS5) | 消息切分片段、向量键与 `unicode61` 全文索引；删除 `parts` 时由 `drop_terms` 触发器同步清理 FTS |
 | `vectors` | 按 `(key, model)` 缓存的片段与结构化结论向量复用表，查询时加载进 Int8 量化内存缓存 |
 | `versions` | 同一稳定 ID 历史版本与冲突副本 |
 | `blobs` + `asset_links` + `memory_files` | 二进制附件与会话本地引用文件内容寻址存储及引用计数回收（`clear_blob` / `clear_memory_file_blob` / `clear_memory_file_blob_update` 触发器） |
-| `insights` + `knowledge_jobs` + `insight_events` | 结构化结论（`confirmed`/`inferred`/`candidate`/`superseded`/`rejected`）、`locked`、`supersedes` 链、置信度/印证次数/过时标志/向量键、异步整理队列与可一键回滚的自动变更审计日志 |
+| `insights` + `knowledge_jobs` + `insight_events` | 结构化结论（`confirmed`/`inferred`/`candidate`/`superseded`/`rejected`）、`locked`、`supersedes` 链、置信度/印证次数/过时标志/向量键、异步整理队列（`mode` 区分 `full` 全量整理与 `entities` 仅线索补抽）与可一键回滚的自动变更审计日志 |
 | `handoffs` | 跨端热交接层（外键级联删除）：记录近期对话的目标、已敲定要点、下一步与主题关键词；规则基线复用 `parts` 向量键（零额外向量成本），模型精炼后独立向量化供 Int8 语义接续 |
 | `entities` + `entity_aliases` + `entity_links` | 轻量跨端实体/线索聚合（`object`/`thread`/`custom`）：别名表支持歧义止步与屏蔽词；关联表通过复合外键 `(memory, insight)` 严格区分「原文提及」与「结论归属」，删原文自动级联清理，人工解绑持久化为 `rejected` 防回流 |
 | `project_briefs` | 按项目缓存的 L0 工作记忆简报 |
@@ -177,6 +177,6 @@ Web /api/memories 或 MCP memory_search(mode=manual)
 ### 接口分组
 - **认证与授权**：`GET /api/auth/status`、`POST /api/auth/{register,login,logout}`、`GET /.well-known/oauth-{protected-resource,authorization-server}`、`POST /oauth/{register,token}`、`GET/POST /api/auth/authorize`、`GET /api/auth/grants`、`DELETE /api/auth/grants/{id}`；另有仅限本机直连回环的容器健康检查端点 `GET /healthz`
 - **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`POST /api/memories/batch`、`POST /api/memories/purge-auto-archived`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`POST /api/clip/handoffs`、`GET /api/attachments/{id}`、`GET /api/files/{id}`、`GET /api/status`
-- **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/alias-suggestions/accept`、`POST /api/projects/{preview,delete}`、`GET/POST /api/entities`、`GET /api/entities/{id}`、`POST /api/entities/{id}/{confirm,aliases,merge,block,unlink,restore}`、`GET /api/handoffs/recent`、`POST /api/handoffs/{id}/dismiss`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
+- **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/alias-suggestions/accept`、`POST /api/projects/{preview,delete}`、`GET/POST /api/entities`、`POST /api/entities/backfill`、`GET /api/entities/{id}`、`POST /api/entities/{id}/{confirm,aliases,merge,block,unlink,restore}`、`GET /api/handoffs/recent`、`POST /api/handoffs/{id}/dismiss`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
 - **自动化、同步与设置**：`GET /api/overview`、`POST /api/recall`、`POST /api/hooks/context`、`POST /api/sync/session`、`GET/PUT /api/automation`、`POST /api/bindings`、`GET/PUT /api/settings`、`POST /api/settings/test`、`POST/DELETE /api/memories/{id}/summary`
 - **MCP 端点**：`POST /mcp` 及 `/mcp/{codex,claude,gemini,antigravity,deepseek,chatgpt,notebooklm,other}`

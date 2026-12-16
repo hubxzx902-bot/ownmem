@@ -416,7 +416,19 @@ func (s *Store) review(id string, r Review) error {
 	})
 }
 func queueKnowledge(tx *sql.Tx, id string) error {
-	_, err := tx.Exec(`INSERT OR REPLACE INTO knowledge_jobs(memory,digest) SELECT id,digest FROM memories WHERE id=? AND archived=0`, id)
+	_, err := tx.Exec(`INSERT OR REPLACE INTO knowledge_jobs(memory,digest,mode) SELECT id,digest,'full' FROM memories WHERE id=? AND archived=0`, id)
+	return err
+}
+
+func queueKnowledgeEntities(tx *sql.Tx, id string) error {
+	_, err := tx.Exec(`INSERT INTO knowledge_jobs(memory,digest,mode)
+ SELECT id,digest,'entities' FROM memories WHERE id=? AND archived=0
+ ON CONFLICT(memory) DO UPDATE SET
+  digest=excluded.digest,
+  mode=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN 'full' ELSE 'entities' END,
+  tries=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.tries ELSE 0 END,
+  retry_at=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.retry_at ELSE '' END,
+  error=CASE WHEN knowledge_jobs.mode='full' AND knowledge_jobs.digest=excluded.digest AND knowledge_jobs.tries<3 THEN knowledge_jobs.error ELSE '' END`, id)
 	return err
 }
 

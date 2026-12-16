@@ -61,6 +61,30 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 		es, err := s.createCustomEntity(in.Name, in.Kind, in.Aliases)
 		respond(w, es, err)
 	})
+	mux.HandleFunc("POST /api/entities/backfill", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Project     string `json:"project"`
+			Mode        string `json:"mode"`
+			RetryFailed bool   `json:"retry_failed"`
+			Limit       int    `json:"limit"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		mode := strings.ToLower(strings.TrimSpace(in.Mode))
+		if mode == "" || mode == "rules" {
+			rep, err := s.backfillEntityRules(in.Project)
+			respond(w, rep, err)
+			return
+		}
+		if mode == "model" {
+			rep, err := s.enqueueEntityModelBackfill(in.Project, in.RetryFailed, in.Limit)
+			respond(w, rep, err)
+			return
+		}
+		respond(w, nil, errors.New("不支持的补跑模式"))
+	})
 	mux.HandleFunc("GET /api/entities/{id}", func(w http.ResponseWriter, r *http.Request) {
 		detail, err := s.entityDetail(r.Context(), base, r.PathValue("id"))
 		respond(w, detail, err)

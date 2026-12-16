@@ -3,6 +3,7 @@ package verblore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -60,6 +61,27 @@ func initV9(db *sql.DB) error {
 		   WHERE memory=old.id AND insight IS NULL AND origin<>'manual' AND state='linked';
 		 END`,
 		`PRAGMA user_version=9`,
+	}
+	for _, stmt := range stmts {
+		if _, err = tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// initV11 upgrades schema from v10 to v11 idempotently with job mode
+// ('full' vs 'entities') and per-memory model entity scan watermark.
+func initV11(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE knowledge_jobs ADD COLUMN mode TEXT NOT NULL DEFAULT 'full'`,
+		`ALTER TABLE memories ADD COLUMN entities_digest TEXT NOT NULL DEFAULT ''`,
+		`PRAGMA user_version=11`,
 	}
 	for _, stmt := range stmts {
 		if _, err = tx.Exec(stmt); err != nil {
@@ -845,6 +867,13 @@ func (s *Store) entityDetail(ctx context.Context, base, entityID string) (Entity
 	return detail, mRows.Err()
 }
 
+type EntityBackfillReport struct {
+	Scanned int `json:"scanned"`
+	Linked  int `json:"linked"`
+	Queued  int `json:"queued,omitempty"`
+	Skipped int `json:"skipped,omitempty"`
+}
+
 func (s *Store) createCustomEntity(name, kind string, aliases []string) (EntitySummary, error) {
 	disp, norm, ok := validEntityName(name, true)
 	if !ok {
@@ -869,16 +898,18 @@ func (s *Store) createCustomEntity(name, kind string, aliases []string) (EntityS
  ON CONFLICT(entity,normalized) DO UPDATE SET trust='verified',display=excluded.display`, id, aNorm, aDisp)
 			}
 		}
-		return nil
+		_, _, err = backfillEntityRulesTx(tx, nil, id)
+		return err
 	})
 	if err != nil {
 		return EntitySummary{}, err
 	}
+	s.libraryRevision.Add(1)
 	return EntitySummary{ID: eid, Name: disp, Kind: kind, State: "active"}, nil
 }
 
 func (s *Store) confirmEntity(entityID string) error {
-	return s.transact(func(tx *sql.Tx) error {
+	err := s.transact(func(tx *sql.Tx) error {
 		id := resolveMergedEntity(tx, entityID)
 		res, err := tx.Exec("UPDATE entities SET state='active',updated_at=? WHERE id=? AND state IN ('candidate','active')", stamp(), id)
 		if err != nil {
@@ -887,9 +918,16 @@ func (s *Store) confirmEntity(entityID string) error {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return sql.ErrNoRows
 		}
-		_, err = tx.Exec("UPDATE entity_aliases SET trust='verified' WHERE entity=? AND trust='hint'", id)
+		if _, err = tx.Exec("UPDATE entity_aliases SET trust='verified' WHERE entity=? AND trust='hint'", id); err != nil {
+			return err
+		}
+		_, _, err = backfillEntityRulesTx(tx, nil, id)
 		return err
 	})
+	if err == nil {
+		s.libraryRevision.Add(1)
+	}
+	return err
 }
 
 func (s *Store) addEntityAlias(entityID, display string) error {
@@ -897,19 +935,407 @@ func (s *Store) addEntityAlias(entityID, display string) error {
 	if !ok {
 		return errors.New("别名需为 2～48 字")
 	}
-	return s.transact(func(tx *sql.Tx) error {
+	err := s.transact(func(tx *sql.Tx) error {
 		id := resolveMergedEntity(tx, entityID)
 		var exists bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM entities WHERE id=? AND state IN ('active','candidate'))", id).Scan(&exists); err != nil || !exists {
 			return sql.ErrNoRows
 		}
-		_, err := tx.Exec(`INSERT INTO entity_aliases(entity,normalized,display,origin,trust) VALUES(?,?,?,'manual','verified')
- ON CONFLICT(entity,normalized) DO UPDATE SET trust='verified',display=excluded.display`, id, norm, disp)
-		if err == nil {
-			_, _ = tx.Exec("UPDATE entities SET state='active',updated_at=? WHERE id=?", stamp(), id)
+		if _, err := tx.Exec(`INSERT INTO entity_aliases(entity,normalized,display,origin,trust) VALUES(?,?,?,'manual','verified')
+ ON CONFLICT(entity,normalized) DO UPDATE SET trust='verified',display=excluded.display`, id, norm, disp); err != nil {
+			return err
 		}
+		_, _ = tx.Exec("UPDATE entities SET state='active',updated_at=? WHERE id=?", stamp(), id)
+		_, _, err := backfillEntityRulesTx(tx, nil, id)
 		return err
 	})
+	if err == nil {
+		s.libraryRevision.Add(1)
+	}
+	return err
+}
+
+// backfillEntityRulesTx runs deterministic 0-token rule matching across unarchived
+// historical memories (optionally scoped to a project family and/or a single entity).
+// Existing user-rejected links remain rejected and are never resurrected.
+func backfillEntityRulesTx(tx *sql.Tx, projectFamily []string, onlyEntityID string) (scanned int, linked int, err error) {
+	var beforeLinked int
+	if err = tx.QueryRow("SELECT count(*) FROM entity_links WHERE state='linked'").Scan(&beforeLinked); err != nil {
+		return 0, 0, err
+	}
+	now := stamp()
+
+	// 1. Ensure bound projects (and their configured aliases) exist as active entities.
+	boundEntityByProject := map[string]string{}
+	if onlyEntityID == "" {
+		bRows, bErr := tx.Query("SELECT DISTINCT project, aliases FROM bindings WHERE project<>''")
+		if bErr != nil {
+			return 0, 0, bErr
+		}
+		type bRec struct{ project, aliases string }
+		var bList []bRec
+		for bRows.Next() {
+			var r bRec
+			if err = bRows.Scan(&r.project, &r.aliases); err != nil {
+				bRows.Close()
+				return 0, 0, err
+			}
+			bList = append(bList, r)
+		}
+		bRows.Close()
+		if err = bRows.Err(); err != nil {
+			return 0, 0, err
+		}
+		for _, r := range bList {
+			if r.project == "" || r.project == defaultProject {
+				continue
+			}
+			if len(projectFamily) > 0 && !slices.Contains(projectFamily, r.project) {
+				continue
+			}
+			eid, _, uErr := upsertEntityTx(tx, r.project, "object", "binding", "active", "verified", false)
+			if uErr != nil {
+				return 0, 0, uErr
+			}
+			if eid == "" {
+				continue
+			}
+			boundEntityByProject[r.project] = eid
+			for _, al := range splitAliases(r.aliases) {
+				if disp, norm, ok := validEntityName(al, false); ok {
+					_, _ = tx.Exec(`INSERT OR IGNORE INTO entity_aliases(entity,normalized,display,origin,trust) VALUES(?,?,?,'binding','verified')`,
+						eid, norm, disp)
+				}
+			}
+		}
+	}
+
+	// 2. Load unambiguous active verified aliases once for the entire scan.
+	aRows, err := tx.Query(`SELECT e.id, a.normalized, a.display
+ FROM entity_aliases a JOIN entities e ON e.id=a.entity
+ WHERE e.state='active' AND a.trust='verified'`)
+	if err != nil {
+		return 0, 0, err
+	}
+	type aliasTerm struct {
+		entity string
+		term   string
+	}
+	byTerm := map[string][]string{}
+	var allTerms []aliasTerm
+	for aRows.Next() {
+		var eid, norm, disp string
+		if err = aRows.Scan(&eid, &norm, &disp); err != nil {
+			aRows.Close()
+			return 0, 0, err
+		}
+		if !slices.Contains(byTerm[norm], eid) {
+			byTerm[norm] = append(byTerm[norm], eid)
+		}
+		allTerms = append(allTerms, aliasTerm{entity: eid, term: disp})
+	}
+	aRows.Close()
+	if err = aRows.Err(); err != nil {
+		return 0, 0, err
+	}
+
+	var uniqueTerms []aliasTerm
+	var targetTerms []aliasTerm
+	seenPair := map[string]bool{}
+	for _, at := range allTerms {
+		norm := normalizeEntityName(at.term)
+		if len(byTerm[norm]) != 1 {
+			continue
+		}
+		key := at.entity + "\x00" + norm
+		if seenPair[key] {
+			continue
+		}
+		seenPair[key] = true
+		uniqueTerms = append(uniqueTerms, at)
+		if onlyEntityID == "" || at.entity == onlyEntityID {
+			targetTerms = append(targetTerms, at)
+		}
+	}
+	if len(targetTerms) == 0 && len(boundEntityByProject) == 0 {
+		return 0, 0, nil
+	}
+
+	// 3. Scan unarchived memories in bounded pages to keep memory footprint low.
+	cond := "archived=0"
+	baseArgs := []any{}
+	if len(projectFamily) > 0 {
+		placeholders := strings.Repeat("?,", len(projectFamily))
+		placeholders = placeholders[:len(placeholders)-1]
+		cond += " AND project IN (" + placeholders + ")"
+		for _, p := range projectFamily {
+			baseArgs = append(baseArgs, p)
+		}
+	}
+	type memRow struct {
+		m    Memory
+		body []byte
+	}
+	type insRef struct {
+		id, topic, stmt, anchor string
+		seq                     int
+	}
+	const pageSize = 200
+	for offset := 0; ; offset += pageSize {
+		qArgs := append(append([]any{}, baseArgs...), pageSize, offset)
+		mRows, qErr := tx.Query("SELECT id,title,project,at,source_updated,saved,body FROM memories WHERE "+cond+" ORDER BY saved DESC, id LIMIT ? OFFSET ?", qArgs...)
+		if qErr != nil {
+			return scanned, 0, qErr
+		}
+		var batch []memRow
+		for mRows.Next() {
+			var r memRow
+			if err = mRows.Scan(&r.m.ID, &r.m.Title, &r.m.Project, &r.m.At, &r.m.UpdatedAt, &r.m.Saved, &r.body); err != nil {
+				mRows.Close()
+				return scanned, 0, err
+			}
+			batch = append(batch, r)
+		}
+		mRows.Close()
+		if err = mRows.Err(); err != nil {
+			return scanned, 0, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for i := range batch {
+			m := &batch[i].m
+			if json.Unmarshal(batch[i].body, &m.Messages) != nil || len(m.Messages) == 0 {
+				continue
+			}
+			scanned++
+			rankAt := entityRankAt(m)
+			projectEntityID := boundEntityByProject[m.Project]
+			matchedEntities := map[string]bool{}
+			if projectEntityID != "" {
+				anchor := anchorOf(m.Messages[:1])
+				if err = linkEntityMentionTx(tx, projectEntityID, m.ID, 0, anchor, "binding", rankAt); err != nil {
+					return scanned, 0, err
+				}
+				_, _ = tx.Exec("UPDATE entities SET updated_at=? WHERE id=?", now, projectEntityID)
+				matchedEntities[projectEntityID] = true
+			}
+
+			titleLower := strings.ToLower(m.Title)
+			// Pre-clean up to 20 early non-private messages once per memory.
+			type cleanMsg struct {
+				seq  int
+				text string
+			}
+			var early []cleanMsg
+			for seq, msg := range m.Messages {
+				if seq >= 20 {
+					break
+				}
+				if msg.Text == "" || privateText(msg.Text) {
+					continue
+				}
+				early = append(early, cleanMsg{seq: seq, text: strings.ToLower(cleanHandoffLine(msg.Text))})
+			}
+
+			termsToScan := targetTerms
+			if onlyEntityID == "" {
+				termsToScan = uniqueTerms
+			}
+			for _, at := range termsToScan {
+				if titleLower != "" && containsProjectTerm(titleLower, at.term) {
+					if err = linkEntityMentionTx(tx, at.entity, m.ID, 0, anchorOf(m.Messages[:1]), "rule", rankAt); err != nil {
+						return scanned, 0, err
+					}
+					matchedEntities[at.entity] = true
+					continue
+				}
+				for _, cm := range early {
+					if containsProjectTerm(cm.text, at.term) {
+						if err = linkEntityMentionTx(tx, at.entity, m.ID, cm.seq, anchorOf(m.Messages[cm.seq:cm.seq+1]), "rule", rankAt); err != nil {
+							return scanned, 0, err
+						}
+						matchedEntities[at.entity] = true
+						break
+					}
+				}
+			}
+
+			// Link valid confirmed/inferred insights on this memory accurately.
+			insRows, iErr := tx.Query(`SELECT id,topic,statement,end_seq,anchor FROM insights WHERE memory=? AND valid=1 AND status IN ('confirmed','inferred')`, m.ID)
+			if iErr != nil {
+				return scanned, 0, iErr
+			}
+			var insList []insRef
+			for insRows.Next() {
+				var r insRef
+				if err = insRows.Scan(&r.id, &r.topic, &r.stmt, &r.seq, &r.anchor); err != nil {
+					insRows.Close()
+					return scanned, 0, err
+				}
+				insList = append(insList, r)
+			}
+			insRows.Close()
+			if err = insRows.Err(); err != nil {
+				return scanned, 0, err
+			}
+			for _, ins := range insList {
+				hay := strings.ToLower(ins.topic + " " + ins.stmt)
+				var hits []string
+				for _, at := range uniqueTerms {
+					if containsProjectTerm(hay, at.term) && !slices.Contains(hits, at.entity) {
+						hits = append(hits, at.entity)
+					}
+				}
+				if len(hits) == 1 {
+					if onlyEntityID == "" || hits[0] == onlyEntityID {
+						if err = linkEntityInsightTx(tx, hits[0], m.ID, ins.id, ins.seq, ins.anchor, "rule", rankAt); err != nil {
+							return scanned, 0, err
+						}
+					}
+				} else if onlyEntityID == "" && len(hits) == 0 && projectEntityID != "" && len(matchedEntities) == 1 {
+					if err = linkEntityInsightTx(tx, projectEntityID, m.ID, ins.id, ins.seq, ins.anchor, "binding", rankAt); err != nil {
+						return scanned, 0, err
+					}
+				}
+			}
+		}
+		if len(batch) < pageSize {
+			break
+		}
+	}
+
+	var afterLinked int
+	if err = tx.QueryRow("SELECT count(*) FROM entity_links WHERE state='linked'").Scan(&afterLinked); err != nil {
+		return scanned, 0, err
+	}
+	if afterLinked > beforeLinked {
+		linked = afterLinked - beforeLinked
+	}
+	return scanned, linked, nil
+}
+
+func (s *Store) backfillEntityRules(project string) (EntityBackfillReport, error) {
+	var rep EntityBackfillReport
+	project = strings.TrimSpace(project)
+	var family []string
+	if project != "" {
+		family = s.projectFamily(project)
+	}
+	err := s.transact(func(tx *sql.Tx) error {
+		var e error
+		rep.Scanned, rep.Linked, e = backfillEntityRulesTx(tx, family, "")
+		return e
+	})
+	if err == nil && rep.Linked > 0 {
+		s.libraryRevision.Add(1)
+	}
+	return rep, err
+}
+
+// enqueueEntityModelBackfill runs 0-token rule matching first and then queues
+// unarchived memories whose current digest has not been model-scanned for
+// entities yet. Memories without valid insights queue in 'full' mode; memories
+// that already have insights queue in lightweight 'entities' mode so existing
+// conclusions are never duplicated or overwritten.
+func (s *Store) enqueueEntityModelBackfill(project string, retryFailed bool, limit int) (EntityBackfillReport, error) {
+	var rep EntityBackfillReport
+	cfg := s.cfg.active.Load()
+	canModel := cfg != nil && (cfg.Summary.Mode == "local" || (cfg.Summary.Mode == "external" && cfg.AutoConsolidate))
+	if !canModel {
+		return rep, errors.New("模型补抽线索需要启用本地模型或在设置中开启外部自动整理")
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	project = strings.TrimSpace(project)
+	var family []string
+	if project != "" {
+		family = s.projectFamily(project)
+	}
+	err := s.transact(func(tx *sql.Tx) error {
+		var e error
+		rep.Scanned, rep.Linked, e = backfillEntityRulesTx(tx, family, "")
+		if e != nil {
+			return e
+		}
+		cond := "m.archived=0"
+		args := []any{}
+		if len(family) > 0 {
+			placeholders := strings.Repeat("?,", len(family))
+			placeholders = placeholders[:len(placeholders)-1]
+			cond += " AND m.project IN (" + placeholders + ")"
+			for _, p := range family {
+				args = append(args, p)
+			}
+		} else {
+			cond += " AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.project=m.project AND b.extract=0)"
+		}
+		args = append(args, limit)
+		rows, err := tx.Query("SELECT m.id,m.digest,m.entities_digest FROM memories m WHERE "+cond+" ORDER BY m.saved DESC LIMIT ?", args...)
+		if err != nil {
+			return err
+		}
+		type item struct{ id, digest, scannedDigest string }
+		var candidates []item
+		for rows.Next() {
+			var it item
+			if err = rows.Scan(&it.id, &it.digest, &it.scannedDigest); err != nil {
+				rows.Close()
+				return err
+			}
+			candidates = append(candidates, it)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		for _, it := range candidates {
+			if it.scannedDigest != "" && it.scannedDigest == it.digest {
+				rep.Skipped++
+				continue
+			}
+			var tries int
+			jobErr := tx.QueryRow("SELECT tries FROM knowledge_jobs WHERE memory=? AND digest=?", it.id, it.digest).Scan(&tries)
+			if jobErr == nil {
+				if tries < 3 || !retryFailed {
+					rep.Skipped++
+					continue
+				}
+			} else if !errors.Is(jobErr, sql.ErrNoRows) {
+				return jobErr
+			}
+			var hasInsight bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM insights WHERE memory=? AND valid=1 AND status<>'rejected')", it.id).Scan(&hasInsight); err != nil {
+				return err
+			}
+			if hasInsight {
+				if err = queueKnowledgeEntities(tx, it.id); err != nil {
+					return err
+				}
+			} else {
+				m, err := readMemory(tx, it.id)
+				if err != nil {
+					return err
+				}
+				if err = deriveRules(tx, m); err != nil {
+					return err
+				}
+				if err = queueKnowledge(tx, it.id); err != nil {
+					return err
+				}
+			}
+			rep.Queued++
+		}
+		return nil
+	})
+	if err == nil && rep.Linked > 0 {
+		s.libraryRevision.Add(1)
+	}
+	return rep, err
 }
 
 func (s *Store) mergeEntities(sourceID, targetID string) error {
