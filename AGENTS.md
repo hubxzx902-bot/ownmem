@@ -60,6 +60,12 @@
 | 检索排序 / 召回逻辑 / 重排器 | `python3 -m unittest discover -s benchmark -v`、`make benchmark`（及按需 `scripts/check_reranker.cjs`） |
 | Docker / 部署模板 | `docker compose config --quiet`、`docker compose -f deploy/lightsail/compose.yaml config --quiet` 与 `OWNMEM_DOMAIN=mem.example.com docker compose -f deploy/cloud/compose.yaml config --quiet` |
 
+### 6. GitHub 同步规范
+
+- **每次改动必须同步至 GitHub**：每次完成代码、文档或配置修改并通过对应验证门禁后，必须将本次任务相关的改动 `git commit` 并 `git push` 到 GitHub 远端（`origin`，`git@github.com:hubxzx902-bot/ownmem.git`）的当前跟踪分支（默认 `main`）。
+- **精准暂存与防泄密**：提交前先检查 `git status` 与 `git diff`，仅暂存本次任务涉及的文件，不误夹带无关未提交改动，严禁提交 `.local/`、`data/`、`bin/`、`*.log`、密钥或个人库文件。
+- **汇报同步结果**：交付回复中须明确说明提交哈希（commit SHA）、推送分支及推送状态；如因网络、认证或远端分支冲突导致推送失败，须明确报告具体错误，禁止静默跳过。
+
 ---
 
 ## 二、Ownmem 记忆使用规则
