@@ -49,14 +49,17 @@ function provider(key, p) {
  ${isVector ? '' : input('outputRate', '输出单价（元 / 百万 Token）', '按实际费率填写', 'number')}</div>
  ${isVector ? `<label class="check consent"><input name="confirm" type="checkbox">我同意将已有和未来的未归档文本片段、标题和搜索词发送至上述向量服务，启用后会重建索引。</label>` : '<p class="help">每次提炼会把选中的对话原文发送给上述服务。</p>'}
  </div>
- <button type="button" class="test" data-probe="${key}">测试已保存的连接</button></section>`;
+ <button type="button" class="test" data-probe="${key}">测试连接</button></section>`;
 }
-function reranker(config, status) {
-  const mode = config.mode || (config.enabled ? 'local' : 'off');
+function formatRerankStatus(status) {
   const label = {
     off: '已关闭', idle: '已开启，尚未测试', running: '正在打分', ready: '上次连接测试通过',
     applied: '上次重排成功', busy: '服务繁忙', budget: '月预算不足', offline: '未连接', invalid: '评分无效', timeout: '上次请求超时',
   }[status.state] || status.state;
+  return `已保存的配置 · ${label}${status.ms ? ' · ' + status.ms + ' 毫秒' : ''}${status.state === 'applied' ? ' · ' + status.candidates + ' 条' : ''}`;
+}
+function reranker(config, status) {
+  const mode = config.mode || (config.enabled ? 'local' : 'off');
   const input = (field, text, hint, type = 'text') =>
     `<label>${text}<input autocomplete="off" name="reranker-${field}" placeholder="${esc(hint)}" type="${type}" ${type === 'number' ? 'min="0" step="any"' : ''} value="${esc(config[field] || '')}"></label>`;
   return `<section class="model-set" data-feature="reranker">
@@ -88,9 +91,9 @@ function reranker(config, status) {
  <label>超时（毫秒）<input name="reranker-ext-timeout" type="number" min="100" max="10000" value="${config.timeout_ms || 4000}"></label></div>
  </div>
  <p id="rank-vector-off" class="help">向量检索已关闭。可单独测试连接，搜索时不会重排。</p>
- <small id="rerank-status" class="help" role="status">已保存的配置 · ${label}${status.ms ? ' · ' + status.ms + ' 毫秒' : ''}${status.state === 'applied' ? ' · ' + status.candidates + ' 条' : ''}</small>
+ <small id="rerank-status" class="help" role="status">${formatRerankStatus(status)}</small>
  <p class="help">服务繁忙、超时或不可用时沿用原排序。</p>
- <button type="button" class="test" data-probe="reranker">测试已保存的连接</button></section>`;
+ <button type="button" class="test" data-probe="reranker">测试连接</button></section>`;
 }
 function connectors(data) {
   const addr = location.origin + '/mcp';
@@ -198,19 +201,19 @@ export async function settings() {
     api('insights/events?limit=12').catch(() => []),
     api('projects').catch(() => []),
   ]);
-  const config = data.settings;
+  let config = data.settings;
   modal.className = 'preferences';
   modal.innerHTML = `<form autocomplete="off">
  <header><h2 id="modalTitle">记忆库设置</h2><button type="button" class="icon close" aria-label="关闭窗口">${ico('X')}</button></header>
  <div class="tabs"><button type="button" data-tab="models">模型与用量</button><button type="button" data-tab="sources">采集与接入</button><button type="button" data-tab="auto">自动记忆</button><button type="button" data-tab="grants">MCP 授权</button></div>
  <div class="settings-main">
  <div data-pane="models" class="fields">
- <p class="help">${st.facets.all} 条未归档记忆 · ${st.facets.ready} / ${st.facets.parts} 个片段已向量化</p>
+ <p id="models-facets" class="help">${st.facets.all} 条未归档记忆 · ${st.facets.ready} / ${st.facets.parts} 个片段已向量化</p>
  ${actions.map((key) => provider(key, config[key])).join('')}
  <label class="check"><input type="checkbox" name="autoConsolidate" ${config.autoConsolidate ? 'checked' : ''}>启用自动整理与乐观合并（允许后台使用已配置的本地或外部内容整理模型自动写入生效记忆、印证升级与替换未锁定旧结论，所有变更可一键撤销）</label>
  ${reranker(config.reranker, data.rerank_status)}
  <div class="pair"><label>每月外部预算（元）<input type="number" name="monthly" min="0" max="100000" step="0.01" value="${config.monthly}"></label>
- <label>本月估算费用（元）<output>${Number(data.spent).toFixed(4)}</output></label></div>
+ <label>本月估算费用（元）<output id="monthly-spent">${Number(data.spent).toFixed(4)}</output></label></div>
  <p class="help">按设置的单价预留费用，超出预算不再发起请求。外部连接测试也会产生用量。密钥单独存放在本机 settings.json，备份不包含密钥。</p>
  </div>
  <div data-pane="sources" hidden>${connectors(data)}</div>
@@ -218,7 +221,8 @@ export async function settings() {
  <div data-pane="grants" hidden>${grantPanel()}</div>
  </div>
  <p role="alert" id="failure"></p>
- <footer><button type="button" id="logout">退出登录</button><button type="button" class="btn close">取消</button><button type="submit" class="btn primary">保存设置</button></footer>
+ <p role="status" id="saved-status"></p>
+ <footer><button type="button" id="logout">退出登录</button><button type="button" class="btn close">关闭</button><button type="submit" class="btn primary">保存设置</button></footer>
  </form>`;
   const form = modal.querySelector('form');
   const field = (name) => form.elements.namedItem(name);
@@ -227,10 +231,10 @@ export async function settings() {
 
   function makeFallbackProfile(feature, src) {
     const mode =
-      feature === 'reranker'
-        ? src.mode || (src.enabled ? 'local' : 'external')
-        : src.mode === 'local' || src.mode === 'external'
-          ? src.mode
+      src.mode === 'local' || src.mode === 'external'
+        ? src.mode
+        : feature === 'reranker' && src.enabled
+          ? 'local'
           : 'external';
     return {
       id: `p_${feature}_init`,
@@ -382,8 +386,70 @@ export async function settings() {
     $('.settings-main').scrollTop = 0;
     const grants = name === 'grants';
     form.querySelector('footer button[type=submit]').hidden = grants;
-    form.querySelector('footer .close').textContent = grants ? '关闭' : '取消';
     if (grants) refreshGrants();
+  };
+  const readProvider = (key) => {
+    const v = (attr) => field(key + '-' + attr)?.value || '';
+    return {
+      mode: v('mode'),
+      base: v('base'),
+      model: v('model'),
+      externalBase: v('externalBase'),
+      externalModel: v('externalModel'),
+      inputRate: Number(v('inputRate')) || 0,
+      outputRate: key === 'summary' ? Number(v('outputRate')) || 0 : 0,
+      key: v('key'),
+      clearKey: !!field(key + '-clearKey')?.checked,
+    };
+  };
+  const readReranker = () => {
+    const rMode = field('reranker-mode')?.value || 'off';
+    if (rMode === 'local') {
+      return {
+        ...config.reranker,
+        mode: 'local',
+        enabled: true,
+        port: Number(field('reranker-port')?.value) || 0,
+        timeout_ms: Number(field('reranker-timeout')?.value) || 0,
+      };
+    }
+    if (rMode === 'external') {
+      return {
+        ...config.reranker,
+        mode: 'external',
+        enabled: true,
+        timeout_ms: Number(field('reranker-ext-timeout')?.value || 4000),
+        externalBase: field('reranker-externalBase')?.value || '',
+        externalModel: field('reranker-externalModel')?.value || '',
+        key: field('reranker-key')?.value || '',
+        clearKey: !!field('reranker-clearKey')?.checked,
+        inputRate: Number(field('reranker-inputRate')?.value || 0),
+      };
+    }
+    return { ...config.reranker, mode: 'off', enabled: false };
+  };
+  const rerankerChanged = () => {
+    const cur = readReranker();
+    const savedMode = config.reranker.mode || (config.reranker.enabled ? 'local' : 'off');
+    if (cur.mode !== savedMode) return true;
+    if (cur.mode === 'local') {
+      return cur.port !== config.reranker.port || cur.timeout_ms !== config.reranker.timeout_ms;
+    }
+    if (cur.mode === 'external') {
+      return (
+        cur.externalBase.trim().replace(/\/+$/, '') !== (config.reranker.externalBase || '') ||
+        cur.externalModel.trim() !== (config.reranker.externalModel || '') ||
+        cur.timeout_ms !== config.reranker.timeout_ms ||
+        cur.inputRate !== (Number(config.reranker.inputRate) || 0) ||
+        Boolean(cur.key.trim()) ||
+        Boolean(cur.clearKey)
+      );
+    }
+    return false;
+  };
+  const resetProbe = (feat) => {
+    const btn = form.querySelector(`[data-probe="${feat}"]`);
+    if (btn && !busy) btn.textContent = '测试连接';
   };
   const modes = () => {
     list('.model-set[data-feature]').forEach((el) => {
@@ -395,37 +461,36 @@ export async function settings() {
       if (nameWrap) nameWrap.hidden = mode === 'off';
     });
     const rMode = field('reranker-mode').value;
-    const savedMode = config.reranker.mode || (config.reranker.enabled ? 'local' : 'off');
     field('reranker-port').disabled = field('reranker-timeout').disabled = rMode !== 'local';
     $('#rank-vector-off').hidden = field('embedding-mode').value !== 'off' || rMode === 'off';
     $('#rank-port').textContent = field('reranker-port').value;
-    const probe = form.querySelector('[data-probe=reranker]');
-    const changed =
-      rMode !== savedMode ||
-      (rMode === 'local' &&
-        (Number(field('reranker-port').value) !== config.reranker.port ||
-          Number(field('reranker-timeout').value) !== config.reranker.timeout_ms)) ||
-      (rMode === 'external' &&
-        ((field('reranker-externalBase')?.value || '') !== (config.reranker.externalBase || '') ||
-          (field('reranker-externalModel')?.value || '') !== (config.reranker.externalModel || '') ||
-          Boolean(field('reranker-key')?.value) ||
-          Number(field('reranker-ext-timeout')?.value) !== config.reranker.timeout_ms));
-    probe.disabled = !config.reranker.enabled || changed;
-    probe.textContent = probe.disabled ? '保存设置后可测试连接' : '测试已保存的连接';
   };
   let busy = false;
+  form.oninput = (e) => {
+    $('#saved-status').textContent = '';
+    const featCard = e.target.closest('.model-set[data-feature]');
+    if (featCard) resetProbe(featCard.dataset.feature);
+    if (e.target.name === 'reranker-port') {
+      $('#rank-port').textContent = field('reranker-port').value;
+    }
+  };
   form.onchange = (e) => {
+    $('#saved-status').textContent = '';
     const sel = e.target.closest('[data-profile-select]');
     if (sel) {
       const feat = sel.dataset.profileSelect;
       captureFormToProfile(feat);
       profileState[feat].active = sel.value;
       applyProfileToForm(feat, getActiveProfile(feat));
+      resetProbe(feat);
       return;
     }
     const featCard = e.target.closest('.model-set[data-feature]');
-    if (featCard && (e.target.name === featCard.dataset.feature + '-profileName' || e.target.name === featCard.dataset.feature + '-mode')) {
-      captureFormToProfile(featCard.dataset.feature);
+    if (featCard) {
+      if (e.target.name === featCard.dataset.feature + '-profileName' || e.target.name === featCard.dataset.feature + '-mode') {
+        captureFormToProfile(featCard.dataset.feature);
+      }
+      resetProbe(featCard.dataset.feature);
     }
     modes();
   };
@@ -459,6 +524,8 @@ export async function settings() {
       profileState[feat].list.push(fresh);
       profileState[feat].active = fresh.id;
       applyProfileToForm(feat, fresh);
+      resetProbe(feat);
+      $('#saved-status').textContent = '';
       field(feat + '-profileName')?.focus();
       return;
     }
@@ -469,6 +536,8 @@ export async function settings() {
       stFeat.list = stFeat.list.filter((p) => p.id !== stFeat.active);
       stFeat.active = stFeat.list[0].id;
       applyProfileToForm(feat, stFeat.list[0]);
+      resetProbe(feat);
+      $('#saved-status').textContent = '';
       return;
     }
     if (b.id === 'logout') {
@@ -578,16 +647,40 @@ export async function settings() {
       return;
     }
     if (b.dataset.probe) {
+      const feat = b.dataset.probe;
       busy = b.disabled = true;
       $('#failure').textContent = '';
+      $('#saved-status').textContent = '';
       b.textContent = '连接中…';
+      const body = { feature: feat, profileId: profileState[feat]?.active || '' };
+      const monthlyRaw = field('monthly')?.value;
+      if (monthlyRaw !== '' && monthlyRaw !== undefined && Number.isFinite(Number(monthlyRaw))) {
+        body.monthly = Number(monthlyRaw);
+      }
+      if (feat === 'reranker') {
+        body.reranker = readReranker();
+      } else {
+        body.provider = readProvider(feat);
+      }
       try {
-        await api('settings/test', 'POST', { feature: b.dataset.probe });
+        await api('settings/test', 'POST', body);
         b.textContent = '连接正常';
-        if (b.dataset.probe === 'reranker') $('#rerank-status').textContent = '测试通过，已核对模型和示例排序';
+        if (feat === 'reranker') {
+          $('#rerank-status').textContent = rerankerChanged()
+            ? '测试通过，已核对模型和示例排序（当前配置尚未保存）'
+            : '测试通过，已核对模型和示例排序';
+        }
+        if ((feat === 'reranker' ? body.reranker.mode : body.provider.mode) === 'external') {
+          api('settings')
+            .then((fresh) => {
+              const out = $('#monthly-spent');
+              if (out && fresh) out.textContent = Number(fresh.spent).toFixed(4);
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         b.textContent = '重新测试';
-        if (b.dataset.probe === 'reranker') $('#rerank-status').textContent = '连接测试失败，检索保留原排序';
+        if (feat === 'reranker') $('#rerank-status').textContent = '连接测试失败，检索保留原排序';
         $('#failure').textContent = err.message;
       } finally {
         busy = b.disabled = false;
@@ -598,6 +691,11 @@ export async function settings() {
     e.preventDefault();
     if (busy || !form.querySelector('[data-pane=grants]').hidden) return;
     busy = true;
+    const submitBtn = form.querySelector('footer button[type=submit]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = '保存中…';
+    $('#failure').textContent = '';
+    $('#saved-status').textContent = '';
     for (const feat of allFeatures) captureFormToProfile(feat);
     const values = Object.fromEntries(new FormData(form));
     const serializeProfiles = (feat) =>
@@ -630,60 +728,50 @@ export async function settings() {
         reranker: serializeProfiles('reranker'),
         activeReranker: profileState.reranker.active,
       },
+      reranker: readReranker(),
     };
-    const rMode = values['reranker-mode'];
-    if (rMode === 'local') {
-      payload.reranker = {
-        ...config.reranker,
-        mode: 'local',
-        enabled: true,
-        port: Number(values['reranker-port']),
-        timeout_ms: Number(values['reranker-timeout']),
-      };
-    } else if (rMode === 'external') {
-      payload.reranker = {
-        ...config.reranker,
-        mode: 'external',
-        enabled: true,
-        timeout_ms: Number(values['reranker-ext-timeout'] || 4000),
-        externalBase: values['reranker-externalBase'] || '',
-        externalModel: values['reranker-externalModel'] || '',
-        key: values['reranker-key'] || '',
-        clearKey: !!values['reranker-clearKey'],
-        inputRate: Number(values['reranker-inputRate'] || 0),
-      };
-    } else {
-      payload.reranker = { ...config.reranker, mode: 'off', enabled: false };
-    }
     for (const key of actions) {
-      const v = (attr) => values[key + '-' + attr] || '';
-      payload[key] = {
-        mode: v('mode'),
-        base: v('base'),
-        model: v('model'),
-        externalBase: v('externalBase'),
-        externalModel: v('externalModel'),
-        inputRate: Number(v('inputRate')),
-        outputRate: Number(v('outputRate')),
-        key: v('key'),
-        clearKey: !!v('clearKey'),
-      };
+      payload[key] = readProvider(key);
     }
     try {
-      await api('settings', 'PUT', payload);
+      const saved = await api('settings', 'PUT', payload);
       for (const [i, w] of auto.bindings.entries()) {
         const change = { ...w, aliases: values['w' + i + '-aliases'] || '' };
         for (const key of ['recall', 'capture', 'extract']) change[key] = !!values['w' + i + '-' + key];
-        if (JSON.stringify(change) !== JSON.stringify(w)) await api('automation', 'PUT', change);
+        if (JSON.stringify(change) !== JSON.stringify(w)) {
+          await api('automation', 'PUT', change);
+          auto.bindings[i] = change;
+        }
       }
-      modal.close();
+      const fresh = await api('settings').catch(() => null);
+      config = fresh?.settings || saved;
+      profileState.embedding = initProfileState('embedding', config.profiles?.embedding, config.profiles?.activeEmbedding, config.embedding);
+      profileState.summary = initProfileState('summary', config.profiles?.summary, config.profiles?.activeSummary, config.summary);
+      profileState.reranker = initProfileState('reranker', config.profiles?.reranker, config.profiles?.activeReranker, config.reranker);
+      for (const feat of allFeatures) {
+        applyProfileToForm(feat, getActiveProfile(feat), true);
+      }
+      if (field('confirm')) field('confirm').checked = false;
+      if (fresh) {
+        const out = $('#monthly-spent');
+        if (out) out.textContent = Number(fresh.spent).toFixed(4);
+        const rStatus = $('#rerank-status');
+        if (rStatus && fresh.rerank_status) rStatus.textContent = formatRerankStatus(fresh.rerank_status);
+      }
       st.facets = await api('status');
+      const facetsEl = $('#models-facets');
+      if (facetsEl) {
+        facetsEl.textContent = `${st.facets.all} 条未归档记忆 · ${st.facets.ready} / ${st.facets.parts} 个片段已向量化`;
+      }
       drawNav();
+      $('#saved-status').textContent = '设置已保存';
       notify('设置已保存');
     } catch (err) {
       $('#failure').textContent = err.message;
       tab('models');
     } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '保存设置';
       busy = false;
     }
   };

@@ -72,7 +72,8 @@ async function run() {
     const mode = page.locator('[name=reranker-mode]');
     const save = async () => {
       await page.locator('#modal [type=submit]').click();
-      await page.locator('#modal').waitFor({ state: 'hidden' });
+      await page.locator('#saved-status').filter({ hasText: '设置已保存' }).waitFor();
+      assert.equal(await page.locator('#modal').isVisible(), true);
     };
     const question = '周末出行遇到雨天怎么办？';
     const search = () => api('/api/memories?q=' + encodeURIComponent(question));
@@ -89,17 +90,19 @@ async function run() {
     await page.locator('#rank-vector-off').waitFor();
     await page.locator('[name=embedding-mode]').selectOption('local');
     assert(await page.locator('#rank-vector-off').isHidden());
-    assert(await page.locator('[data-probe=reranker]').isDisabled());
+    assert.equal(await page.locator('[data-probe=reranker]').isDisabled(), false);
+    await page.locator('[data-probe=reranker]').click();
+    await page.locator('#rerank-status').filter({ hasText: '测试通过' }).waitFor();
     for (const width of [320, 390, 1280]) {
       await page.setViewportSize({ width, height: 844 });
       assert(await page.locator('.settings-main').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     }
     await save();
-    await settings();
     assert.equal(await mode.inputValue(), 'local');
     await page.locator('[data-probe=reranker]').click();
     await page.locator('#rerank-status').filter({ hasText: '测试通过' }).waitFor();
     await page.keyboard.press('Escape');
+    await page.locator('#modal').waitFor({ state: 'hidden' });
     await page.locator('#query').fill(question);
     await page.locator('#choices .hint').filter({ hasText: '本地重排' }).waitFor();
     const after = await search();
@@ -116,6 +119,8 @@ async function run() {
     // Our isolated Go process has no sidecar health route; no candidate text should be posted.
     await page.locator('[name=reranker-port]').fill(String(port));
     await save();
+    await page.keyboard.press('Escape');
+    await page.locator('#modal').waitFor({ state: 'hidden' });
     const { rerank, ...fallback } = await search();
     assert.equal(rerank, 'offline');
     assert.deepEqual(fallback, before);
@@ -126,6 +131,8 @@ async function run() {
     await page.locator('#rerank-status').filter({ hasText: '未连接' }).waitFor();
     await mode.selectOption('off');
     await save();
+    await page.keyboard.press('Escape');
+    await page.locator('#modal').waitFor({ state: 'hidden' });
     assert.deepEqual(await search(), before);
     assert.deepEqual(errors, []);
     console.log('Real reranker, probe, responsive settings, Web/MCP citations, fallback and off/on/off verified.');

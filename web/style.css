@@ -2498,6 +2498,15 @@ dialog h3 {
   display: none;
 }
 
+#saved-status {
+  color: var(--ok);
+  font-size: 13px;
+}
+
+#saved-status:empty {
+  display: none;
+}
+
 .danger {
   background: var(--alert);
   color: #ffffff;

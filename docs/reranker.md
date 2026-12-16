@@ -4,7 +4,7 @@
 
 支持两种后端模式：
 - **本机 Qwen3（Apple Silicon Mac）**：固定访问 `127.0.0.1:<port>` 的本地 MLX 边车。
-- **外部 API（Linux 云服务器推荐）**：在「记忆库设置 → 模型与用量 → 重排服务」选择「外部 API」，填写兼容标准 `/rerank` 格式（SiliconFlow / Jina / Cohere / DashScope 等）的 Base URL、模型 ID、API Key 和人民币单价。调用占用 0 本地内存，计入统一月度预算，超预算、超时或服务异常时自动回退原排序。
+- **外部 API（Linux 云服务器推荐）**：在「记忆库设置 → 模型与用量 → 重排服务」选择「外部 API」，填写兼容标准 `/rerank` 格式（SiliconFlow / Jina / Cohere / Fireworks / Together / Voyage 等）或阿里云百炼 DashScope（原生 `https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank` / `https://dashscope.aliyuncs.com/api/v1` 与兼容端点 `https://dashscope.aliyuncs.com/compatible-api/v1`）的 Base URL、模型 ID、API Key 和人民币单价。调用占用 0 本地内存，计入统一月度预算，超预算、超时或服务异常时自动回退原排序。
 
 ## 在 Apple 芯片 Mac 上试用
 
@@ -29,7 +29,7 @@ go build -trimpath -o bin/ownmem-rerank ./cmd/ownmem
 ```
 
 1. 打开 [独立实例](http://127.0.0.1:17839/)，可用 [examples/conversations.json](../examples/conversations.json) 作为示例。等向量索引就绪。
-2. 在「记忆库设置 → 模型与用量 → 本地重排」选择「本机 Qwen3」，保存。默认端口 17838，超时 2000 毫秒。再打开设置，点击「测试已保存的连接」。测试只用固定问句和两条合成文本。
+2. 在「记忆库设置 → 模型与用量 → 重排服务」选择「本机 Qwen3」（默认端口 17838，超时 2000 毫秒），可直接点击「测试连接」核对模型与示例排序（只用固定问句和两条合成文本），确认通过后再点击「保存设置」（保存后窗口保持打开）。
 3. 主动提问时查看结果栏的「混合检索 · 本地重排」。设置页显示最近一次调用的状态、耗时和候选数。MCP 使用同一实例的 `/mcp`，`memory_search` 传 `mode=manual` 或省略模式。
 4. 需要停用时将开关改为「关闭」并保存，重排终端按 Ctrl+C 释放模型。只停止模型也会让搜索回到原排序。两个实例不要同时打开同一个库。要更新现有实例，先按[迁移说明](../README.md#迁移)保存快照及旧二进制，正常停止旧服务后再以同一数据目录和端口运行新程序。
 

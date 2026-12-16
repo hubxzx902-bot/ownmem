@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,10 +47,11 @@ type rerankStatus struct {
 }
 
 type reranker struct {
-	base     string
-	timeout  time.Duration
-	external *providerCall
-	last     atomic.Pointer[rerankStatus]
+	base      string
+	timeout   time.Duration
+	external  *providerCall
+	last      atomic.Pointer[rerankStatus]
+	ephemeral bool
 }
 
 func resolveReranker(c *RerankSettings, prev RerankSettings) error {
@@ -218,7 +220,7 @@ func (s *Store) rankScores(ctx context.Context, r *reranker, q string, documents
 	if problem != "" {
 		return nil, problem
 	}
-	if !health.Ready || s.cfg.active.Load().ranker != r {
+	if !health.Ready || (!r.ephemeral && s.cfg.active.Load().ranker != r) {
 		return nil, "offline"
 	}
 	body, _ := json.Marshal(map[string]any{"query": q, "documents": documents})
@@ -226,7 +228,7 @@ func (s *Store) rankScores(ctx context.Context, r *reranker, q string, documents
 	if problem != "" {
 		return nil, problem
 	}
-	if len(response.Scores) != len(documents) || s.cfg.active.Load().ranker != r {
+	if len(response.Scores) != len(documents) || (!r.ephemeral && s.cfg.active.Load().ranker != r) {
 		return nil, "invalid"
 	}
 	for _, v := range response.Scores {
@@ -245,22 +247,77 @@ func (s *Store) rankScores(ctx context.Context, r *reranker, q string, documents
 	return scores, "applied"
 }
 
-func (s *Store) rankScoresExternal(ctx context.Context, r *reranker, q string, documents []string, probe bool) ([]float64, string) {
-	var raw struct {
-		Results []struct {
-			Index          int      `json:"index"`
-			RelevanceScore *float64 `json:"relevance_score"`
-			Score          *float64 `json:"score"`
-		} `json:"results"`
-		Scores []*float64 `json:"scores"`
+type externalRerankItem struct {
+	Index          int      `json:"index"`
+	RelevanceScore *float64 `json:"relevance_score"`
+	Score          *float64 `json:"score"`
+}
+
+func isDashScopeHost(host string) bool {
+	h := strings.ToLower(host)
+	return h == "dashscope.aliyuncs.com" || h == "dashscope-intl.aliyuncs.com" || strings.HasSuffix(h, ".maas.aliyuncs.com")
+}
+
+// externalRerankRequest adapts both standard Cohere/Jina/SiliconFlow /rerank
+// endpoints and Alibaba Cloud DashScope endpoints (native text-rerank and
+// /compatible-api/v1/reranks).
+func externalRerankRequest(base, model, query string, documents []string) (string, map[string]any) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(base), "/"))
+	path := ""
+	host := ""
+	if err == nil {
+		path = strings.ToLower(strings.TrimRight(u.Path, "/"))
+		host = u.Hostname()
 	}
-	payload := map[string]any{
-		"model":            r.external.provider.ExternalModel,
-		"query":            q,
+	if strings.HasSuffix(path, "/text-rerank") || (isDashScopeHost(host) && !strings.Contains(path, "/compatible-api")) {
+		route := ""
+		switch {
+		case strings.HasSuffix(path, "/services/rerank/text-rerank/text-rerank"):
+			route = ""
+		case strings.HasSuffix(path, "/services/rerank/text-rerank"):
+			route = "/text-rerank"
+		case strings.HasSuffix(path, "/api/v1"):
+			route = "/services/rerank/text-rerank/text-rerank"
+		case path == "":
+			route = "/api/v1/services/rerank/text-rerank/text-rerank"
+		}
+		return route, map[string]any{
+			"model": model,
+			"input": map[string]any{
+				"query":     query,
+				"documents": documents,
+			},
+			"parameters": map[string]any{
+				"return_documents": false,
+			},
+		}
+	}
+	route := "/rerank"
+	switch {
+	case strings.HasSuffix(path, "/rerank") || strings.HasSuffix(path, "/reranks"):
+		route = ""
+	case isDashScopeHost(host) && strings.Contains(path, "/compatible-api"):
+		route = "/reranks"
+	}
+	return route, map[string]any{
+		"model":            model,
+		"query":            query,
 		"documents":        documents,
 		"return_documents": false,
 	}
-	err := r.external.request(ctx, "/rerank", payload, 0, &raw)
+}
+
+func (s *Store) rankScoresExternal(ctx context.Context, r *reranker, q string, documents []string, probe bool) ([]float64, string) {
+	var raw struct {
+		Results []externalRerankItem `json:"results"`
+		Output  struct {
+			Results []externalRerankItem `json:"results"`
+		} `json:"output"`
+		Data   []externalRerankItem `json:"data"`
+		Scores []*float64           `json:"scores"`
+	}
+	route, payload := externalRerankRequest(r.external.provider.ExternalBase, r.external.provider.ExternalModel, q, documents)
+	err := r.external.request(ctx, route, payload, 0, &raw)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, "timeout"
@@ -273,13 +330,20 @@ func (s *Store) rankScoresExternal(ctx context.Context, r *reranker, q string, d
 		}
 		return nil, "offline"
 	}
-	if s.cfg.active.Load().ranker != r {
+	if !r.ephemeral && s.cfg.active.Load().ranker != r {
 		return nil, "invalid"
 	}
 	scores := make([]float64, len(documents))
 	filled := make([]bool, len(documents))
-	if len(raw.Results) > 0 {
-		for _, item := range raw.Results {
+	items := raw.Results
+	if len(items) == 0 {
+		items = raw.Output.Results
+	}
+	if len(items) == 0 {
+		items = raw.Data
+	}
+	if len(items) > 0 {
+		for _, item := range items {
 			val := item.RelevanceScore
 			if val == nil {
 				val = item.Score

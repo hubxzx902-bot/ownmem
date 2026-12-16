@@ -1,10 +1,12 @@
 package ownmem
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -308,5 +310,139 @@ func TestMultipleModelProfilesPreserveAndSwitch(t *testing.T) {
 	loaded := reopened.cfg.active.Load().Settings
 	if len(loaded.Profiles.Summary) != 2 || loaded.Profiles.ActiveSummary != "p_a" || loaded.Profiles.Summary[1].Key != "secret-key-b" {
 		t.Fatalf("profiles did not persist cleanly across restart: %+v", loaded.Profiles)
+	}
+}
+
+func TestDirectDraftSettingsProbeWithoutSaving(t *testing.T) {
+	var seenEmbedAuth, seenSummaryAuth, seenRerankAuth string
+	var seenRerankLocal atomic.Int32
+
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/embeddings":
+			seenEmbedAuth = r.Header.Get("Authorization")
+			fmt.Fprint(w, `{"data":[{"index":0,"embedding":[3,4]}],"usage":{"prompt_tokens":5}}`)
+		case "/v1/chat/completions":
+			seenSummaryAuth = r.Header.Get("Authorization")
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"测试通过"}}],"usage":{"prompt_tokens":5,"completion_tokens":3}}`)
+		case "/v1/rerank":
+			seenRerankAuth = r.Header.Get("Authorization")
+			fmt.Fprint(w, `{"results":[{"index":0,"relevance_score":0.9},{"index":1,"relevance_score":0.1}]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer ext.Close()
+
+	localRank := httptest.NewServer(rankHandler(func(w http.ResponseWriter, r *http.Request) {
+		seenRerankLocal.Add(1)
+		fmt.Fprintf(w, `{"model":%q,"scores":[0.95,0.05]}`, rerankModel)
+	}))
+	defer localRank.Close()
+	localRankPort := localRank.Listener.Addr().(*net.TCPAddr).Port
+
+	s := testStore(t, nil)
+	h := s.handler(localBase)
+	postTest := func(body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", localBase+"/api/settings/test", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Direct test unsaved external embedding without saving or checking confirm.
+	w := postTest(map[string]any{
+		"feature": "embedding",
+		"provider": map[string]any{
+			"mode":          "external",
+			"externalBase":  ext.URL + "/v1",
+			"externalModel": "embed-draft",
+			"key":           "draft-embed-key",
+			"inputRate":     1,
+		},
+	})
+	if w.Code != 200 || seenEmbedAuth != "Bearer draft-embed-key" {
+		t.Fatalf("unsaved embedding probe failed: %d %s auth=%q", w.Code, w.Body.String(), seenEmbedAuth)
+	}
+	if s.embedder() != nil || s.cfg.active.Load().Embedding.Mode != "off" {
+		t.Fatal("unsaved probe mutated active embedding settings")
+	}
+
+	// 2. Direct test unsaved local reranker and unsaved external reranker without saving.
+	w = postTest(map[string]any{
+		"feature": "reranker",
+		"reranker": map[string]any{
+			"mode":       "local",
+			"enabled":    true,
+			"port":       localRankPort,
+			"timeout_ms": 2000,
+		},
+	})
+	if w.Code != 200 || seenRerankLocal.Load() != 1 {
+		t.Fatalf("unsaved local reranker probe failed: %d %s calls=%d", w.Code, w.Body.String(), seenRerankLocal.Load())
+	}
+	if s.cfg.active.Load().ranker != nil {
+		t.Fatal("unsaved probe activated reranker")
+	}
+
+	w = postTest(map[string]any{
+		"feature": "reranker",
+		"reranker": map[string]any{
+			"mode":          "external",
+			"enabled":       true,
+			"externalBase":  ext.URL + "/v1",
+			"externalModel": "rerank-draft",
+			"key":           "draft-rerank-key",
+			"inputRate":     1,
+			"timeout_ms":    4000,
+		},
+	})
+	if w.Code != 200 || seenRerankAuth != "Bearer draft-rerank-key" {
+		t.Fatalf("unsaved external reranker probe failed: %d %s auth=%q", w.Code, w.Body.String(), seenRerankAuth)
+	}
+
+	// 3. Direct test an inactive saved profile by profileId without re-entering its key,
+	//    and confirm changing externalBase refuses to reuse the saved key.
+	cfg := s.cfg.active.Load().Settings
+	cfg.Monthly = 0
+	cfg.Profiles.Summary = []ModelProfile{
+		{ID: "p_saved_ext", Name: "已存外部", Mode: "external", ExternalBase: ext.URL + "/v1", ExternalModel: "sum-saved", Key: "saved-profile-key", InputRate: 1, OutputRate: 2},
+	}
+	if err := s.apply(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	// Saved monthly is 0, so passing draft monthly=10 should allow the probe.
+	w = postTest(map[string]any{
+		"feature":   "summary",
+		"profileId": "p_saved_ext",
+		"monthly":   10,
+		"provider": map[string]any{
+			"mode":          "external",
+			"externalBase":  ext.URL + "/v1",
+			"externalModel": "sum-saved",
+			"inputRate":     1,
+			"outputRate":    2,
+		},
+	})
+	if w.Code != 200 || seenSummaryAuth != "Bearer saved-profile-key" {
+		t.Fatalf("saved profile direct probe failed: %d %s auth=%q", w.Code, w.Body.String(), seenSummaryAuth)
+	}
+	// Changing externalBase to an HTTPS host without key must NOT reuse saved-profile-key.
+	w = postTest(map[string]any{
+		"feature":   "summary",
+		"profileId": "p_saved_ext",
+		"monthly":   10,
+		"provider": map[string]any{
+			"mode":          "external",
+			"externalBase":  "https://different.example.com/v1",
+			"externalModel": "sum-saved",
+			"inputRate":     1,
+			"outputRate":    2,
+		},
+	})
+	if w.Code == 200 {
+		t.Fatalf("expected changed externalBase without key to fail: %s", w.Body.String())
 	}
 }

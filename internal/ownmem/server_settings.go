@@ -510,9 +510,10 @@ func masked(c Settings) Settings {
 func month() string { return time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01") }
 
 type providerCall struct {
-	store    *Store
-	config   *activeSettings
-	provider Provider
+	store     *Store
+	config    *activeSettings
+	provider  Provider
+	ephemeral bool
 }
 
 var providersHTTP = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{IdleConnTimeout: 50 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -522,7 +523,7 @@ func (p providerCall) request(ctx context.Context, route string, body any, maxOu
 	if err != nil {
 		return err
 	}
-	if p.store.cfg.active.Load() != p.config {
+	if !p.ephemeral && p.store.cfg.active.Load() != p.config {
 		return errors.New("配置已变更，请重试")
 	}
 	c := p.provider
@@ -577,11 +578,19 @@ func (p providerCall) request(ctx context.Context, route string, body any, maxOu
 			Usage struct {
 				Input  int `json:"prompt_tokens"`
 				Output int `json:"completion_tokens"`
+				Total  int `json:"total_tokens"`
 			} `json:"usage"`
 		}
-		if json.Unmarshal(payload, &result) == nil && result.Usage.Input > 0 && result.Usage.Input <= 1e8 && result.Usage.Output >= 0 && result.Usage.Output <= 1e8 {
-			charge := int64(math.Ceil(float64(result.Usage.Input)*c.InputRate + float64(result.Usage.Output)*c.OutputRate))
-			p.store.db.Exec("UPDATE spend SET amount=max(0,amount+?) WHERE month=?", charge-reserve, ym)
+		if json.Unmarshal(payload, &result) == nil {
+			input := result.Usage.Input
+			output := result.Usage.Output
+			if input == 0 && output == 0 && result.Usage.Total > 0 {
+				input = result.Usage.Total
+			}
+			if input > 0 && input <= 1e8 && output >= 0 && output <= 1e8 {
+				charge := int64(math.Ceil(float64(input)*c.InputRate + float64(output)*c.OutputRate))
+				p.store.db.Exec("UPDATE spend SET amount=max(0,amount+?) WHERE month=?", charge-reserve, ym)
+			}
 		}
 	}
 	return nil
@@ -764,6 +773,131 @@ func (s *Store) summary(ctx context.Context, id string) (string, error) {
 	}
 	return md, nil
 }
+type settingsTestRequest struct {
+	Feature   string          `json:"feature"`
+	ProfileID string          `json:"profileId,omitempty"`
+	Monthly   *float64        `json:"monthly,omitempty"`
+	Provider  *Provider       `json:"provider,omitempty"`
+	Reranker  *RerankSettings `json:"reranker,omitempty"`
+}
+
+func findProfileKey(profiles []ModelProfile, id, externalBase string) string {
+	id = strings.TrimSpace(id)
+	base := strings.TrimRight(strings.TrimSpace(externalBase), "/")
+	if id == "" || base == "" {
+		return ""
+	}
+	for _, p := range profiles {
+		if p.ID == id && p.ExternalBase == base {
+			return p.Key
+		}
+	}
+	return ""
+}
+
+func (s *Store) testSettings(ctx context.Context, in settingsTestRequest) error {
+	c := s.cfg.active.Load()
+	monthly := c.Monthly
+	if in.Monthly != nil {
+		if *in.Monthly < 0 || *in.Monthly > 100000 || math.IsNaN(*in.Monthly) || math.IsInf(*in.Monthly, 0) {
+			return errors.New("月预算需在 0 到 100000 元以内")
+		}
+		monthly = *in.Monthly
+	}
+	switch in.Feature {
+	case "reranker":
+		if in.Reranker == nil {
+			return s.testReranker(ctx, c.ranker)
+		}
+		rk := *in.Reranker
+		if rk.Key == "" && !rk.ClearKey {
+			if key := findProfileKey(c.Profiles.Reranker, in.ProfileID, rk.ExternalBase); key != "" {
+				rk.Key = key
+			}
+		}
+		if err := resolveReranker(&rk, c.Reranker); err != nil {
+			return fmt.Errorf("重排服务 · %w", err)
+		}
+		if rk.Mode == "off" || !rk.Enabled {
+			return errors.New("请先启用重排服务")
+		}
+		if c.ranker != nil && rk == c.Reranker && monthly == c.Monthly {
+			return s.testReranker(ctx, c.ranker)
+		}
+		testCfg := &activeSettings{Settings: c.Settings}
+		testCfg.Monthly = monthly
+		ranker, err := rk.configure(s, testCfg)
+		if err != nil {
+			return err
+		}
+		ranker.ephemeral = true
+		if ranker.external != nil {
+			ranker.external.ephemeral = true
+		}
+		return s.testReranker(ctx, ranker)
+	case "embedding":
+		if in.Provider == nil {
+			if c.vector == nil {
+				return errors.New("向量模型未启用")
+			}
+			_, err := c.vector.encode(ctx, []string{"记忆库测试"})
+			return err
+		}
+		p := *in.Provider
+		if p.Key == "" && !p.ClearKey {
+			if key := findProfileKey(c.Profiles.Embedding, in.ProfileID, p.ExternalBase); key != "" {
+				p.Key = key
+			}
+		}
+		if err := resolveProvider(&p, c.Embedding, false); err != nil {
+			return fmt.Errorf("向量检索 · %w", err)
+		}
+		switch p.Mode {
+		case "local":
+			eng, err := newEngine(p.Base, p.Model)
+			if err != nil {
+				return err
+			}
+			_, err = eng.encode(ctx, []string{"记忆库测试"})
+			return err
+		case "external":
+			testCfg := &activeSettings{Settings: c.Settings}
+			testCfg.Monthly = monthly
+			eng := &Engine{
+				model:  "external:" + digest(p.ExternalBase)[:12] + ":" + p.ExternalModel,
+				remote: &providerCall{store: s, config: testCfg, provider: p, ephemeral: true},
+			}
+			_, err := eng.encode(ctx, []string{"记忆库测试"})
+			return err
+		default:
+			return errors.New("向量模型未启用")
+		}
+	case "summary":
+		if in.Provider == nil {
+			_, err := (providerCall{store: s, config: c, provider: c.Summary}).summarize(ctx, "用户希望保留原文。")
+			return err
+		}
+		p := *in.Provider
+		if p.Key == "" && !p.ClearKey {
+			if key := findProfileKey(c.Profiles.Summary, in.ProfileID, p.ExternalBase); key != "" {
+				p.Key = key
+			}
+		}
+		if err := resolveProvider(&p, c.Summary, true); err != nil {
+			return fmt.Errorf("内容整理 · %w", err)
+		}
+		if p.Mode == "off" {
+			return errors.New("请先在设置中启用内容整理模型")
+		}
+		testCfg := &activeSettings{Settings: c.Settings}
+		testCfg.Monthly = monthly
+		_, err := (providerCall{store: s, config: testCfg, provider: p, ephemeral: true}).summarize(ctx, "用户希望保留原文。")
+		return err
+	default:
+		return errors.New("未知功能")
+	}
+}
+
 func (s *Store) settingsAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var amount int64
@@ -788,30 +922,12 @@ func (s *Store) settingsAPI(mux *http.ServeMux) {
 		respond(w, masked(s.cfg.active.Load().Settings), err)
 	})
 	mux.HandleFunc("POST /api/settings/test", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Feature string `json:"feature"`
-		}
+		var in settingsTestRequest
 		if err := decode(w, r, &in); err != nil {
 			respond(w, nil, err)
 			return
 		}
-		var err error
-		c := s.cfg.active.Load()
-		switch in.Feature {
-		case "reranker":
-			err = s.testReranker(r.Context(), c.ranker)
-		case "embedding":
-			if c.vector == nil {
-				err = errors.New("向量模型未启用")
-			} else {
-				_, err = c.vector.encode(r.Context(), []string{"记忆库测试"})
-			}
-		case "summary":
-			_, err = (providerCall{store: s, config: c, provider: c.Summary}).summarize(r.Context(), "用户希望保留原文。")
-		default:
-			err = errors.New("未知功能")
-		}
-		respond(w, true, err)
+		respond(w, true, s.testSettings(r.Context(), in))
 	})
 	mux.HandleFunc("POST /api/memories/{id}/summary", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Content-Type") != "application/json" {

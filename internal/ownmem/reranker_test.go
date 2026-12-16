@@ -432,3 +432,110 @@ func TestRerankDisableDuringProbe(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExternalRerankRequestRouting(t *testing.T) {
+	cases := []struct {
+		base      string
+		wantRoute string
+		native    bool
+	}{
+		{"https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank", "", true},
+		{"https://dashscope-intl.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank", "", true},
+		{"https://ws1.cn-beijing.maas.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank", "", true},
+		{"https://dashscope.aliyuncs.com/api/v1", "/services/rerank/text-rerank/text-rerank", true},
+		{"https://dashscope.aliyuncs.com", "/api/v1/services/rerank/text-rerank/text-rerank", true},
+		{"https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank", "/text-rerank", true},
+		{"https://dashscope.aliyuncs.com/compatible-api/v1", "/reranks", false},
+		{"https://dashscope.aliyuncs.com/compatible-api/v1/reranks", "", false},
+		{"https://api.siliconflow.cn/v1", "/rerank", false},
+		{"https://api.siliconflow.cn/v1/rerank", "", false},
+	}
+	for _, tc := range cases {
+		route, payload := externalRerankRequest(tc.base, "qwen3-rerank", "q", []string{"a", "b"})
+		if route != tc.wantRoute {
+			t.Errorf("base=%s route=%q want %q", tc.base, route, tc.wantRoute)
+		}
+		_, hasInput := payload["input"]
+		if hasInput != tc.native {
+			t.Errorf("base=%s native=%v want %v payload=%#v", tc.base, hasInput, tc.native, payload)
+		}
+	}
+}
+
+func TestExternalRerankDashScopeNativeAndBudget(t *testing.T) {
+	s := rankFixture(t, 3)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Method != "POST" || r.URL.Path != "/api/v1/services/rerank/text-rerank/text-rerank" {
+			t.Errorf("unexpected route: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		var in struct {
+			Model string `json:"model"`
+			Input struct {
+				Query     string   `json:"query"`
+				Documents []string `json:"documents"`
+			} `json:"input"`
+			Parameters struct {
+				ReturnDocuments bool `json:"return_documents"`
+			} `json:"parameters"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Model != "qwen3-rerank" || len(in.Input.Documents) < 2 || in.Parameters.ReturnDocuments {
+			t.Errorf("bad DashScope payload: err=%v in=%#v", err, in)
+			w.WriteHeader(400)
+			return
+		}
+		results := make([]map[string]any, 0, len(in.Input.Documents))
+		if len(in.Input.Documents) == 2 {
+			results = append(results,
+				map[string]any{"index": 0, "relevance_score": 0.95},
+				map[string]any{"index": 1, "relevance_score": 0.05},
+			)
+		} else {
+			for i := range in.Input.Documents {
+				score := 0.1
+				if i == len(in.Input.Documents)-1 {
+					score = 0.99
+				}
+				results = append(results, map[string]any{"index": i, "relevance_score": score})
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"request_id": "req-1",
+			"output":     map[string]any{"results": results},
+			"usage":      map[string]any{"total_tokens": 50},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := s.cfg.active.Load().Settings
+	cfg.Monthly = 10
+	cfg.Reranker = RerankSettings{
+		Enabled:       true,
+		Mode:          "external",
+		ExternalBase:  srv.URL + "/api/v1/services/rerank/text-rerank/text-rerank",
+		ExternalModel: "qwen3-rerank",
+		InputRate:     1.0,
+		TimeoutMS:     3000,
+	}
+	if err := s.apply(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.testReranker(t.Context(), s.cfg.active.Load().ranker); err != nil {
+		t.Fatal("DashScope probe failed:", err)
+	}
+	f := Filter{Q: fuzzy}
+	got := query(t, s, f)
+	if got.Rerank != "applied" || hits.Load() != 2 {
+		t.Fatalf("expected applied rerank, got rerank=%q hits=%d", got.Rerank, hits.Load())
+	}
+	var spent int64
+	if err := s.db.QueryRow(`SELECT amount FROM spend WHERE month=?`, month()).Scan(&spent); err != nil {
+		t.Fatal(err)
+	}
+	if spent != 100 {
+		t.Fatalf("expected settled spend 100 micro-yuan from total_tokens, got %d", spent)
+	}
+}

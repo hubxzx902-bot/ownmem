@@ -620,9 +620,16 @@ async function test(url,keyFile) {
     assert.match(await p.locator('#failure').innerText(), /请确认/);
     await p.locator('[name=embedding-key]').fill('');
     await p.locator('[name=embedding-mode]').selectOption('off');
+    await p.locator('[name=reranker-mode]').selectOption('local');
+    assert.equal(await p.locator('[data-probe=reranker]').isDisabled(), false);
+    assert.equal(await p.locator('[data-probe=reranker]').textContent(), '测试连接');
+    await p.locator('[name=reranker-mode]').selectOption('off');
     await click('[data-tab=sources]');
     await p.locator('[name=inbox]').check();
     await submit();
+    await p.locator('#saved-status').filter({ hasText: '设置已保存' }).waitFor();
+    assert.equal(await p.locator('#modal').isVisible(), true);
+    await p.keyboard.press('Escape');
     await waitMain();
     await act('status');
     await click('[data-tab=sources]');
@@ -795,6 +802,7 @@ async function test(url,keyFile) {
     );
 
     await testOverview(p, url);
+    await p.setViewportSize({ width: 1280, height: 900 });
     const target = '云端 / 离线 & 演示';
     for (const mode of ['file', 'paste']) {
       await act('import');
