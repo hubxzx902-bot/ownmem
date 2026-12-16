@@ -5,6 +5,7 @@
 - **常驻内存 < 150 MiB**（Go 单二进制 + SQLite + Int8 量化向量缓存 + Caddy 自动 HTTPS），无本地 Ollama / MLX 进程，不会打光低配云机 CPU 突发额度，也不会 OOM。
 - **全功能可用**：Embedding（向量检索 + Hook 语义召回）、Reranker（精排 API）、自动整理与乐观合并（外部低价 LLM API）全部受月度预算（默认 ¥10/月，个人日常实测约 ¥1–¥5/月）硬控。
 - **跨设备直连**：通过 `-public-url https://<域名>` 原生支持手机浏览器、升级版 Chrome 扩展、ChatGPT / Claude Remote MCP 以及开发机 `ownmem -sync` 增量同步，无需长期挂 SSH 隧道。
+- **开箱即用公网运维基线**：镜像内置容器健康检查（`/ownmem -healthcheck` → 仅本机回环可读的 `/healthz`）、Caddy 透传真实 IP 后的按 IP 登录限流与 HSTS 响应头，以及**内置自动明文滚动备份**（无需宿主机配置 cron，容器默认每 24 小时执行一次 `VACUUM INTO` 原子明文 SQLite 快照写入 `/data/backups/ownmem-*.sqlite`，自动保留最近 7 份，不包含 `auth/` 与 `settings.json`）。
 - **Linux 容器兼容**：镜像基于 Alpine 并内置 `poppler-utils`（`pdftotext`），云端上传 PDF 可直接提取文本。
 
 ## 资源预算对比
@@ -45,3 +46,9 @@ docker compose -f deploy/cloud/compose.yaml up -d --build
 ```
 
 6. 网页端 AI（ChatGPT / Gemini / Claude / DeepSeek）安装扩展后，在扩展弹窗填写 `https://mem.example.com` 与会话密钥即可一键抓取整段对话或快捷召回注入。
+
+## 内置定时明文备份（免宿主机配置）
+
+- 容器启动后默认每 `24h` 在 `$OWNMEM_ROOT/data/backups/` 生成一份一致性明文 SQLite 快照（`ownmem-YYYYMMDD-HHMMSS.sqlite`，权限 `0600`），仅在新快照原子落盘成功后清理超出保留份数（默认 `7` 份）的旧快照；容器重启会检查最新快照时间，不会因重启漏备或重复刷盘。
+- 备份状态可在网页「记忆库设置 → 自动记忆 → 记忆健康度与长期维护」直接查看。如需调整周期或份数，可在启动前设置 `OWNMEM_BACKUP_INTERVAL`（传 `0` 关闭）与 `OWNMEM_BACKUP_KEEP`。
+- 快照与主库一致保持明文可读（可用 `sqlite3 -readonly` 直接打开），不包含 `auth/` 凭据与 `settings.json` 密钥。

@@ -251,24 +251,19 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	// Read active structured insights (confirmed + autonomous inferred).
 	// Full-text raw scans are never run during a hook; optional fast semantic
 	// matching only scans the tiny per-project insight vector cache.
-	fs, err := s.activeInsights(w.Project, Filter{}, true)
-	if err != nil {
-		return empty, err
-	}
+	primaryFamily := s.projectFamily(w.Project)
+	var fs []Insight
+	var err error
 	semanticHit := false
-	if !startup {
-		literal := matchesFor(in.Query, fs, true)
-		if len(literal) > 0 {
-			fs = literal
-		} else if s.embedder() != nil {
-			minSim := 0.62
-			if !hasIntent {
-				minSim = 0.72
-			}
-			fs = s.semanticInsightMatches(ctx, in.Query, fs, true, 220*time.Millisecond, minSim)
-			semanticHit = len(fs) > 0
-		} else {
-			fs = nil
+	if startup {
+		fs, err = s.activeInsights(w.Project, Filter{}, true)
+		if err != nil {
+			return empty, err
+		}
+	} else {
+		fs, semanticHit, _, err = s.matchAutoInsights(ctx, w.Project, Filter{}, in.Query, hasIntent, 220*time.Millisecond, true)
+		if err != nil {
+			return empty, err
 		}
 	}
 	scope := digest(w.Root + "\x00" + in.Client + "\x00" + in.Session)
@@ -307,7 +302,7 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	if startup {
 		budget = 500
 	}
-	text, ids := contextBlock(items, budget)
+	text, ids := contextBlockFor(items, budget, primaryFamily)
 	if text == "" {
 		return empty, nil
 	}

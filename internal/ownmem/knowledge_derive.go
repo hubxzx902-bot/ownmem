@@ -108,8 +108,19 @@ func (s *Store) existingInsightContext(project string, limit int) []Insight {
 	if limit <= 0 {
 		limit = 16
 	}
-	fs, err := insights(s.db, `m.archived=0 AND m.project=? AND i.valid=1 AND i.status IN ('confirmed','inferred')
- ORDER BY i.locked DESC,(i.status='confirmed') DESC,i.support_count DESC,i.saved DESC LIMIT ?`, project, limit)
+	family := s.projectFamily(project)
+	if len(family) == 0 {
+		return nil
+	}
+	placeholders := strings.Repeat("?,", len(family))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(family)+2)
+	for _, p := range family {
+		args = append(args, p)
+	}
+	args = append(args, family[0], limit)
+	fs, err := insights(s.db, `m.archived=0 AND m.project IN (`+placeholders+`) AND i.valid=1 AND i.status IN ('confirmed','inferred')
+ ORDER BY (m.project=?) DESC,i.locked DESC,(i.status='confirmed') DESC,i.support_count DESC,i.saved DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil
 	}

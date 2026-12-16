@@ -45,3 +45,49 @@ func TestStdioWorkspace(t *testing.T) {
 		t.Fatal(string(line))
 	}
 }
+
+func TestWriteBindingPrefixAndScratch(t *testing.T) {
+	s := testStore(t, nil)
+	if _, err := s.capture(Capture{Project: "ivk", Title: "已有项目", Text: "ivk 历史记录"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.capture(Capture{Project: "Ownmem", Title: "记忆库", Text: "Ownmem 历史记录"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.capture(Capture{Project: "ai", Title: "短名项目", Text: "短名不误伤前缀"}); err != nil {
+		t.Fatal(err)
+	}
+
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	for _, dir := range []string{"ivk-Gemini-20261202-173651", "ownmem_worktree", "new-chat", "ai-notes", "brand-new"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Prefix matches existing project "ivk".
+	w, bound := s.writeBinding(filepath.Join(root, "ivk-Gemini-20261202-173651"))
+	if bound || w.Project != "ivk" || w.Root != filepath.Join(root, "ivk-Gemini-20261202-173651") {
+		t.Fatalf("expected prefix merge into ivk, got %+v bound=%v", w, bound)
+	}
+	// Case-insensitive prefix with underscore matches "Ownmem".
+	w, bound = s.writeBinding(filepath.Join(root, "ownmem_worktree"))
+	if bound || w.Project != "Ownmem" {
+		t.Fatalf("expected prefix merge into Ownmem, got %+v bound=%v", w, bound)
+	}
+	// Scratch directory "new-chat" falls back to 未分类 without creating a workspace binding root.
+	w, bound = s.writeBinding(filepath.Join(root, "new-chat"))
+	if bound || w.Project != defaultProject || w.Root != "" {
+		t.Fatalf("expected scratch workspace fallback, got %+v bound=%v", w, bound)
+	}
+	// Short 2-char ASCII project name "ai" does not swallow "ai-notes".
+	w, bound = s.writeBinding(filepath.Join(root, "ai-notes"))
+	if bound || w.Project != "ai-notes" {
+		t.Fatalf("expected short name not to swallow ai-notes, got %+v bound=%v", w, bound)
+	}
+	// Unrelated directory keeps its own name.
+	w, bound = s.writeBinding(filepath.Join(root, "brand-new"))
+	if bound || w.Project != "brand-new" {
+		t.Fatalf("expected brand-new project, got %+v bound=%v", w, bound)
+	}
+}

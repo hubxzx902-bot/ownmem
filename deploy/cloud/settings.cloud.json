@@ -28,5 +28,6 @@
   },
   "monthly": 10,
   "inbox": false,
-  "autoConsolidate": true
+  "autoConsolidate": true,
+  "autoRouteProject": true
 }

@@ -24,6 +24,8 @@ type batch struct {
 	ctx                           context.Context
 	project, kind, source, note   string
 	relative, modified, originURL string
+	matcher                       projectMatcher
+	autoExtract                   bool
 	result                        Change
 }
 
@@ -35,7 +37,29 @@ func (b *batch) save(m *Memory) error {
 	if m.UpdatedAt == "" {
 		m.UpdatedAt = b.updated
 	}
-	return saveMemory(b.tx, m, &b.result)
+	m.Project = strings.TrimSpace(m.Project)
+	if m.Project == "" || m.Project == defaultProject {
+		if b.project == "" || b.project == defaultProject {
+			if inferred := b.matcher.inferByMention(m.Title, m.Messages); inferred != "" {
+				m.Project = inferred
+			}
+		}
+	} else {
+		m.Project = b.matcher.canonicalAlias(m.Project)
+	}
+	beforeAdded, beforeUpdated := b.result.Added, b.result.Updated
+	if err := saveMemory(b.tx, m, &b.result); err != nil {
+		return err
+	}
+	if b.autoExtract && (b.result.Added > beforeAdded || b.result.Updated > beforeUpdated) && !projectExtractDisabledTx(b.tx, m.Project) {
+		if err := deriveRules(b.tx, *m); err != nil {
+			return err
+		}
+		if err := queueKnowledge(b.tx, m.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ingest(ctx context.Context, project, kind, source, note string, fn func(*batch) error) (Change, error) {
@@ -48,7 +72,12 @@ func (s *Store) ingest(ctx context.Context, project, kind, source, note string, 
 	if len(note) > 65536 {
 		return Change{}, errors.New("附件说明过长")
 	}
-	b := batch{ctx: ctx, channel: "file", project: project, kind: kind, source: source, note: note}
+	matcher := s.loadProjectMatcher()
+	project = strings.TrimSpace(project)
+	if project != "" && project != defaultProject {
+		project = matcher.canonicalAlias(project)
+	}
+	b := batch{ctx: ctx, channel: "file", project: project, kind: kind, source: source, note: note, matcher: matcher, autoExtract: s.autoExtractEnabled()}
 	err := s.transact(func(tx *sql.Tx) error {
 		b.tx = tx
 		if err := fn(&b); err != nil {
@@ -184,7 +213,7 @@ func (b *batch) file(name string, r io.ReaderAt, size int64) error {
 	hint := b.source
 	if hint == "" {
 		hint = sourceByName(b.relative + "/" + name)
-		if hint == "" && strings.EqualFold(name, "transcript.jsonl") && strings.Contains("/"+b.relative, "/brain/") {
+		if hint == "" && isAntigravityTranscriptName(name) && strings.Contains("/"+b.relative, "/brain/") {
 			hint = "Antigravity"
 		}
 		if hint == "" && (strings.EqualFold(name, "notes.json") || strings.EqualFold(name, "sources.json") || strings.EqualFold(name, "notebook.json")) {
@@ -249,10 +278,10 @@ func (b *batch) archive(r io.ReaderAt, size int64, hint string) error {
 			typ = "Gemini"
 		case chatFilename.MatchString(n):
 			typ = sourceByName(n)
-		case (strings.HasSuffix(filename, ".jsonl") || strings.HasSuffix(filename, ".jsonl.zst")) && (sourceByName(n) != "" || hint == "Codex" || hint == "Gemini" || hint == "Antigravity" || filename == "transcript.jsonl" && strings.Contains(lower, "/brain/")):
+		case (strings.HasSuffix(filename, ".jsonl") || strings.HasSuffix(filename, ".jsonl.zst")) && (sourceByName(n) != "" || hint == "Codex" || hint == "Gemini" || hint == "Antigravity" || isAntigravityTranscriptName(filename) && strings.Contains(lower, "/brain/")):
 			if typ == "" {
 				typ = sourceByName(n)
-				if typ == "" && filename == "transcript.jsonl" {
+				if typ == "" && isAntigravityTranscriptName(filename) {
 					typ = "Antigravity"
 				}
 			}

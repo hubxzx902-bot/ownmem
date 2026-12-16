@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,12 +23,27 @@ func privateText(t string) bool { return privatePattern.MatchString(t) }
 
 const codexReplyPrefix = "<send_user_message_question_reply>"
 
+func isAntigravityTranscriptName(name string) bool {
+	return strings.EqualFold(name, "transcript.jsonl") || strings.EqualFold(name, "transcript_full.jsonl")
+}
+
+func unwrapUserRequest(t string) string {
+	trimmed := strings.TrimSpace(t)
+	if rest, ok := strings.CutPrefix(trimmed, "<USER_REQUEST>"); ok {
+		if inner, _, found := strings.Cut(rest, "</USER_REQUEST>"); found {
+			return strings.TrimSpace(inner)
+		}
+	}
+	return trimmed
+}
+
 func cleanTurn(m Message) Message {
 	t := strings.TrimSpace(m.Text)
 	if strings.Contains(t, "<ownmem-evidence>") || strings.Contains(t, "<supersleep-evidence>") || strings.HasPrefix(t, "<turn_aborted>") || strings.HasPrefix(t, "<system-") || strings.HasPrefix(t, "<user_instructions>") {
 		return Message{}
 	}
 	if m.Role == "user" {
+		t = unwrapUserRequest(t)
 		if strings.HasPrefix(t, "# Files mentioned by the user:") || strings.HasPrefix(t, "# Files pasted by the user:") {
 			_, t, _ = strings.Cut(t, "## My request:")
 		}
@@ -78,7 +94,9 @@ func validateFile(event SpoolEvent, home string) (string, error) {
 		allowed = under(parent, real) && strings.HasPrefix(name, "rollout-") && strings.HasSuffix(name, "-"+event.Session+".jsonl")
 	case "Antigravity":
 		for _, app := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
-			allowed = allowed || real == filepath.Join(home, ".gemini", app, "brain", event.Session, ".system_generated", "logs", "transcript.jsonl")
+			for _, name := range []string{"transcript.jsonl", "transcript_full.jsonl"} {
+				allowed = allowed || real == filepath.Join(home, ".gemini", app, "brain", event.Session, ".system_generated", "logs", name)
+			}
 		}
 	}
 	if !allowed {
@@ -216,12 +234,18 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 		}
 		w, create = resolved, !exists
 	}
+	title := excerpt(strings.Split(msgs[0].Text, "\n")[0], 100)
+	if w.Root == "" && w.Project == defaultProject {
+		if inferred := s.inferProject(ctx, title, msgs, true); inferred != "" {
+			w.Project = inferred
+		}
+	}
 	plans := sessionPlans(ev, path, w.Project)
 	id := "x_" + digest(ev.Client + "\x00" + ev.Session)[:32]
-	m := Memory{Meta: Meta{ID: id, Title: excerpt(strings.Split(msgs[0].Text, "\n")[0], 100), Source: ev.Client, Channel: "hook", Writer: ev.Client, Project: w.Project, Kind: "开发", At: started, File: filepath.Base(path)}, Messages: msgs}
+	m := Memory{Meta: Meta{ID: id, Title: title, Source: ev.Client, Channel: "hook", Writer: ev.Client, Project: w.Project, Kind: "开发", At: started, File: filepath.Base(path)}, Messages: msgs}
 	m.selectTurns()
 	if ev.Client == "Antigravity" {
-		m.File = ev.Session + "/transcript.jsonl"
+		m.File = ev.Session + "/" + filepath.Base(path)
 	}
 	for _, msg := range msgs {
 		_, ts := parseTime(msg.At)
@@ -272,7 +296,9 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 			return err
 		}
 		if err == nil {
-			if oldProject != w.Project || oldKind != "开发" {
+			if w.Root == "" && oldKind == "开发" {
+				m.Project = oldProject
+			} else if oldProject != w.Project || oldKind != "开发" {
 				return errors.New("已有会话的项目或场景不同，跳过覆盖")
 			}
 			if oldRev >= m.revision {
@@ -373,10 +399,15 @@ func (s *Store) drainQueue(ctx context.Context, dir string, bound Binding, home 
 		if w.Capture {
 			result, err := s.collectEvent(ctx, w, ev, home, create)
 			if err != nil {
-				s.reportSync(w.Root, ev.Client+" · 会话仍在写入或路径未通过核验")
+				reason := excerpt(strings.TrimSpace(err.Error()), 120)
+				if reason == "" {
+					reason = "会话仍在写入或路径未通过核验"
+				}
+				s.reportSync(w.Root, ev.Client+" · "+reason)
 				if time.Since(info.ModTime()) < time.Minute {
 					continue
 				}
+				log.Printf("Ownmem auto-capture dropped (%s %s file=%s): %v", ev.Client, ev.Session, filepath.Base(ev.File), err)
 			} else {
 				s.reportSync(w.Root, fmt.Sprintf("%s · 新增 %d · 更新 %d · 跳过 %d", ev.Client, result.Added, result.Updated, result.Removed+result.Skipped))
 			}

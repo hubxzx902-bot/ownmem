@@ -1,6 +1,7 @@
 package ownmem
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -75,8 +76,10 @@ func (s *Store) capture(in Capture) (Change, error) {
 		in.channel = "manual"
 	}
 	in.Project = strings.TrimSpace(in.Project)
-	if in.Project == "" {
-		in.Project = defaultProject
+	if in.Project == "" || in.Project == defaultProject {
+		in.Project = s.inferProject(context.Background(), in.Title, []Message{{Role: "excerpt", Text: t}}, true)
+	} else {
+		in.Project = s.loadProjectMatcher().canonicalAlias(in.Project)
 	}
 	m := Memory{
 		Meta:     Meta{Source: in.Source, Title: in.Title, Project: in.Project, Kind: in.Kind, Tags: in.Tags, URL: in.URL, At: at, UpdatedAt: updated, Channel: in.channel, Writer: in.writer},
@@ -113,6 +116,12 @@ func (s *Store) capture(in Capture) (Change, error) {
 			}
 			result.InsightID, err = putInsight(tx, stored, InsightInput{Type: in.Type, Topic: in.Topic, Statement: t, Locked: in.Locked, Status: in.Status, Supersedes: in.Supersedes, Scope: in.Scope}, "explicit")
 			return err
+		}
+		if s.autoExtractEnabled() && (result.Added > 0 || result.Updated > 0) && !projectExtractDisabledTx(tx, m.Project) {
+			if err := deriveRules(tx, m); err != nil {
+				return err
+			}
+			return queueKnowledge(tx, m.ID)
 		}
 		return nil
 	})

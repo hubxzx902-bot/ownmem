@@ -411,6 +411,108 @@ func queueKnowledge(tx *sql.Tx, id string) error {
 	_, err := tx.Exec(`INSERT OR REPLACE INTO knowledge_jobs(memory,digest) SELECT id,digest FROM memories WHERE id=? AND archived=0`, id)
 	return err
 }
+
+func (s *Store) autoExtractEnabled() bool {
+	cfg := s.cfg.active.Load()
+	return cfg != nil && cfg.AutoConsolidate && (cfg.Summary.Mode == "local" || cfg.Summary.Mode == "external")
+}
+
+func projectExtractDisabledTx(tx *sql.Tx, project string) bool {
+	if strings.TrimSpace(project) == "" {
+		return false
+	}
+	var disabled bool
+	err := tx.QueryRow("SELECT count(*)>0 AND max(extract)=0 FROM bindings WHERE project=?", project).Scan(&disabled)
+	return err == nil && disabled
+}
+
+type ExtractBackfillReport struct {
+	Queued  int `json:"queued"`
+	Skipped int `json:"skipped"`
+}
+
+// enqueueBackfill queues unarchived historical memories that have no valid
+// structured insight yet (optionally scoped to one project family) so imported
+// records can be consolidated by knowledgeLoop under the configured budget.
+func (s *Store) enqueueBackfill(project string, retryFailed bool) (ExtractBackfillReport, error) {
+	var rep ExtractBackfillReport
+	cfg := s.cfg.active.Load()
+	canModel := cfg != nil && (cfg.Summary.Mode == "local" || (cfg.Summary.Mode == "external" && cfg.AutoConsolidate))
+	if !canModel {
+		return rep, errors.New("自动提炼需要启用本地模型或在设置中开启外部自动整理")
+	}
+	project = strings.TrimSpace(project)
+	var family []string
+	if project != "" {
+		family = s.projectFamily(project)
+	}
+	err := s.transact(func(tx *sql.Tx) error {
+		cond := "m.archived=0"
+		args := []any{}
+		if len(family) > 0 {
+			placeholders := strings.Repeat("?,", len(family))
+			placeholders = placeholders[:len(placeholders)-1]
+			cond += " AND m.project IN (" + placeholders + ")"
+			for _, p := range family {
+				args = append(args, p)
+			}
+		} else {
+			cond += " AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.project=m.project AND b.extract=0)"
+		}
+		rows, err := tx.Query("SELECT m.id,m.digest FROM memories m WHERE "+cond+" ORDER BY m.saved DESC LIMIT 500", args...)
+		if err != nil {
+			return err
+		}
+		type item struct{ id, digest string }
+		var candidates []item
+		for rows.Next() {
+			var it item
+			if err = rows.Scan(&it.id, &it.digest); err != nil {
+				rows.Close()
+				return err
+			}
+			candidates = append(candidates, it)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		for _, it := range candidates {
+			var hasInsight bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM insights WHERE memory=? AND valid=1 AND status<>'rejected')", it.id).Scan(&hasInsight); err != nil {
+				return err
+			}
+			if hasInsight {
+				rep.Skipped++
+				continue
+			}
+			var tries int
+			jobErr := tx.QueryRow("SELECT tries FROM knowledge_jobs WHERE memory=? AND digest=?", it.id, it.digest).Scan(&tries)
+			if jobErr == nil {
+				if tries < 3 || !retryFailed {
+					rep.Skipped++
+					continue
+				}
+			} else if !errors.Is(jobErr, sql.ErrNoRows) {
+				return jobErr
+			}
+			m, err := readMemory(tx, it.id)
+			if err != nil {
+				return err
+			}
+			if err = deriveRules(tx, m); err != nil {
+				return err
+			}
+			if err = queueKnowledge(tx, it.id); err != nil {
+				return err
+			}
+			rep.Queued++
+		}
+		return nil
+	})
+	return rep, err
+}
+
 func (s *Store) visibleInsights(id string) ([]Insight, error) {
 	return insights(s.db, `i.memory=? AND i.status<>'rejected' ORDER BY i.locked DESC,i.saved DESC`, id)
 }

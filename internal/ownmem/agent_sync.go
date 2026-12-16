@@ -117,8 +117,14 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 			extract = w.Extract
 		}
 	}
-	if project == "" {
-		project = defaultProject
+	if project == "" || project == defaultProject {
+		titleHint := strings.TrimSpace(req.Title)
+		if titleHint == "" {
+			titleHint = excerpt(strings.Split(cleaned[0].Text, "\n")[0], 100)
+		}
+		project = s.inferProject(ctx, titleHint, cleaned, true)
+	} else {
+		project = s.loadProjectMatcher().canonicalAlias(project)
 	}
 
 	id := "x_" + digest(req.Client + "\x00" + req.SessionID)[:32]
@@ -423,7 +429,7 @@ func discoverLocalTranscripts(home string) []discoveredTranscript {
 		}
 		return nil
 	})
-	// 2. Antigravity: ~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/<id>/.system_generated/logs/transcript.jsonl
+	// 2. Antigravity: ~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/<id>/.system_generated/logs/{transcript_full,transcript}.jsonl
 	for _, app := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
 		brain := filepath.Join(home, ".gemini", app, "brain")
 		entries, err := os.ReadDir(brain)
@@ -434,12 +440,20 @@ func discoverLocalTranscripts(home string) []discoveredTranscript {
 			if !entry.IsDir() || !safeSession.MatchString(entry.Name()) {
 				continue
 			}
-			p := filepath.Join(brain, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
-			info, e := os.Stat(p)
-			if e != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 256<<20 {
+			var chosen string
+			var info os.FileInfo
+			for _, fname := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
+				p := filepath.Join(brain, entry.Name(), ".system_generated", "logs", fname)
+				st, e := os.Stat(p)
+				if e == nil && st.Mode().IsRegular() && st.Size() > 0 && st.Size() <= 256<<20 {
+					chosen, info = p, st
+					break
+				}
+			}
+			if chosen == "" {
 				continue
 			}
-			out = append(out, discoveredTranscript{"Antigravity", entry.Name(), p, info.Size(), info.ModTime().UnixNano()})
+			out = append(out, discoveredTranscript{"Antigravity", entry.Name(), chosen, info.Size(), info.ModTime().UnixNano()})
 		}
 	}
 	// 3. Claude Code: ~/.claude/projects/*/*.jsonl

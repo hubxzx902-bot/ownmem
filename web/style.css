@@ -2392,6 +2392,27 @@ dd {
   font-size: 12.5px;
 }
 
+.profile-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.profile-bar select {
+  flex: 1;
+  min-width: 170px;
+  padding: 5px 9px;
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+  font-size: 12.5px;
+}
+
+.profile-name-wrap {
+  margin-top: -2px;
+}
+
 label.check {
   flex-direction: row;
   align-items: start;

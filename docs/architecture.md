@@ -63,15 +63,16 @@ ownmem/
 | 文件 | 职责 |
 | --- | --- |
 | [cmd/ownmem/main.go](../cmd/ownmem/main.go) | 可执行文件入口，调用 `ownmem.Run()` |
-| [server_app.go](../internal/ownmem/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-sync`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-repair-times`）、HTTP 路由装配、安全响应头（Host/Origin/CSP/扩展 CORS）与五大后台协程生命周期管理 |
-| [server_settings.go](../internal/ownmem/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary 提供方校验、`autoConsolidate` 开关、人民币月度预算预留与结算（`spend` 表）、测试连接与手动摘要 |
-| [auth_access.go](../internal/ownmem/auth_access.go)、[auth_oauth.go](../internal/ownmem/auth_oauth.go)、[auth_grants.go](../internal/ownmem/auth_grants.go) | 单账户认领与登录、会话 Cookie（云端 HTTPS 自动 `Secure`）、OAuth2 发现与授权码兑换（`-public-url` 模式放行远程 HTTPS 回调）、授权持久化与撤销 |
+| [server_app.go](../internal/ownmem/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-sync`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
+| [server_settings.go](../internal/ownmem/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary 提供方与多套已保存模型配置（`profiles`，每次仅激活 1 套，按配置独立隔离与遮蔽密钥）校验、`autoConsolidate` / `autoRouteProject` 开关、人民币月度预算预留与结算（`spend` 表）、测试连接与手动摘要 |
+| [auth_access.go](../internal/ownmem/auth_access.go)、[auth_oauth.go](../internal/ownmem/auth_oauth.go)、[auth_grants.go](../internal/ownmem/auth_grants.go) | 单账户认领与登录（按客户端 IP 隔离限流 + 全局保护，`-public-url` 下仅信任回环/私网反代透传的 `X-Real-IP`/`X-Forwarded-For`）、会话 Cookie（云端 HTTPS 自动 `Secure`）、OAuth2 发现与授权码兑换、授权持久化与撤销 |
 | [auth_adapter.go](../internal/ownmem/auth_adapter.go) | `-mcp-login` 浏览器授权（同时支持本机端口与 `-server https://...`）、凭据保管与目录锁串行续期 |
 
 ### 3.2 存储与多源导入
 | 文件 | 职责 |
 | --- | --- |
 | [store_core.go](../internal/ownmem/store_core.go) | SQLite 初始化与 `PRAGMA user_version` 迁移入口、基础模型、`saveMemory`、`readMemory`、`edit`、`remove`、`VACUUM INTO` 快照备份 |
+| [store_backup.go](../internal/ownmem/store_backup.go) | 内置定时明文 SQLite 滚动备份协程（`backupLoop`）：临时文件 `VACUUM INTO` + 原子重命名、启动补备、保留份数裁剪与健康度状态汇总（`-container` 模式默认 `24h` / 保留 7 份） |
 | [store_versions.go](../internal/ownmem/store_versions.go) | 同源多版本历史（`versions` 表）、版本查看/切换与跨来源同文合并（`Origins`） |
 | [store_attachments.go](../internal/ownmem/store_attachments.go) | 二进制附件内容寻址去重（`blobs` / `asset_links`）、安全下载与孤立回收 |
 | [store_timeline.go](../internal/ownmem/store_timeline.go) | 原始时间解析、`time_source` 追踪、`-repair-times` 历史时间补齐（`restored_times` 表） |
@@ -94,7 +95,7 @@ ownmem/
 | [knowledge_core.go](../internal/ownmem/knowledge_core.go) | 结构化结论（`insights` 表）创建、核对（confirm/reject/lock/unlock）、显式修订、锚点校验与 `knowledge_jobs` 队列 |
 | [knowledge_derive.go](../internal/ownmem/knowledge_derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），读取项目现有活跃结论与新对话比对，支持本地 Ollama 与受预算约束的外部 `/chat/completions` API，执行 `ADD / REINFORCE / SUPERSEDE / NOOP` |
 | [knowledge_lifecycle.go](../internal/ownmem/knowledge_lifecycle.go) | Schema v6 迁移（`initV6`）、6 小时定时维护协程（`lifecycleLoop`：`compact` 冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、记忆健康度指标（`memoryHealth`）与 `insight_events` 一键回滚 |
-| [knowledge_projects.go](../internal/ownmem/knowledge_projects.go)、[knowledge_workspace.go](../internal/ownmem/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名解析、项目概览聚合与项目 L0 简报（`project_briefs`） |
+| [knowledge_projects.go](../internal/ownmem/knowledge_projects.go)、[knowledge_project_match.go](../internal/ownmem/knowledge_project_match.go)、[knowledge_workspace.go](../internal/ownmem/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、召回自动路由（显式提及/`未分类`/可选 `autoRouteProject` 跨项目高置信命中并标注 `[项目名]`）、项目概览聚合与项目 L0 简报（`project_briefs`） |
 | [knowledge_discussions.go](../internal/ownmem/knowledge_discussions.go)、[knowledge_library.go](../internal/ownmem/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
 | [agent_mcp.go](../internal/ownmem/agent_mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_save` |
 | [agent_hooks.go](../internal/ownmem/agent_hooks.go)、[agent_client.go](../internal/ownmem/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回、Stop 指针落盘 |
@@ -169,8 +170,8 @@ Web /api/memories 或 MCP memory_search(mode=manual)
 - Chrome 扩展固定 ID（`afjolnojhgibafgadcmdmiikfepcdcdf`）仅放行 `/api/clip` 与 `/api/clip/search` 的 CORS 预检与 POST，且仍须携带有效 Bearer 凭据。
 
 ### 接口分组
-- **认证与授权**：`GET /api/auth/status`、`POST /api/auth/{register,login,logout}`、`GET /.well-known/oauth-{protected-resource,authorization-server}`、`POST /oauth/{register,token}`、`GET/POST /api/auth/authorize`、`GET /api/auth/grants`、`DELETE /api/auth/grants/{id}`
+- **认证与授权**：`GET /api/auth/status`、`POST /api/auth/{register,login,logout}`、`GET /.well-known/oauth-{protected-resource,authorization-server}`、`POST /oauth/{register,token}`、`GET/POST /api/auth/authorize`、`GET /api/auth/grants`、`DELETE /api/auth/grants/{id}`；另有仅限本机直连回环的容器健康检查端点 `GET /healthz`
 - **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`GET /api/attachments/{id}`、`GET /api/status`
-- **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/{preview,delete}`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`
+- **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/{preview,delete}`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
 - **自动化、同步与设置**：`GET /api/overview`、`POST /api/recall`、`POST /api/hooks/context`、`POST /api/sync/session`、`GET/PUT /api/automation`、`POST /api/bindings`、`GET/PUT /api/settings`、`POST /api/settings/test`、`POST/DELETE /api/memories/{id}/summary`
 - **MCP 端点**：`POST /mcp` 及 `/mcp/{codex,claude,gemini,antigravity,deepseek,chatgpt,notebooklm,other}`

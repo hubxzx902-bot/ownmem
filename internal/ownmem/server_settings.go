@@ -32,14 +32,42 @@ type Provider struct {
 	InputRate     float64 `json:"inputRate"`
 	OutputRate    float64 `json:"outputRate"`
 }
+type ModelProfile struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Mode          string  `json:"mode"` // local, external
+	Base          string  `json:"base,omitempty"`
+	Model         string  `json:"model,omitempty"`
+	ExternalBase  string  `json:"externalBase,omitempty"`
+	ExternalModel string  `json:"externalModel,omitempty"`
+	Key           string  `json:"key,omitempty"`
+	HasKey        bool    `json:"hasKey,omitempty"`
+	ClearKey      bool    `json:"clearKey,omitempty"`
+	InputRate     float64 `json:"inputRate,omitempty"`
+	OutputRate    float64 `json:"outputRate,omitempty"`
+	Port          int     `json:"port,omitempty"`
+	TimeoutMS     int     `json:"timeout_ms,omitempty"`
+}
+
+type ModelProfiles struct {
+	Embedding       []ModelProfile `json:"embedding,omitempty"`
+	ActiveEmbedding string         `json:"activeEmbedding,omitempty"`
+	Summary         []ModelProfile `json:"summary,omitempty"`
+	ActiveSummary   string         `json:"activeSummary,omitempty"`
+	Reranker        []ModelProfile `json:"reranker,omitempty"`
+	ActiveReranker  string         `json:"activeReranker,omitempty"`
+}
+
 type Settings struct {
-	Embedding       Provider       `json:"embedding"`
-	Reranker        RerankSettings `json:"reranker"`
-	Summary         Provider       `json:"summary"`
-	Monthly         float64        `json:"monthly"`
-	Inbox           bool           `json:"inbox"`
-	AutoConsolidate bool           `json:"autoConsolidate"`
-	Confirm         bool           `json:"confirm,omitempty"`
+	Embedding        Provider       `json:"embedding"`
+	Reranker         RerankSettings `json:"reranker"`
+	Summary          Provider       `json:"summary"`
+	Profiles         ModelProfiles  `json:"profiles,omitempty"`
+	Monthly          float64        `json:"monthly"`
+	Inbox            bool           `json:"inbox"`
+	AutoConsolidate  bool           `json:"autoConsolidate"`
+	AutoRouteProject bool           `json:"autoRouteProject"`
+	Confirm          bool           `json:"confirm,omitempty"`
 }
 type activeSettings struct {
 	Settings
@@ -77,13 +105,211 @@ func (s *Store) loadSettings(path string, e *Engine) error {
 	c.Reranker = RerankSettings{Mode: "off", Port: defaultRerankPort, TimeoutMS: defaultRerankTimeout}
 	data, err := os.ReadFile(filepath.Join(s.cfg.dir, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {
+		seedDefaultProfiles(&c)
 		s.cfg.active.Store(&activeSettings{Settings: c, vector: e})
 		return nil
 	}
 	if err != nil || json.Unmarshal(data, &c) != nil {
 		return errors.New("本机模型配置读取失败，请检查 settings.json")
 	}
+	seedDefaultProfiles(&c)
 	return s.apply(c, false)
+}
+
+const maxProfilesPerFeature = 20
+
+func defaultProfileName(mode, externalBase, externalModel, localModel string) string {
+	if mode == "local" {
+		if localModel != "" {
+			return excerpt("本地 · "+localModel, 48)
+		}
+		return "本地配置"
+	}
+	host := ""
+	if u, err := url.Parse(externalBase); err == nil && u.Hostname() != "" {
+		host = strings.TrimPrefix(u.Hostname(), "api.")
+	}
+	switch {
+	case host != "" && externalModel != "":
+		return excerpt(host+" · "+externalModel, 48)
+	case externalModel != "":
+		return excerpt(externalModel, 48)
+	case host != "":
+		return excerpt(host, 48)
+	default:
+		return "外部配置"
+	}
+}
+
+func seedDefaultProfiles(c *Settings) {
+	if len(c.Profiles.Embedding) == 0 && (c.Embedding.Mode == "local" || c.Embedding.Mode == "external" || c.Embedding.ExternalBase != "") {
+		mode := c.Embedding.Mode
+		if mode != "local" && mode != "external" {
+			mode = "external"
+		}
+		p := ModelProfile{
+			ID:            "p_embed_default",
+			Name:          defaultProfileName(mode, c.Embedding.ExternalBase, c.Embedding.ExternalModel, c.Embedding.Model),
+			Mode:          mode,
+			Base:          c.Embedding.Base,
+			Model:         c.Embedding.Model,
+			ExternalBase:  c.Embedding.ExternalBase,
+			ExternalModel: c.Embedding.ExternalModel,
+			Key:           c.Embedding.Key,
+			InputRate:     c.Embedding.InputRate,
+		}
+		c.Profiles.Embedding = []ModelProfile{p}
+		if c.Profiles.ActiveEmbedding == "" {
+			c.Profiles.ActiveEmbedding = p.ID
+		}
+	}
+	if len(c.Profiles.Summary) == 0 && (c.Summary.Mode == "local" || c.Summary.Mode == "external" || c.Summary.ExternalBase != "") {
+		mode := c.Summary.Mode
+		if mode != "local" && mode != "external" {
+			mode = "external"
+		}
+		p := ModelProfile{
+			ID:            "p_summary_default",
+			Name:          defaultProfileName(mode, c.Summary.ExternalBase, c.Summary.ExternalModel, c.Summary.Model),
+			Mode:          mode,
+			Base:          c.Summary.Base,
+			Model:         c.Summary.Model,
+			ExternalBase:  c.Summary.ExternalBase,
+			ExternalModel: c.Summary.ExternalModel,
+			Key:           c.Summary.Key,
+			InputRate:     c.Summary.InputRate,
+			OutputRate:    c.Summary.OutputRate,
+		}
+		c.Profiles.Summary = []ModelProfile{p}
+		if c.Profiles.ActiveSummary == "" {
+			c.Profiles.ActiveSummary = p.ID
+		}
+	}
+	rMode := c.Reranker.Mode
+	if rMode == "" && c.Reranker.Enabled {
+		rMode = "local"
+	}
+	if len(c.Profiles.Reranker) == 0 && (rMode == "local" || rMode == "external" || c.Reranker.ExternalBase != "") {
+		mode := rMode
+		if mode != "local" && mode != "external" {
+			mode = "external"
+		}
+		p := ModelProfile{
+			ID:            "p_rerank_default",
+			Name:          defaultProfileName(mode, c.Reranker.ExternalBase, c.Reranker.ExternalModel, "Qwen3-Reranker-0.6B"),
+			Mode:          mode,
+			ExternalBase:  c.Reranker.ExternalBase,
+			ExternalModel: c.Reranker.ExternalModel,
+			Key:           c.Reranker.Key,
+			InputRate:     c.Reranker.InputRate,
+			Port:          c.Reranker.Port,
+			TimeoutMS:     c.Reranker.TimeoutMS,
+		}
+		c.Profiles.Reranker = []ModelProfile{p}
+		if c.Profiles.ActiveReranker == "" {
+			c.Profiles.ActiveReranker = p.ID
+		}
+	}
+}
+
+func resolveProfileList(list []ModelProfile, prev []ModelProfile, activeID *string, fallbackBase, fallbackKey, feature string) ([]ModelProfile, *ModelProfile, error) {
+	if list == nil {
+		// Caller omitted profiles (legacy client/test): preserve existing saved profiles.
+		out := append([]ModelProfile(nil), prev...)
+		if *activeID == "" {
+			for i := range out {
+				if out[i].ExternalBase != "" && out[i].ExternalBase == fallbackBase {
+					*activeID = out[i].ID
+					return out, &out[i], nil
+				}
+			}
+			return out, nil, nil
+		}
+		for i := range out {
+			if out[i].ID == *activeID {
+				return out, &out[i], nil
+			}
+		}
+		return out, nil, nil
+	}
+	if len(list) > maxProfilesPerFeature {
+		return nil, nil, fmt.Errorf("每个功能最多保存 %d 套模型配置", maxProfilesPerFeature)
+	}
+	prevByID := make(map[string]ModelProfile, len(prev))
+	for _, p := range prev {
+		prevByID[p.ID] = p
+	}
+	seenID := map[string]bool{}
+	out := make([]ModelProfile, 0, len(list))
+	for _, p := range list {
+		p.ID = strings.TrimSpace(p.ID)
+		if p.ID == "" || len(p.ID) > 64 || seenID[p.ID] {
+			p.ID = "p_" + randomID(8)
+		}
+		seenID[p.ID] = true
+		p.Name = strings.TrimSpace(p.Name)
+		p.Mode = strings.TrimSpace(p.Mode)
+		if p.Mode == "" {
+			p.Mode = "external"
+		}
+		if p.Mode != "local" && p.Mode != "external" {
+			return nil, nil, errors.New("保存的模型配置模式必须为 local 或 external")
+		}
+		p.Base = strings.TrimRight(strings.TrimSpace(p.Base), "/")
+		p.Model = strings.TrimSpace(p.Model)
+		p.ExternalBase = strings.TrimRight(strings.TrimSpace(p.ExternalBase), "/")
+		p.ExternalModel = strings.TrimSpace(p.ExternalModel)
+		p.Key = strings.TrimSpace(p.Key)
+		oldP, hadOld := prevByID[p.ID]
+		if p.ClearKey {
+			p.Key = ""
+		} else if p.Key == "" {
+			if hadOld && oldP.ExternalBase == p.ExternalBase {
+				p.Key = oldP.Key
+			} else if !hadOld && p.ExternalBase != "" && p.ExternalBase == fallbackBase && fallbackKey != "" {
+				p.Key = fallbackKey
+			}
+		}
+		p.HasKey = false
+		p.ClearKey = false
+		if p.Name == "" {
+			p.Name = defaultProfileName(p.Mode, p.ExternalBase, p.ExternalModel, p.Model)
+		}
+		if len([]rune(p.Name)) > 64 || len(p.Key) > 4096 || strings.ContainsAny(p.Key, "\n\r") ||
+			len(p.Model) > 240 || len(p.ExternalModel) > 240 || len(p.Base) > 2048 || len(p.ExternalBase) > 2048 {
+			return nil, nil, errors.New("已保存模型配置字段无效")
+		}
+		if p.ExternalBase != "" && !validBase(p.ExternalBase) {
+			return nil, nil, errors.New("已保存配置的外部接口须为 HTTPS 地址（本机兼容服务可用 HTTP）")
+		}
+		if p.Base != "" && !validBase(p.Base) {
+			return nil, nil, errors.New("已保存配置的本地接口地址无效")
+		}
+		if p.InputRate < 0 || p.InputRate > 1000000 || p.OutputRate < 0 || p.OutputRate > 1000000 {
+			return nil, nil, errors.New("已保存配置的计费单价无效")
+		}
+		if feature == "reranker" {
+			if p.Port != 0 && (p.Port < 1024 || p.Port > 65535) {
+				return nil, nil, errors.New("已保存重排配置端口无效")
+			}
+			if p.TimeoutMS != 0 && (p.TimeoutMS < 100 || p.TimeoutMS > 10000) {
+				return nil, nil, errors.New("已保存重排配置超时无效")
+			}
+		}
+		out = append(out, p)
+	}
+	*activeID = strings.TrimSpace(*activeID)
+	var active *ModelProfile
+	for i := range out {
+		if out[i].ID == *activeID {
+			active = &out[i]
+			break
+		}
+	}
+	if active == nil {
+		*activeID = ""
+	}
+	return out, active, nil
 }
 func validBase(value string) bool {
 	u, err := url.Parse(value)
@@ -150,6 +376,28 @@ func (s *Store) apply(c Settings, save bool) error {
 	if c.Monthly < 0 || c.Monthly > 100000 {
 		return errors.New("月预算需在 0 到 100000 元以内")
 	}
+	var err error
+	var activeEmbed, activeSummary, activeRerank *ModelProfile
+	if c.Profiles.Embedding, activeEmbed, err = resolveProfileList(c.Profiles.Embedding, old.Profiles.Embedding, &c.Profiles.ActiveEmbedding, old.Embedding.ExternalBase, old.Embedding.Key, "embedding"); err != nil {
+		return fmt.Errorf("向量检索配置列表 · %w", err)
+	}
+	if c.Profiles.Summary, activeSummary, err = resolveProfileList(c.Profiles.Summary, old.Profiles.Summary, &c.Profiles.ActiveSummary, old.Summary.ExternalBase, old.Summary.Key, "summary"); err != nil {
+		return fmt.Errorf("内容整理配置列表 · %w", err)
+	}
+	if c.Profiles.Reranker, activeRerank, err = resolveProfileList(c.Profiles.Reranker, old.Profiles.Reranker, &c.Profiles.ActiveReranker, old.Reranker.ExternalBase, old.Reranker.Key, "reranker"); err != nil {
+		return fmt.Errorf("重排服务配置列表 · %w", err)
+	}
+	// If switching to a saved profile whose endpoint matches, reuse its saved key
+	// so switching between multiple saved providers never requires re-typing keys.
+	if activeEmbed != nil && c.Embedding.Key == "" && !c.Embedding.ClearKey && strings.TrimRight(strings.TrimSpace(c.Embedding.ExternalBase), "/") == activeEmbed.ExternalBase && activeEmbed.Key != "" {
+		c.Embedding.Key = activeEmbed.Key
+	}
+	if activeSummary != nil && c.Summary.Key == "" && !c.Summary.ClearKey && strings.TrimRight(strings.TrimSpace(c.Summary.ExternalBase), "/") == activeSummary.ExternalBase && activeSummary.Key != "" {
+		c.Summary.Key = activeSummary.Key
+	}
+	if activeRerank != nil && c.Reranker.Key == "" && !c.Reranker.ClearKey && strings.TrimRight(strings.TrimSpace(c.Reranker.ExternalBase), "/") == activeRerank.ExternalBase && activeRerank.Key != "" {
+		c.Reranker.Key = activeRerank.Key
+	}
 	if err := resolveProvider(&c.Embedding, old.Embedding, false); err != nil {
 		return fmt.Errorf("向量检索 · %w", err)
 	}
@@ -158,6 +406,35 @@ func (s *Store) apply(c Settings, save bool) error {
 	}
 	if err := resolveReranker(&c.Reranker, old.Reranker); err != nil {
 		return fmt.Errorf("重排服务 · %w", err)
+	}
+	// Keep the active saved profile synced with the validated active provider.
+	if activeEmbed != nil && (c.Embedding.Mode == "local" || c.Embedding.Mode == "external") {
+		activeEmbed.Mode = c.Embedding.Mode
+		activeEmbed.Base = c.Embedding.Base
+		activeEmbed.Model = c.Embedding.Model
+		activeEmbed.ExternalBase = c.Embedding.ExternalBase
+		activeEmbed.ExternalModel = c.Embedding.ExternalModel
+		activeEmbed.Key = c.Embedding.Key
+		activeEmbed.InputRate = c.Embedding.InputRate
+	}
+	if activeSummary != nil && (c.Summary.Mode == "local" || c.Summary.Mode == "external") {
+		activeSummary.Mode = c.Summary.Mode
+		activeSummary.Base = c.Summary.Base
+		activeSummary.Model = c.Summary.Model
+		activeSummary.ExternalBase = c.Summary.ExternalBase
+		activeSummary.ExternalModel = c.Summary.ExternalModel
+		activeSummary.Key = c.Summary.Key
+		activeSummary.InputRate = c.Summary.InputRate
+		activeSummary.OutputRate = c.Summary.OutputRate
+	}
+	if activeRerank != nil && (c.Reranker.Mode == "local" || c.Reranker.Mode == "external") {
+		activeRerank.Mode = c.Reranker.Mode
+		activeRerank.ExternalBase = c.Reranker.ExternalBase
+		activeRerank.ExternalModel = c.Reranker.ExternalModel
+		activeRerank.Key = c.Reranker.Key
+		activeRerank.InputRate = c.Reranker.InputRate
+		activeRerank.Port = c.Reranker.Port
+		activeRerank.TimeoutMS = c.Reranker.TimeoutMS
 	}
 	p := c.Embedding
 	if save && p.Mode == "external" && p != old.Embedding && !c.Confirm {
@@ -204,6 +481,20 @@ func (s *Store) apply(c Settings, save bool) error {
 	s.signal()
 	return nil
 }
+func maskProfileList(src []ModelProfile) []ModelProfile {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]ModelProfile, len(src))
+	for i, p := range src {
+		p.HasKey = p.Key != ""
+		p.Key = ""
+		p.ClearKey = false
+		out[i] = p
+	}
+	return out
+}
+
 func masked(c Settings) Settings {
 	for _, p := range []*Provider{&c.Embedding, &c.Summary} {
 		p.HasKey = p.Key != ""
@@ -211,6 +502,9 @@ func masked(c Settings) Settings {
 	}
 	c.Reranker.HasKey = c.Reranker.Key != ""
 	c.Reranker.Key = ""
+	c.Profiles.Embedding = maskProfileList(c.Profiles.Embedding)
+	c.Profiles.Summary = maskProfileList(c.Profiles.Summary)
+	c.Profiles.Reranker = maskProfileList(c.Profiles.Reranker)
 	return c
 }
 func month() string { return time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01") }

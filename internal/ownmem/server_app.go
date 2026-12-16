@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -37,6 +38,10 @@ func Run() {
 	dir := flag.String("data", "data", "数据库目录")
 	repair := flag.String("repair-times", "", "从本地核验清单补齐缺失的对话时间后退出")
 	backup := flag.String("backup", "", "导出完整 SQLite 快照后退出")
+	backupInterval := flag.Duration("backup-interval", 0, "自动明文 SQLite 快照周期（如 24h；容器模式默认 24h，传 0 关闭）")
+	backupKeep := flag.Int("backup-keep", defaultBackupKeep, "自动明文备份保留份数（1 至 90）")
+	backupDir := flag.String("backup-dir", "", "可选，自动明文备份目录，默认位于数据目录下的 backups/")
+	healthcheck := flag.Bool("healthcheck", false, "检查本机 /healthz 健康状态后退出（供容器 HEALTHCHECK 使用）")
 	base := flag.String("ollama", "http://127.0.0.1:11434", "本地 Ollama 地址，留空禁用语义向量")
 	model := flag.String("model", "qwen3-embedding:0.6b-q8_0", "Ollama 向量模型")
 	hook := flag.String("hook", "", "从标准输入处理 codex 或 antigravity 事件")
@@ -50,6 +55,24 @@ func Run() {
 	keepBinding := flag.Bool("keep-binding", false, "接入已有记忆库时保留工作区原有项目和别名，仅启用三个自动记忆开关")
 	aliases := flag.String("aliases", "", "工作区别名，逗号分隔")
 	flag.Parse()
+	if *healthcheck {
+		if err := runHealthcheck(*port); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	backupIntervalSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "backup-interval" {
+			backupIntervalSet = true
+		}
+	})
+	if *docker && !backupIntervalSet {
+		*backupInterval = defaultBackupInterval
+	}
+	if *backupInterval < 0 {
+		log.Fatal("backup-interval 不能为负数")
+	}
 	if *noBrowser && !*login || *login && (*stdio || *hook != "" || *project != "") {
 		log.Fatal("请单独运行 -mcp-login，需要时可加 -no-browser")
 	}
@@ -137,6 +160,18 @@ func Run() {
 		}
 		return
 	}
+	var autoBackup BackupConfig
+	if *backupInterval > 0 {
+		autoBackup, err = store.normalizeBackupConfig(BackupConfig{
+			Dir:      *backupDir,
+			Interval: *backupInterval,
+			Keep:     *backupKeep,
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		store.setBackupConfig(autoBackup)
+	}
 	addr := "127.0.0.1:" + strconv.Itoa(*port)
 	auth, err := openAccess(*dir)
 	if err != nil {
@@ -160,6 +195,9 @@ func Run() {
 	go store.automationLoop(ctx)
 	go store.knowledgeLoop(ctx)
 	go store.lifecycleLoop(ctx)
+	if autoBackup.Interval > 0 {
+		go store.backupLoop(ctx, autoBackup)
+	}
 	go func() {
 		<-ctx.Done()
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -170,6 +208,23 @@ func Run() {
 	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+func runHealthcheck(port int) error {
+	if port < 1 || port > 65535 {
+		return errors.New("无效的本机端口")
+	}
+	client := loopbackClient(3 * time.Second)
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func respond(w http.ResponseWriter, x any, err error) {
@@ -244,6 +299,17 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		}
 		rec, err := s.syncSession(r.Context(), in)
 		respond(w, rec, err)
+	})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.db.PingContext(ctx); err != nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"ok":false}`))
+			return
+		}
+		respond(w, map[string]bool{"ok": true}, nil)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		f, err := s.facets()
@@ -361,6 +427,9 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		if !allowedHost || (!launcherIcon && (foreignOrigin || foreignRequest)) {
 			http.Error(w, "仅允许受信地址同源访问", http.StatusForbidden)
 			return
+		}
+		if strings.HasPrefix(expectedOrigin, "https://") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

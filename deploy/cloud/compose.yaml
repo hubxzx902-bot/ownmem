@@ -31,6 +31,16 @@ services:
       - ""
       - -public-url
       - https://${OWNMEM_DOMAIN:?Set OWNMEM_DOMAIN, e.g. mem.example.com}
+      - -backup-interval
+      - ${OWNMEM_BACKUP_INTERVAL:-24h}
+      - -backup-keep
+      - ${OWNMEM_BACKUP_KEEP:-7}
+    healthcheck:
+      test: ["CMD", "/ownmem", "-healthcheck", "-port", "17836"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     volumes:
       - type: bind
         source: ${OWNMEM_ROOT:-/srv/ownmem}/data
@@ -48,7 +58,8 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
-      - ownmem
+      ownmem:
+        condition: service_healthy
     cpus: 0.5
     mem_limit: 128m
     memswap_limit: 128m

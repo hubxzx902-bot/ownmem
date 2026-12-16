@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,7 +32,13 @@ const (
 	sessionCookie      = "ownmem_session"
 	staticCookie       = "ownmem_static"
 	maxSessions        = 32
+	maxTrackedAuthIPs  = 4096
 )
+
+type ipRateEntry struct {
+	limiter *rate.Limiter
+	seen    time.Time
+}
 
 type keyFile struct {
 	Token string `json:"access_token"`
@@ -54,6 +61,7 @@ type accessControl struct {
 	key          [32]byte
 	ownerPath    string
 	limiter      *rate.Limiter
+	ipLimiters   map[string]*ipRateEntry
 	mu           sync.Mutex
 	owner        *ownerRecord
 	sessions     map[[32]byte]browserSession
@@ -182,9 +190,10 @@ func openAccess(data string) (*accessControl, error) {
 		return nil, errors.New("认证目录必须私有（权限 0700）")
 	}
 	a := &accessControl{
-		ownerPath: filepath.Join(dir, "account.json"),
-		limiter:   rate.NewLimiter(rate.Every(5*time.Second), 8),
-		sessions:  make(map[[32]byte]browserSession),
+		ownerPath:  filepath.Join(dir, "account.json"),
+		limiter:    rate.NewLimiter(rate.Every(250*time.Millisecond), 64),
+		ipLimiters: make(map[string]*ipRateEntry),
+		sessions:   make(map[[32]byte]browserSession),
 	}
 	var owner ownerRecord
 	err = readPrivate(a.ownerPath, &owner)
@@ -332,6 +341,107 @@ func authError(w http.ResponseWriter, status int, reason string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": reason})
 }
 
+func parseRemoteIP(raw string) (netip.Addr, bool) {
+	host := strings.TrimSpace(raw)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func isLocalOrPrivateAddr(addr netip.Addr) bool {
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+func isLocalOrPrivateRemote(remoteAddr string) bool {
+	addr, ok := parseRemoteIP(remoteAddr)
+	return ok && isLocalOrPrivateAddr(addr)
+}
+
+func isDirectLoopback(r *http.Request) bool {
+	addr, ok := parseRemoteIP(r.RemoteAddr)
+	return ok && addr.IsLoopback() && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
+}
+
+// clientIP resolves the caller IP for per-IP rate limiting. Forwarded headers
+// are only trusted when -public-url mode is enabled and the TCP peer is a
+// loopback or private reverse-proxy address (such as the Caddy container).
+func (a *accessControl) clientIP(r *http.Request) string {
+	peer, ok := parseRemoteIP(r.RemoteAddr)
+	if !ok {
+		return "unknown"
+	}
+	if a.publicOrigin != "" && isLocalOrPrivateAddr(peer) {
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if addr, valid := parseRemoteIP(realIP); valid {
+				return addr.String()
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if addr, valid := parseRemoteIP(parts[i]); valid && !isLocalOrPrivateAddr(addr) {
+					return addr.String()
+				}
+			}
+			for i := len(parts) - 1; i >= 0; i-- {
+				if addr, valid := parseRemoteIP(parts[i]); valid {
+					return addr.String()
+				}
+			}
+		}
+	}
+	return peer.String()
+}
+
+func (a *accessControl) allowAuth(r *http.Request) bool {
+	ip := a.clientIP(r)
+	now := time.Now()
+	a.mu.Lock()
+	if a.ipLimiters == nil {
+		a.ipLimiters = make(map[string]*ipRateEntry)
+	}
+	entry, ok := a.ipLimiters[ip]
+	if !ok {
+		if len(a.ipLimiters) >= maxTrackedAuthIPs {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range a.ipLimiters {
+				if now.Sub(v.seen) > 30*time.Minute {
+					delete(a.ipLimiters, k)
+					continue
+				}
+				if oldestKey == "" || v.seen.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.seen
+				}
+			}
+			if len(a.ipLimiters) >= maxTrackedAuthIPs && oldestKey != "" {
+				delete(a.ipLimiters, oldestKey)
+			}
+		}
+		entry = &ipRateEntry{limiter: rate.NewLimiter(rate.Every(5*time.Second), 8)}
+		a.ipLimiters[ip] = entry
+	}
+	entry.seen = now
+	ipLimiter := entry.limiter
+	globalLimiter := a.limiter
+	a.mu.Unlock()
+	// Check per-IP limit first so a single noisy IP cannot burn the global cap.
+	if !ipLimiter.Allow() {
+		return false
+	}
+	if globalLimiter != nil && !globalLimiter.Allow() {
+		return false
+	}
+	return true
+}
+
 func (a *accessControl) signIn(w http.ResponseWriter, r *http.Request, register bool) {
 	if register && a.registered() {
 		authError(w, 409, "账户已注册，请直接登录")
@@ -341,7 +451,7 @@ func (a *accessControl) signIn(w http.ResponseWriter, r *http.Request, register 
 		authError(w, 401, "首次注册需要正确的访问密钥")
 		return
 	}
-	if !a.limiter.Allow() {
+	if !a.allowAuth(r) {
 		w.Header().Set("Retry-After", "5")
 		authError(w, 429, "尝试过于频繁，请稍后重试")
 		return
@@ -414,6 +524,11 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 		case "/api/auth/status":
 			respond(w, map[string]bool{"registered": a.registered(), "authenticated": a.session(r, false)}, nil)
 			return
+		case "/healthz":
+			if isDirectLoopback(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 	}
 	origin := a.requestOrigin(r)

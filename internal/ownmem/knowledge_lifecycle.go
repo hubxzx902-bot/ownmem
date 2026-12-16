@@ -273,6 +273,7 @@ type MemoryHealth struct {
 	AutoConflicts     int64  `json:"auto_conflicts"`
 	CompactionRuns    int64  `json:"compaction_runs"`
 	ColdDemoted       int64  `json:"cold_demoted"`
+	BackupStatus
 }
 
 func (s *Store) memoryHealth(ctx context.Context) (MemoryHealth, error) {
@@ -322,6 +323,7 @@ func (s *Store) memoryHealth(ctx context.Context) (MemoryHealth, error) {
 		h.CompactionRuns = s.metrics.compactionRuns.Load()
 		h.ColdDemoted = s.metrics.coldDemoted.Load()
 	}
+	h.BackupStatus = s.backupStatus()
 	return h, nil
 }
 

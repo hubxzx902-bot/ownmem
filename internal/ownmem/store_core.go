@@ -66,6 +66,7 @@ type Store struct {
 	cfg     controls
 	vcache  *vectorCache
 	metrics *runtimeMetrics
+	backups *backupTracker
 	// Review, reassignment and lock changes can leave counts and saved times unchanged.
 	libraryRevision atomic.Uint64
 	vectorRevision  atomic.Uint64
@@ -161,7 +162,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, vcache: newVectorCache(), metrics: &runtimeMetrics{}}
+	s := &Store{db: db, vcache: newVectorCache(), metrics: &runtimeMetrics{}, backups: &backupTracker{}}
 	if err = s.loadSettings(path, engine); err != nil {
 		db.Close()
 		return nil, err

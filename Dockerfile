@@ -11,5 +11,6 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates poppler-utils tzdata
 COPY --from=build /out/ownmem /ownmem
 USER 65532:65532
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/ownmem", "-healthcheck", "-port", "17836"]
 ENTRYPOINT ["/ownmem"]
-CMD ["-container","-data","/data","-ollama","http://host.docker.internal:11434"]
+CMD ["-container","-data","/data","-ollama","http://host.docker.internal:11434","-backup-interval","24h","-backup-keep","7"]

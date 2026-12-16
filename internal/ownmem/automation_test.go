@@ -232,3 +232,77 @@ func TestCandidateJobIsLocalAndGrounded(t *testing.T) {
 		t.Fatal(after)
 	}
 }
+
+func TestAntigravityFullTranscriptAndUserRequestUnwrap(t *testing.T) {
+	s := testStore(t, nil)
+	w := workspace(t, s)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	session := "ag-full-2026"
+	fullPath := filepath.Join(home, ".gemini", "antigravity", "brain", session, ".system_generated", "logs", "transcript_full.jsonl")
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"type":"USER_INPUT","content":"<USER_REQUEST>\n我决定统一采用本机优先架构\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-15T18:00:00+08:00.\n</ADDITIONAL_METADATA>","created_at":"2026-12-15T10:00:00Z"}
+{"type":"PLANNER_RESPONSE","content":"已按本机优先架构实施。","created_at":"2026-12-15T10:00:05Z"}
+`
+	if err := os.WriteFile(fullPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ev := SpoolEvent{Root: w.Root, Client: "Antigravity", Session: session, File: fullPath}
+	if err := spool(ev); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(spoolDir(w.Root), digest(ev.Client+"/"+ev.Session)+".json")
+	past := time.Now().Add(-2 * time.Second)
+	_ = os.Chtimes(target, past, past)
+
+	s.drainWorkspace(t.Context(), w, home)
+
+	res := query(t, s, Filter{})
+	if res.Total != 1 {
+		t.Fatalf("expected 1 captured memory from transcript_full.jsonl, got %d", res.Total)
+	}
+	m, err := readMemory(s.db, res.Hits[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "我决定统一采用本机优先架构" {
+		t.Fatalf("expected unwrapped title, got %q", m.Title)
+	}
+	if m.File != session+"/transcript_full.jsonl" {
+		t.Fatalf("unexpected file metadata: %q", m.File)
+	}
+	if len(m.Messages) != 2 || strings.Contains(m.Messages[0].Text, "<USER_REQUEST>") || strings.Contains(m.Messages[0].Text, "<ADDITIONAL_METADATA>") {
+		t.Fatalf("wrapper tags leaked into captured message: %#v", m.Messages)
+	}
+	facts, err := s.visibleInsights(m.ID)
+	if err != nil || len(facts) != 1 || facts[0].Status != "confirmed" {
+		t.Fatalf("expected explicit decision rule extraction after unwrapping <USER_REQUEST>, got %#v (err=%v)", facts, err)
+	}
+
+	// Verify discoverLocalTranscripts prefers transcript_full.jsonl when both exist
+	compactPath := filepath.Join(filepath.Dir(fullPath), "transcript.jsonl")
+	if err := os.WriteFile(compactPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	found := discoverLocalTranscripts(home)
+	if len(found) != 1 || found[0].path != fullPath {
+		t.Fatalf("expected transcript_full.jsonl to be preferred, got %#v", found)
+	}
+
+	// Verify drainQueue reports specific failure reason instead of masking err
+	bad := SpoolEvent{Root: w.Root, Client: "Antigravity", Session: "ag-bad-path-1", File: filepath.Join(home, "not-allowed.jsonl")}
+	if err := os.WriteFile(bad.File, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool(bad); err != nil {
+		t.Fatal(err)
+	}
+	badTarget := filepath.Join(spoolDir(w.Root), digest(bad.Client+"/"+bad.Session)+".json")
+	_ = os.Chtimes(badTarget, past, past)
+	s.drainWorkspace(t.Context(), w, home)
+	ws, err := s.bindings()
+	if err != nil || len(ws) != 1 || !strings.Contains(ws[0].Result, "会话路径与平台或 ID 不符") {
+		t.Fatalf("expected specific error in binding result, got %#v (err=%v)", ws, err)
+	}
+}

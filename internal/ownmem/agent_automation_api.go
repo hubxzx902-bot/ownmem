@@ -98,6 +98,18 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 		rep, err := s.compact(r.Context())
 		respond(w, rep, err)
 	})
+	mux.HandleFunc("POST /api/maintenance/extract", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Project     string `json:"project"`
+			RetryFailed bool   `json:"retry_failed"`
+		}
+		if err := decode(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		rep, err := s.enqueueBackfill(in.Project, in.RetryFailed)
+		respond(w, rep, err)
+	})
 	mux.HandleFunc("GET /api/insights", func(w http.ResponseWriter, r *http.Request) {
 		project := strings.TrimSpace(r.URL.Query().Get("project"))
 		cond := "m.archived=0 AND i.status<>'rejected'"

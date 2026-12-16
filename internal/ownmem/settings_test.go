@@ -215,3 +215,98 @@ func TestPendingEvidence(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMultipleModelProfilesPreserveAndSwitch(t *testing.T) {
+	var seenAuth, seenModel string
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenModel = str(body["model"])
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"来自模型A"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srvA.Close()
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenModel = str(body["model"])
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"来自模型B"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srvB.Close()
+
+	s := testStore(t, nil)
+	id := addExample(t, s, Capture{Text: "多模型配置切换测试原文"})
+
+	// 1. Save two summary profiles (A and B) with distinct keys; activate A.
+	cfg := s.cfg.active.Load().Settings
+	cfg.Summary = Provider{Mode: "external", ExternalBase: srvA.URL, ExternalModel: "model-a", Key: "secret-key-a", InputRate: 1, OutputRate: 2}
+	cfg.Profiles.Summary = []ModelProfile{
+		{ID: "p_a", Name: "配置A", Mode: "external", ExternalBase: srvA.URL, ExternalModel: "model-a", Key: "secret-key-a", InputRate: 1, OutputRate: 2},
+		{ID: "p_b", Name: "配置B", Mode: "external", ExternalBase: srvB.URL, ExternalModel: "model-b", Key: "secret-key-b", InputRate: 3, OutputRate: 6},
+	}
+	cfg.Profiles.ActiveSummary = "p_a"
+	if err := s.apply(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify GET /api/settings masks keys on BOTH active provider and ALL saved profiles.
+	h := s.handler(localBase)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", localBase+"/api/settings", nil))
+	if w.Code != 200 || strings.Contains(w.Body.String(), "secret-key-a") || strings.Contains(w.Body.String(), "secret-key-b") {
+		t.Fatalf("profile secret leaked in API response: %d %s", w.Code, w.Body.String())
+	}
+
+	// Active model is A.
+	out, err := s.summary(t.Context(), id)
+	if err != nil || out != "来自模型A" || seenAuth != "Bearer secret-key-a" || seenModel != "model-a" {
+		t.Fatalf("profile A call failed: out=%q auth=%q model=%q err=%v", out, seenAuth, seenModel, err)
+	}
+
+	// 2. Switch active profile to B WITHOUT re-sending either key (just like the masked web UI).
+	switched := masked(s.cfg.active.Load().Settings)
+	switched.Profiles.ActiveSummary = "p_b"
+	switched.Summary = Provider{Mode: "external", ExternalBase: srvB.URL, ExternalModel: "model-b", InputRate: 3, OutputRate: 6}
+	if err := s.apply(switched, true); err != nil {
+		t.Fatalf("switch to profile B failed: %v", err)
+	}
+	out, err = s.summary(t.Context(), id)
+	if err != nil || out != "来自模型B" || seenAuth != "Bearer secret-key-b" || seenModel != "model-b" {
+		t.Fatalf("profile B call failed: out=%q auth=%q model=%q err=%v", out, seenAuth, seenModel, err)
+	}
+
+	// 3. Switch back to A WITHOUT re-sending key: old profile A and its secret must still be intact.
+	back := masked(s.cfg.active.Load().Settings)
+	back.Profiles.ActiveSummary = "p_a"
+	back.Summary = Provider{Mode: "external", ExternalBase: srvA.URL, ExternalModel: "model-a", InputRate: 1, OutputRate: 2}
+	if err := s.apply(back, true); err != nil {
+		t.Fatalf("switch back to profile A failed: %v", err)
+	}
+	out, err = s.summary(t.Context(), id)
+	if err != nil || out != "来自模型A" || seenAuth != "Bearer secret-key-a" || seenModel != "model-a" {
+		t.Fatalf("switch back to A failed: out=%q auth=%q model=%q err=%v", out, seenAuth, seenModel, err)
+	}
+
+	// 4. Changing a profile's ExternalBase must NOT silently reuse its old key.
+	tampered := masked(s.cfg.active.Load().Settings)
+	tampered.Profiles.Summary[0].ExternalBase = "https://changed.example.com/v1"
+	tampered.Summary.ExternalBase = "https://changed.example.com/v1"
+	if err := s.apply(tampered, true); err == nil {
+		t.Fatal("expected changed ExternalBase on profile to require re-entering API key")
+	}
+
+	// 5. Reopen store from disk: both profiles persist across restart.
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openStore(filepath.Join(s.cfg.dir, "test.sqlite"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.db.Close()
+	loaded := reopened.cfg.active.Load().Settings
+	if len(loaded.Profiles.Summary) != 2 || loaded.Profiles.ActiveSummary != "p_a" || loaded.Profiles.Summary[1].Key != "secret-key-b" {
+		t.Fatalf("profiles did not persist cleanly across restart: %+v", loaded.Profiles)
+	}
+}

@@ -115,6 +115,7 @@ func visibleMessage(m object, kind string) Message {
 		}
 	}
 	if role == "user" {
+		t = unwrapUserRequest(t)
 		for _, prefix := range []string{"<environment_context>", "<permissions instructions>", "<user_instructions>", "# AGENTS.md instructions", "<turn_aborted>", "<skills_instructions>", "<app-context>", "<current_time_reminder>"} {
 			if strings.HasPrefix(strings.TrimSpace(t), prefix) {
 				return Message{}

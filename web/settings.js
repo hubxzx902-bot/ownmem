@@ -3,7 +3,20 @@ import { $, api, esc, ico, copyText, notify, drawNav, st, logout } from './view.
 
 const modal = $('#modal');
 const actions = ['embedding', 'summary'];
-const providers = { embedding: '向量检索', summary: '内容整理' };
+const allFeatures = ['embedding', 'summary', 'reranker'];
+const providers = { embedding: '向量检索', summary: '内容整理', reranker: '重排服务' };
+
+function profileBar(key, activeName) {
+  return `<div class="profile-bar">
+  <select data-profile-select="${key}" aria-label="${providers[key]}已保存配置"></select>
+  <button type="button" class="test" data-profile-add="${key}">+ 新建配置</button>
+  <button type="button" class="test" data-profile-del="${key}">删除</button>
+ </div>
+ <div class="profile-name-wrap" data-profile-name-wrap="${key}">
+  <label>配置名称<input autocomplete="off" name="${key}-profileName" maxlength="64" placeholder="例如：DeepSeek / SiliconFlow / 本地 Ollama" value="${esc(activeName || '')}"></label>
+ </div>`;
+}
+
 function provider(key, p) {
   const name = (field) => key + '-' + field;
   const isVector = key === 'embedding';
@@ -20,7 +33,8 @@ function provider(key, p) {
      ([value, title]) => `<option value="${value}" ${value === p.mode ? 'selected' : ''}>${title}</option>`,
    )
    .join('')}</select></div>
- <p class="help">${isVector ? '为未归档文本和搜索词生成向量。关闭后仍可使用关键词检索。' : '仅在原文的「更多操作 → 提炼要点」中按需调用。不会改写原文。'}</p>
+ <p class="help">${isVector ? '为未归档文本和搜索词生成向量。可保存多套配置随时切换，每次仅激活当前选中项。' : '用于自动整理与按需提炼要点。可保存多套配置随时切换，每次仅激活当前选中项。'}</p>
+ ${profileBar(key, '')}
  <div class="pair" data-mode="local">
  ${input('base', 'Ollama 地址', 'http://127.0.0.1:11434')}
  ${input('model', '本地模型名', isVector ? 'qwen3-embedding:0.6b-q8_0' : 'qwen3:4b')}
@@ -30,7 +44,7 @@ function provider(key, p) {
  ${input('externalModel', '模型 ID', '填写服务商提供的名称')}</div>
  <p class="help">使用 OpenAI 兼容格式，地址后自动追加 ${isVector ? '/embeddings' : '/chat/completions'}。</p>
  ${input('key', 'API Key', p.hasKey ? '已保存，留空不变。更换地址请重新输入' : '密钥保存在本机配置文件', 'password')}
- ${p.hasKey ? `<label class="check"><input name="${name('clearKey')}" type="checkbox">清除已保存的密钥</label>` : ''}
+ <label class="check" data-clear-key-wrap="${key}" ${p.hasKey ? '' : 'hidden'}><input name="${name('clearKey')}" type="checkbox">清除已保存的密钥</label>
  <div class="pair">${input('inputRate', '输入单价（元 / 百万 Token）', '按实际费率填写', 'number')}
  ${isVector ? '' : input('outputRate', '输出单价（元 / 百万 Token）', '按实际费率填写', 'number')}</div>
  ${isVector ? `<label class="check consent"><input name="confirm" type="checkbox">我同意将已有和未来的未归档文本片段、标题和搜索词发送至上述向量服务，启用后会重建索引。</label>` : '<p class="help">每次提炼会把选中的对话原文发送给上述服务。</p>'}
@@ -52,7 +66,8 @@ function reranker(config, status) {
  <option value="local" ${mode === 'local' ? 'selected' : ''}>本机 Qwen3</option>
  <option value="external" ${mode === 'external' ? 'selected' : ''}>外部 API（云端推荐）</option>
  </select></div>
- <p class="help">为主动混合检索的模糊问句重排前 15 条候选。Mac 可用本机 MLX，Linux 云服务器推荐外部重排 API（0 本地内存，计入月预算）。</p>
+ <p class="help">为主动混合检索的模糊问句重排前 15 条候选。可保存多套配置随时切换，每次仅激活当前选中项。</p>
+ ${profileBar('reranker', '')}
  <div class="fields" data-mode="local">
  <details class="help rank-setup"><summary>在 Mac 上启动 Qwen3-Reranker-0.6B</summary>
  <p>在项目目录首次准备模型</p><code>sh scripts/reranker/prepare.sh</code>
@@ -68,7 +83,7 @@ function reranker(config, status) {
  ${input('externalModel', '模型 ID', 'Qwen/Qwen3-Reranker-0.6B')}</div>
  <p class="help">兼容标准 /rerank 接口（SiliconFlow / Jina / Cohere / DashScope 等）。</p>
  ${input('key', 'API Key', config.hasKey ? '已保存，留空不变。更换地址请重新输入' : '密钥保存在本机配置文件', 'password')}
- ${config.hasKey ? '<label class="check"><input name="reranker-clearKey" type="checkbox">清除已保存的密钥</label>' : ''}
+ <label class="check" data-clear-key-wrap="reranker" ${config.hasKey ? '' : 'hidden'}><input name="reranker-clearKey" type="checkbox">清除已保存的密钥</label>
  <div class="pair">${input('inputRate', '输入单价（元 / 百万 Token）', '按实际费率填写', 'number')}
  <label>超时（毫秒）<input name="reranker-ext-timeout" type="number" min="100" max="10000" value="${config.timeout_ms || 4000}"></label></div>
  </div>
@@ -133,7 +148,7 @@ function grantRows(items) {
   }).join('');
 }
 
-function automation({ bindings, jobs, failed }, health, events) {
+function automation({ bindings, jobs, failed }, health, events, config, projects) {
   const toggle = (i, k, label, on) =>
     `<label class="check"><input type="checkbox" name="w${i}-${k}" ${on ? 'checked' : ''}>${label}</label>`;
   const eventLabels = {
@@ -145,11 +160,19 @@ function automation({ bindings, jobs, failed }, health, events) {
     <small>${esc(ev.project)}${ev.statement ? ' · ' + esc(ev.statement.slice(0, 60)) : ''}${ev.reason ? '（' + esc(ev.reason) + '）' : ''}</small></div>
     ${ev.reverted ? '<small>已撤销</small>' : `<button type="button" class="test" data-revert="${ev.id}">撤销</button>`}
   </div>`).join('');
-  return `<div class="fields"><p class="help">支持本地 Hook 与跨设备增量同步（<code>ownmem -sync</code>）。开启「自动整理与乐观合并」后，新记忆可自动生效并支持下方一键撤销。</p>
+  const projectOpts = (projects || [])
+    .map((p) => `<option value="${esc(p.name)}">${esc(p.name)}（${p.count} 条）</option>`)
+    .join('');
+  return `<div class="fields"><p class="help">支持本地 Hook、跨设备增量同步（<code>ownmem -sync</code>）以及导入/网页摘录自动入队整理。开启「自动整理与乐观合并」后，新记忆可自动生效并支持下方一键撤销。</p>
+ <label class="check"><input type="checkbox" name="autoRouteProject" ${config?.autoRouteProject ? 'checked' : ''}>本项目未命中时，自动识别其他项目的匹配记忆（用于打通网页版与 Agent 分类不一致；仅在单一项目高置信命中时生效并标注 <code>[项目名]</code>）</label>
  ${health ? `<section class="model-set"><h3>记忆健康度与长期维护</h3>
   <p class="help">热记忆 ${health.memories_hot} · 冷层 ${health.memories_cold} · 已归档 ${health.memories_archived}；已确认 ${health.insights_confirmed}（锁定 ${health.insights_locked}）· 自动整理 ${health.insights_inferred} · 待核对 ${health.insights_candidate} · 过时 ${health.insights_stale}</p>
   <p class="help">语义索引：${health.insights_embedded} / ${health.insights_active} 条活跃结论已向量化 · Int8 内存缓存 ${health.vector_cache_items} 条（${health.vector_cache_kb} KB）</p>
   <p class="help">本次运行：Hook 命中 ${health.hook_hits}/${health.hook_calls}（语义 ${health.hook_semantic_hits}）· 自动召回 ${health.auto_recall_hits}/${health.auto_recall_calls}（语义 ${health.auto_semantic_hits}）· 自动整理 ${health.consolidate_runs} 次</p>
+  ${health.backup_enabled ? `<p class="help">自动明文备份：每 ${health.backup_interval_hours} 小时快照，已保留 ${health.backup_count}/${health.backup_keep} 份${health.backup_last_at ? `（最近 ${esc(new Date(health.backup_last_at).toLocaleString('zh-CN'))}，${Math.max(1, Math.round((health.backup_last_bytes || 0) / 1024))} KB）` : '（等待首次备份）'}${health.backup_last_error ? ` · 最近异常：${esc(health.backup_last_error)}` : ''}</p>` : ''}
+  <div class="pair"><label>历史记忆补跑自动整理<select id="backfill-project"><option value="">全部未整理项目</option>${projectOpts}</select></label>
+  <div class="pair-action"><button type="button" class="test" id="run-backfill">入队补跑自动整理</button></div></div>
+  <small id="backfill-status" class="help" role="status"></small>
   <button type="button" class="test" id="run-compact">立即运行冷热归档与简报刷新</button>
   <small id="compact-status" class="help" role="status"></small></section>` : ''}
  ${eventList ? `<section class="model-set"><h3>近期自动变更（支持一键回滚）</h3><div id="event-list">${eventList}</div></section>` : ''}
@@ -168,11 +191,12 @@ function automation({ bindings, jobs, failed }, health, events) {
  <p class="help">待处理 ${jobs - failed} · 失败 ${failed}。锁定和核对请打开左侧「结构化记忆」。</p></div>`;
 }
 export async function settings() {
-  const [auto, data, health, events] = await Promise.all([
+  const [auto, data, health, events, projects] = await Promise.all([
     api('automation'),
     api('settings'),
     api('health/memory').catch(() => null),
     api('insights/events?limit=12').catch(() => []),
+    api('projects').catch(() => []),
   ]);
   const config = data.settings;
   modal.className = 'preferences';
@@ -190,7 +214,7 @@ export async function settings() {
  <p class="help">按设置的单价预留费用，超出预算不再发起请求。外部连接测试也会产生用量。密钥单独存放在本机 settings.json，备份不包含密钥。</p>
  </div>
  <div data-pane="sources" hidden>${connectors(data)}</div>
- <div data-pane="auto" hidden>${automation(auto, health, events)}</div>
+ <div data-pane="auto" hidden>${automation(auto, health, events, config, projects)}</div>
  <div data-pane="grants" hidden>${grantPanel()}</div>
  </div>
  <p role="alert" id="failure"></p>
@@ -200,6 +224,145 @@ export async function settings() {
   const field = (name) => form.elements.namedItem(name);
   const list = (selector) => form.querySelectorAll(selector);
   const rows = $('#grant-list'), status = $('#grant-status'), refresh = $('#grants-refresh');
+
+  function makeFallbackProfile(feature, src) {
+    const mode =
+      feature === 'reranker'
+        ? src.mode || (src.enabled ? 'local' : 'external')
+        : src.mode === 'local' || src.mode === 'external'
+          ? src.mode
+          : 'external';
+    return {
+      id: `p_${feature}_init`,
+      name:
+        mode === 'local'
+          ? `本地 · ${src.model || (feature === 'embedding' ? 'qwen3-embedding:0.6b-q8_0' : feature === 'summary' ? 'qwen3:4b' : 'Qwen3-Reranker-0.6B')}`
+          : src.externalModel || src.externalBase || '默认配置',
+      mode,
+      base: src.base || 'http://127.0.0.1:11434',
+      model: src.model || (feature === 'embedding' ? 'qwen3-embedding:0.6b-q8_0' : 'qwen3:4b'),
+      externalBase: src.externalBase || '',
+      externalModel: src.externalModel || '',
+      key: '',
+      hasKey: !!src.hasKey,
+      clearKey: false,
+      inputRate: Number(src.inputRate) || 0,
+      outputRate: Number(src.outputRate) || 0,
+      port: Number(src.port) || 17838,
+      timeout_ms: Number(src.timeout_ms) || (mode === 'external' ? 4000 : 2000),
+    };
+  }
+
+  function initProfileState(feature, savedList, activeID, src) {
+    const cloned = (savedList || []).map((p) => ({
+      ...p,
+      key: '',
+      clearKey: false,
+      hasKey: !!p.hasKey,
+    }));
+    if (!cloned.length) {
+      cloned.push(makeFallbackProfile(feature, src));
+    }
+    const active = cloned.some((p) => p.id === activeID) ? activeID : cloned[0].id;
+    return { list: cloned, active };
+  }
+
+  const profileState = {
+    embedding: initProfileState('embedding', config.profiles?.embedding, config.profiles?.activeEmbedding, config.embedding),
+    summary: initProfileState('summary', config.profiles?.summary, config.profiles?.activeSummary, config.summary),
+    reranker: initProfileState('reranker', config.profiles?.reranker, config.profiles?.activeReranker, config.reranker),
+  };
+
+  function getActiveProfile(feature) {
+    const stFeat = profileState[feature];
+    return stFeat.list.find((p) => p.id === stFeat.active) || stFeat.list[0];
+  }
+
+  function labelForProfile(p) {
+    const tag = p.mode === 'local' ? '本地' : '外部';
+    const title = (p.name || '').trim() || (p.mode === 'local' ? p.model || '本地配置' : p.externalModel || p.externalBase || '未命名配置');
+    return `[${tag}] ${title}`;
+  }
+
+  function renderProfileSelect(feature) {
+    const stFeat = profileState[feature];
+    const sel = form.querySelector(`[data-profile-select="${feature}"]`);
+    const delBtn = form.querySelector(`[data-profile-del="${feature}"]`);
+    if (!sel) return;
+    sel.innerHTML = stFeat.list
+      .map((p) => `<option value="${esc(p.id)}" ${p.id === stFeat.active ? 'selected' : ''}>${esc(labelForProfile(p))}</option>`)
+      .join('');
+    if (delBtn) delBtn.disabled = stFeat.list.length <= 1;
+  }
+
+  function captureFormToProfile(feature) {
+    const p = getActiveProfile(feature);
+    if (!p) return;
+    const mode = field(feature + '-mode')?.value;
+    if (mode === 'local' || mode === 'external') {
+      p.mode = mode;
+    }
+    const nameVal = (field(feature + '-profileName')?.value || '').trim();
+    if (nameVal) p.name = nameVal;
+    if (feature === 'reranker') {
+      p.externalBase = (field('reranker-externalBase')?.value || '').trim();
+      p.externalModel = (field('reranker-externalModel')?.value || '').trim();
+      p.inputRate = Number(field('reranker-inputRate')?.value || 0);
+      p.port = Number(field('reranker-port')?.value || 17838);
+      p.timeout_ms = Number(mode === 'local' ? field('reranker-timeout')?.value || 2000 : field('reranker-ext-timeout')?.value || 4000);
+    } else {
+      p.base = (field(feature + '-base')?.value || '').trim();
+      p.model = (field(feature + '-model')?.value || '').trim();
+      p.externalBase = (field(feature + '-externalBase')?.value || '').trim();
+      p.externalModel = (field(feature + '-externalModel')?.value || '').trim();
+      p.inputRate = Number(field(feature + '-inputRate')?.value || 0);
+      if (feature === 'summary') {
+        p.outputRate = Number(field('summary-outputRate')?.value || 0);
+      }
+    }
+    p.key = (field(feature + '-key')?.value || '').trim();
+    const clearEl = field(feature + '-clearKey');
+    p.clearKey = !!(clearEl && clearEl.checked);
+    renderProfileSelect(feature);
+  }
+
+  function applyProfileToForm(feature, p, keepOffMode = false) {
+    if (!p) return;
+    const curMode = field(feature + '-mode')?.value;
+    if (!(keepOffMode && curMode === 'off')) {
+      field(feature + '-mode').value = p.mode === 'local' ? 'local' : 'external';
+    }
+    field(feature + '-profileName').value = p.name || '';
+    if (feature === 'reranker') {
+      field('reranker-externalBase').value = p.externalBase || '';
+      field('reranker-externalModel').value = p.externalModel || '';
+      field('reranker-inputRate').value = p.inputRate || '';
+      field('reranker-port').value = p.port || 17838;
+      field('reranker-timeout').value = p.timeout_ms || 2000;
+      field('reranker-ext-timeout').value = p.timeout_ms || 4000;
+    } else {
+      field(feature + '-base').value = p.base || 'http://127.0.0.1:11434';
+      field(feature + '-model').value = p.model || (feature === 'embedding' ? 'qwen3-embedding:0.6b-q8_0' : 'qwen3:4b');
+      field(feature + '-externalBase').value = p.externalBase || '';
+      field(feature + '-externalModel').value = p.externalModel || '';
+      field(feature + '-inputRate').value = p.inputRate || '';
+      if (feature === 'summary') {
+        field('summary-outputRate').value = p.outputRate || '';
+      }
+    }
+    const keyInput = field(feature + '-key');
+    keyInput.value = p.key || '';
+    const hasSavedKey = !!(p.hasKey && !p.clearKey);
+    keyInput.placeholder = hasSavedKey || p.key ? '已保存，留空不变。更换地址请重新输入' : '密钥保存在本机配置文件';
+    const clearWrap = form.querySelector(`[data-clear-key-wrap="${feature}"]`);
+    const clearInput = field(feature + '-clearKey');
+    if (clearWrap && clearInput) {
+      clearWrap.hidden = !p.hasKey;
+      clearInput.checked = !!p.clearKey;
+    }
+    renderProfileSelect(feature);
+    modes();
+  }
   async function refreshGrants() {
     if (refresh.disabled) return;
     refresh.disabled = true;
@@ -224,9 +387,12 @@ export async function settings() {
   };
   const modes = () => {
     list('.model-set[data-feature]').forEach((el) => {
-      const mode = field(el.dataset.feature + '-mode').value;
+      const feat = el.dataset.feature;
+      const mode = field(feat + '-mode').value;
       el.querySelectorAll('[data-mode]').forEach((t) => (t.hidden = t.dataset.mode !== mode));
       el.querySelector('[data-probe]').hidden = mode === 'off';
+      const nameWrap = el.querySelector(`[data-profile-name-wrap="${feat}"]`);
+      if (nameWrap) nameWrap.hidden = mode === 'off';
     });
     const rMode = field('reranker-mode').value;
     const savedMode = config.reranker.mode || (config.reranker.enabled ? 'local' : 'off');
@@ -248,13 +414,63 @@ export async function settings() {
     probe.textContent = probe.disabled ? '保存设置后可测试连接' : '测试已保存的连接';
   };
   let busy = false;
-  form.onchange = modes;
+  form.onchange = (e) => {
+    const sel = e.target.closest('[data-profile-select]');
+    if (sel) {
+      const feat = sel.dataset.profileSelect;
+      captureFormToProfile(feat);
+      profileState[feat].active = sel.value;
+      applyProfileToForm(feat, getActiveProfile(feat));
+      return;
+    }
+    const featCard = e.target.closest('.model-set[data-feature]');
+    if (featCard && (e.target.name === featCard.dataset.feature + '-profileName' || e.target.name === featCard.dataset.feature + '-mode')) {
+      captureFormToProfile(featCard.dataset.feature);
+    }
+    modes();
+  };
   modal.oncancel = (e) => {
     if (busy) e.preventDefault();
   };
   form.onclick = async (e) => {
     const b = e.target.closest('button[type=button]');
     if (!b || busy) return;
+    if (b.dataset.profileAdd) {
+      const feat = b.dataset.profileAdd;
+      captureFormToProfile(feat);
+      const curMode = field(feat + '-mode').value;
+      const nextMode = curMode === 'local' ? 'local' : 'external';
+      const fresh = {
+        id: 'p_new_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        name: '',
+        mode: nextMode,
+        base: 'http://127.0.0.1:11434',
+        model: feat === 'embedding' ? 'qwen3-embedding:0.6b-q8_0' : 'qwen3:4b',
+        externalBase: '',
+        externalModel: '',
+        key: '',
+        hasKey: false,
+        clearKey: false,
+        inputRate: 0,
+        outputRate: 0,
+        port: 17838,
+        timeout_ms: nextMode === 'external' ? 4000 : 2000,
+      };
+      profileState[feat].list.push(fresh);
+      profileState[feat].active = fresh.id;
+      applyProfileToForm(feat, fresh);
+      field(feat + '-profileName')?.focus();
+      return;
+    }
+    if (b.dataset.profileDel) {
+      const feat = b.dataset.profileDel;
+      const stFeat = profileState[feat];
+      if (stFeat.list.length <= 1) return;
+      stFeat.list = stFeat.list.filter((p) => p.id !== stFeat.active);
+      stFeat.active = stFeat.list[0].id;
+      applyProfileToForm(feat, stFeat.list[0]);
+      return;
+    }
     if (b.id === 'logout') {
       busy = b.disabled = true;
       try {
@@ -306,6 +522,23 @@ export async function settings() {
         refresh.focus();
       } catch (err) {
         status.textContent = err.message;
+      } finally {
+        busy = b.disabled = false;
+      }
+      return;
+    }
+    if (b.id === 'run-backfill') {
+      busy = b.disabled = true;
+      const out = $('#backfill-status');
+      const project = $('#backfill-project')?.value || '';
+      out.textContent = '正在入队…';
+      try {
+        const rep = await api('maintenance/extract', 'POST', { project });
+        out.textContent = rep.queued
+          ? `已入队 ${rep.queued} 条记忆（跳过已有结论或排队中 ${rep.skipped} 条），后台将按月预算逐步自动整理。`
+          : `没有需要补跑的记忆（跳过 ${rep.skipped} 条）。`;
+      } catch (err) {
+        out.textContent = err.message;
       } finally {
         busy = b.disabled = false;
       }
@@ -365,12 +598,38 @@ export async function settings() {
     e.preventDefault();
     if (busy || !form.querySelector('[data-pane=grants]').hidden) return;
     busy = true;
+    for (const feat of allFeatures) captureFormToProfile(feat);
     const values = Object.fromEntries(new FormData(form));
+    const serializeProfiles = (feat) =>
+      profileState[feat].list.map((p) => ({
+        id: p.id,
+        name: p.name || '',
+        mode: p.mode || 'external',
+        base: p.base || '',
+        model: p.model || '',
+        externalBase: p.externalBase || '',
+        externalModel: p.externalModel || '',
+        key: p.key || '',
+        clearKey: !!p.clearKey,
+        inputRate: Number(p.inputRate) || 0,
+        outputRate: Number(p.outputRate) || 0,
+        port: Number(p.port) || 0,
+        timeout_ms: Number(p.timeout_ms) || 0,
+      }));
     const payload = {
       monthly: Number(values.monthly),
       inbox: !!values.inbox,
       autoConsolidate: !!values.autoConsolidate,
+      autoRouteProject: !!values.autoRouteProject,
       confirm: !!values.confirm,
+      profiles: {
+        embedding: serializeProfiles('embedding'),
+        activeEmbedding: profileState.embedding.active,
+        summary: serializeProfiles('summary'),
+        activeSummary: profileState.summary.active,
+        reranker: serializeProfiles('reranker'),
+        activeReranker: profileState.reranker.active,
+      },
     };
     const rMode = values['reranker-mode'];
     if (rMode === 'local') {
@@ -428,6 +687,9 @@ export async function settings() {
       busy = false;
     }
   };
+  for (const feat of allFeatures) {
+    applyProfileToForm(feat, getActiveProfile(feat), true);
+  }
   tab('models');
   modes();
   modal.showModal();

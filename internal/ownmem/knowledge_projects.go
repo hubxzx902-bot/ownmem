@@ -99,9 +99,17 @@ func (s *Store) projectOverview(project string) ([]ProjectTopic, error) {
 	if strings.TrimSpace(project) == "" {
 		return nil, errors.New("请选择项目")
 	}
-	facts, err := insights(s.db, `m.project=? AND m.archived=0 AND i.valid=1
+	family := s.projectFamily(project)
+	placeholders := strings.Repeat("?,", len(family))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(family)+1)
+	for _, p := range family {
+		args = append(args, p)
+	}
+	args = append(args, family[0])
+	facts, err := insights(s.db, `m.project IN (`+placeholders+`) AND m.archived=0 AND i.valid=1
  AND i.status IN ('confirmed','inferred','candidate','superseded')
- ORDER BY (i.status='confirmed') DESC,(i.status='inferred') DESC,i.locked DESC,i.support_count DESC,i.saved DESC,i.id`, project)
+ ORDER BY (m.project=?) DESC,(i.status='confirmed') DESC,(i.status='inferred') DESC,i.locked DESC,i.support_count DESC,i.saved DESC,i.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +350,14 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 	if name == "" {
 		return out, nil
 	}
-	rows, err := s.db.Query(`SELECT j.value FROM memories m,json_each(m.tags) j WHERE m.project=? AND m.archived=0 GROUP BY j.value ORDER BY count(DISTINCT m.fingerprint) DESC,j.value LIMIT 10`, name)
+	family := s.projectFamily(name)
+	placeholders := strings.Repeat("?,", len(family))
+	placeholders = placeholders[:len(placeholders)-1]
+	tagArgs := make([]any, len(family))
+	for i, p := range family {
+		tagArgs[i] = p
+	}
+	rows, err := s.db.Query(`SELECT j.value FROM memories m,json_each(m.tags) j WHERE m.project IN (`+placeholders+`) AND m.archived=0 GROUP BY j.value ORDER BY count(DISTINCT m.fingerprint) DESC,j.value LIMIT 10`, tagArgs...)
 	if err != nil {
 		return out, err
 	}
@@ -371,7 +386,7 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 		briefFacts = append(briefFacts, fact)
 		// A short directory lets the client ask for more evidence without
 		// injecting entire conversations or unconfirmed material at startup.
-		if key := normalizedTopic(fact.Topic); fact.Project == name && !seen[key] && len(out.Topics) < 12 {
+		if key := normalizedTopic(fact.Topic); slices.Contains(family, fact.Project) && !seen[key] && len(out.Topics) < 12 {
 			seen[key] = true
 			out.Topics = append(out.Topics, fact.Topic)
 		}
@@ -391,16 +406,34 @@ func (s *Store) current(project, source string, global bool) ([]Insight, error) 
 	return s.currentFrom(project, Filter{Source: source}, global)
 }
 func (s *Store) currentFrom(project string, filter Filter, global bool) ([]Insight, error) {
+	family := s.projectFamily(project)
+	if len(family) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(family))
+	placeholders = placeholders[:len(placeholders)-1]
 	cond, args := filter.where()
-	cond += " AND i.valid=1 AND i.status='confirmed' AND (m.project=? OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
-	args = append(args, project, global)
-	return insights(s.db, cond+" ORDER BY i.locked DESC,i.support_count DESC,i.saved DESC,i.id LIMIT 2000", args...)
+	cond += " AND i.valid=1 AND i.status='confirmed' AND (m.project IN (" + placeholders + ") OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
+	for _, p := range family {
+		args = append(args, p)
+	}
+	args = append(args, global, family[0])
+	return insights(s.db, cond+" ORDER BY (m.project=?) DESC,i.locked DESC,i.support_count DESC,i.saved DESC,i.id LIMIT 2000", args...)
 }
 func (s *Store) activeInsights(project string, filter Filter, global bool) ([]Insight, error) {
+	family := s.projectFamily(project)
+	if len(family) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(family))
+	placeholders = placeholders[:len(placeholders)-1]
 	cond, args := filter.where()
-	cond += " AND i.valid=1 AND i.stale=0 AND i.status IN ('confirmed','inferred') AND (m.project=? OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
-	args = append(args, project, global)
-	return insights(s.db, cond+" ORDER BY i.locked DESC,(i.status='confirmed') DESC,i.support_count DESC,i.access_count DESC,i.saved DESC,i.id LIMIT 2000", args...)
+	cond += " AND i.valid=1 AND i.stale=0 AND i.status IN ('confirmed','inferred') AND (m.project IN (" + placeholders + ") OR (? AND i.scope='global' AND i.kind='preference' AND i.locked=1))"
+	for _, p := range family {
+		args = append(args, p)
+	}
+	args = append(args, global, family[0])
+	return insights(s.db, cond+" ORDER BY (m.project=?) DESC,i.locked DESC,(i.status='confirmed') DESC,i.support_count DESC,i.access_count DESC,i.saved DESC,i.id LIMIT 2000", args...)
 }
 func (s *Store) updateBinding(w Binding) error {
 	r, err := s.db.Exec("UPDATE bindings SET recall=?,capture=?,extract=?,aliases=? WHERE root=? AND project=?", w.Recall, w.Capture, w.Extract, w.Aliases, w.Root, w.Project)

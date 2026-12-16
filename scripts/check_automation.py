@@ -207,8 +207,10 @@ def main(temp):
                         {"type": "event_msg", "payload": {"type": "user_message", "message": sid}}]
                 payload = dict(session_id=sid, cwd=directory, transcript_path=str(path), hook_event_name="Stop")
             else:
-                path = tmp / ".gemini" / "antigravity" / "brain" / sid / ".system_generated/logs/transcript.jsonl"
-                rows = [{"type": "USER_INPUT", "content": sid}]
+                fname = "transcript_full.jsonl" if directory else "transcript.jsonl"
+                path = tmp / ".gemini" / "antigravity" / "brain" / sid / ".system_generated/logs" / fname
+                text = f"<USER_REQUEST>\n{sid}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>" if directory else sid
+                rows = [{"type": "USER_INPUT", "content": text}]
                 payload = dict(conversationId=sid, workspacePaths=[directory] if directory else [],
                                transcriptPath=str(path), hookEventName="Stop")
             path.parent.mkdir(parents=True, exist_ok=True)

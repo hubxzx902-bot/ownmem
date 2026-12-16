@@ -164,7 +164,7 @@ cp -n ./memory-backup.sqlite ./restored/memories.sqlite
 ./bin/ownmem -data ./restored -port 17837
 ```
 
-容器内可使用：
+容器内默认内置定时明文滚动备份（每 24 小时自动写入 `/data/backups/ownmem-*.sqlite` 并保留最近 7 份，可通过 `-backup-interval` / `-backup-keep` 调整或传 `-backup-interval 0` 关闭）。手动即时备份也可使用：
 
 ```sh
 docker compose exec -T ownmem /ownmem -data /data -backup /data/memory-backup.sqlite
