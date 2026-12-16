@@ -52,3 +52,16 @@ docker compose -f deploy/cloud/compose.yaml up -d --build
 - 容器启动后默认每 `24h` 在 `$OWNMEM_ROOT/data/backups/` 生成一份一致性明文 SQLite 快照（`ownmem-YYYYMMDD-HHMMSS.sqlite`，权限 `0600`），仅在新快照原子落盘成功后清理超出保留份数（默认 `7` 份）的旧快照；容器重启会检查最新快照时间，不会因重启漏备或重复刷盘。
 - 备份状态可在网页「记忆库设置 → 自动记忆 → 记忆健康度与长期维护」直接查看。如需调整周期或份数，可在启动前设置 `OWNMEM_BACKUP_INTERVAL`（传 `0` 关闭）与 `OWNMEM_BACKUP_KEEP`。
 - 快照与主库一致保持明文可读（可用 `sqlite3 -readonly` 直接打开），不包含 `auth/` 凭据与 `settings.json` 密钥。
+
+## 本机一键远程运维与更新部署
+
+将 [cloud.env.example](cloud.env.example) 复制为仓库内被 `.gitignore` 忽略的 `.local/cloud.env`（权限 `0600`）并填写云主机信息后，即可在本机仓库根目录直接执行：
+
+```sh
+./scripts/cloud_ops.sh status            # 检查容器健康、资源与线上 HTTPS 接口
+./scripts/cloud_ops.sh logs ownmem 80    # 查看云端服务日志
+./scripts/cloud_ops.sh deploy --from-head # 从干净 HEAD 同步源码并重建重启 ownmem（保留远端 .env 与 /srv/ownmem/data）
+./scripts/cloud_ops.sh backup            # 远端立即生成明文 SQLite 快照
+```
+
+项目内置技能 [.agents/skills/ownmem-cloud-ops/SKILL.md](../../.agents/skills/ownmem-cloud-ops/SKILL.md) 也会自动引导 Codex / Antigravity 通过该脚本执行远程查看与部署。

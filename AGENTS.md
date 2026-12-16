@@ -38,6 +38,7 @@
 - **严禁触碰或污染真实个人库**：测试、演示与基准评测一律使用 `t.TempDir()` 或独立临时目录与随机/隔离端口，**禁止向 `.local/experience/` 或默认 `./data/` 写入测试数据**。
 - **禁止修改用户全局客户端配置**：仓库脚本和开发操作只允许影响当前项目目录（如 `.codex/`、`.agents/`），不得擅自修改 `~/.codex/`、`~/.gemini/` 或开启全局 Hook 信任。
 - **保护无关改动**：提交或修改前检查 `git status`，不夹带 `.local/`、`data/`、`bin/`、`*.log` 等本地产物。
+- **云端运维与部署配置隔离**：操作或部署远端云主机统一使用 [scripts/cloud_ops.sh](scripts/cloud_ops.sh) 与项目技能 [.agents/skills/ownmem-cloud-ops/SKILL.md](.agents/skills/ownmem-cloud-ops/SKILL.md)；服务器地址、域名与 SSH 密钥路径仅保存在被 `.gitignore` 忽略的 `.local/cloud.env`（模板见 [deploy/cloud/cloud.env.example](deploy/cloud/cloud.env.example)），严禁写入受跟踪文件。
 
 ### 4. 文档同步要求
 

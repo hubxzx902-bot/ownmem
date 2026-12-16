@@ -1,4 +1,4 @@
-.PHONY: build start check test-race docker demo benchmark
+.PHONY: build start check test-race docker demo benchmark cloud-status cloud-logs cloud-deploy cloud-backup
 build:
 	go build -trimpath -o bin/ownmem ./cmd/ownmem
 	@if [ "$$(uname -s)" = Darwin ] && command -v swiftc >/dev/null; then swiftc -O scripts/extract.swift -o bin/ownmem-extract || echo "未启用可选的本地文字提取"; fi
@@ -23,3 +23,15 @@ demo: build
 
 benchmark:
 	python3 benchmark/run.py $(BENCH_ARGS)
+
+cloud-status:
+	./scripts/cloud_ops.sh status
+
+cloud-logs:
+	./scripts/cloud_ops.sh logs
+
+cloud-deploy:
+	./scripts/cloud_ops.sh deploy --from-head
+
+cloud-backup:
+	./scripts/cloud_ops.sh backup
