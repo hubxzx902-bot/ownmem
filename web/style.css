@@ -1942,14 +1942,14 @@ dialog.file-viewer {
   width: 100%;
 }
 
-@keyframes ownmem-spin {
+@keyframes verblore-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
 .icon.spinning .glyph {
-  animation: ownmem-spin 0.75s linear infinite;
+  animation: verblore-spin 0.75s linear infinite;
 }
 
 .insight-stack {

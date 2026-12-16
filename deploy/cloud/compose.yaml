@@ -1,10 +1,10 @@
 # Lightweight Cloud Deployment (1-2 vCPU / 1-2 GB RAM + Automatic HTTPS + Budgeted External APIs).
-# Ownmem Go + SQLite + Int8 vector cache stays under ~150 MiB RAM; no local GPU/Ollama required.
-name: ownmem-cloud
+# Verblore Go + SQLite + Int8 vector cache stays under ~150 MiB RAM; no local GPU/Ollama required.
+name: verblore-cloud
 
 services:
-  ownmem:
-    image: ${OWNMEM_IMAGE:-ownmem:cloud}
+  verblore:
+    image: ${VERBLORE_IMAGE:-verblore:cloud}
     build:
       context: ../..
     restart: unless-stopped
@@ -30,23 +30,23 @@ services:
       - -ollama
       - ""
       - -public-url
-      - https://${OWNMEM_DOMAIN:?Set OWNMEM_DOMAIN, e.g. mem.example.com}
+      - https://${VERBLORE_DOMAIN:?Set VERBLORE_DOMAIN, e.g. mem.example.com}
       - -backup-interval
-      - ${OWNMEM_BACKUP_INTERVAL:-24h}
+      - ${VERBLORE_BACKUP_INTERVAL:-24h}
       - -backup-keep
-      - ${OWNMEM_BACKUP_KEEP:-7}
+      - ${VERBLORE_BACKUP_KEEP:-7}
     healthcheck:
-      test: ["CMD", "/ownmem", "-healthcheck", "-port", "17836"]
+      test: ["CMD", "/verblore", "-healthcheck", "-port", "17836"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
     volumes:
       - type: bind
-        source: ${OWNMEM_ROOT:-/srv/ownmem}/data
+        source: ${VERBLORE_ROOT:-/srv/verblore}/data
         target: /data
       - type: bind
-        source: ${OWNMEM_ROOT:-/srv/ownmem}/tmp
+        source: ${VERBLORE_ROOT:-/srv/verblore}/tmp
         target: /tmp
     logging:
       driver: local
@@ -58,7 +58,7 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
-      ownmem:
+      verblore:
         condition: service_healthy
     cpus: 0.5
     mem_limit: 128m
@@ -67,7 +67,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      OWNMEM_DOMAIN: ${OWNMEM_DOMAIN:?Set OWNMEM_DOMAIN, e.g. mem.example.com}
+      VERBLORE_DOMAIN: ${VERBLORE_DOMAIN:?Set VERBLORE_DOMAIN, e.g. mem.example.com}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

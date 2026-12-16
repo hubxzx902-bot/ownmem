@@ -1,10 +1,10 @@
 .PHONY: build start check test-race docker demo benchmark cloud-status cloud-logs cloud-deploy cloud-backup
 build:
-	go build -trimpath -o bin/ownmem ./cmd/ownmem
-	@if [ "$$(uname -s)" = Darwin ] && command -v swiftc >/dev/null; then swiftc -O scripts/extract.swift -o bin/ownmem-extract || echo "未启用可选的本地文字提取"; fi
+	go build -trimpath -o bin/verblore ./cmd/verblore
+	@if [ "$$(uname -s)" = Darwin ] && command -v swiftc >/dev/null; then swiftc -O scripts/extract.swift -o bin/verblore-extract || echo "未启用可选的本地文字提取"; fi
 
 start: build
-	./bin/ownmem
+	./bin/verblore
 
 check:
 	go vet ./...

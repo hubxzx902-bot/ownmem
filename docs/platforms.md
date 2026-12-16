@@ -1,4 +1,4 @@
-# Ownmem 组件实效与分平台接入方案
+# Verblore 组件实效与分平台接入方案
 
 本文档回答两个核心问题：
 1. **每个组件到底起什么作用、什么时候该开、成本和效果如何**；
@@ -25,24 +25,24 @@
 
 | 梯队 | 代表平台 | 推荐采集方案（写） | 推荐召回方案（读） |
 | --- | --- | --- | --- |
-| **1. 本地 Coding Agent** | Codex、Antigravity、Claude Code、Gemini CLI | **本机增量同步器 `ownmem -sync`**（支持 Codex / Antigravity / Claude Code 持久化游标断点续传，同时兼容本地和云端 HTTPS Ownmem）+ 项目 Stop Hook | **stdio / HTTP MCP + Hook**（`SessionStart` 项目核心记忆 + `PrePrompt` 小表语义召回 + 按需 `memory_search` / `memory_get`） |
-| **2. 云端 Remote MCP 客户端** | ChatGPT、Claude Web/Desktop | 升级版 Chrome 扩展**一键抓取当前网页整段对话**（辅以对话中显式 `memory_save`） | 云端 Ownmem 启用 `-public-url https://<域名>`，通过 **HTTPS + OAuth2 PKCE** 原生直连 `/mcp/chatgpt` 或 `/mcp/claude` |
+| **1. 本地 Coding Agent** | Codex、Antigravity、Claude Code、Gemini CLI | **本机增量同步器 `verblore -sync`**（支持 Codex / Antigravity / Claude Code 持久化游标断点续传，同时兼容本地和云端 HTTPS Verblore）+ 项目 Stop Hook | **stdio / HTTP MCP + Hook**（`SessionStart` 项目核心记忆 + `PrePrompt` 小表语义召回 + 按需 `memory_search` / `memory_get`） |
+| **2. 云端 Remote MCP 客户端** | ChatGPT、Claude Web/Desktop | 升级版 Chrome 扩展**一键抓取当前网页整段对话**（辅以对话中显式 `memory_save`） | 云端 Verblore 启用 `-public-url https://<域名>`，通过 **HTTPS + OAuth2 PKCE** 原生直连 `/mcp/chatgpt` 或 `/mcp/claude` |
 | **3. 无 Remote MCP 的网页 AI** | Gemini Web、DeepSeek Web、NotebookLM | Chrome 扩展**对话结束后自动静默同步**（按会话 URL 幂等更新，自动清洗已注入证据块；NotebookLM 辅以导出包/自动收件箱） | Chrome 扩展**输入时自动浮出记忆提醒（点击一键塞入输入框）**，后端复用小表语义向量与防误触护栏，也可在弹窗「快捷召回」手动搜索 |
-| **4. 手机 / 平板碎片输入** | iOS / Android | 云端启用 HTTPS 后，直接浏览器访问 PWA 页面或用快捷指令 `POST /api/clip`（无云端时用离线 `capture.html`） | 手机浏览器直接登录 Ownmem 查阅项目概览与复制背景 |
+| **4. 手机 / 平板碎片输入** | iOS / Android | 云端启用 HTTPS 后，直接浏览器访问 PWA 页面或用快捷指令 `POST /api/clip`（无云端时用离线 `capture.html`） | 手机浏览器直接登录 Verblore 查阅项目概览与复制背景 |
 
 ---
 
 ## 三、本地开发机 + 云端主库的推荐工作流
 
-1. **云端部署**：参考 [deploy/cloud/README.md](../deploy/cloud/README.md)，在 1C2G 或 2C2G Linux 云机启动 `ownmem` + `caddy`（自动 HTTPS），配置外部 Embedding / Reranker / Consolidation API 并开启「自动整理与乐观合并」，设月预算上限 10 元。
+1. **云端部署**：参考 [deploy/cloud/README.md](../deploy/cloud/README.md)，在 1C2G 或 2C2G Linux 云机启动 `verblore` + `caddy`（自动 HTTPS），配置外部 Embedding / Reranker / Consolidation API 并开启「自动整理与乐观合并」，设月预算上限 10 元。
 2. **开发机配对**：
    ```sh
-   ./bin/ownmem -mcp-login -mcp-client codex -server https://mem.example.com
-   ./bin/ownmem -mcp-login -mcp-client antigravity -server https://mem.example.com
+   ./bin/verblore -mcp-login -mcp-client codex -server https://mem.example.com
+   ./bin/verblore -mcp-login -mcp-client antigravity -server https://mem.example.com
    ```
 3. **跨设备会话自动同步**（后台或开机自启运行）：
    ```sh
-   ./bin/ownmem -sync -mcp-client codex -server https://mem.example.com
+   ./bin/verblore -sync -mcp-client codex -server https://mem.example.com
    ```
-   它会自动增量发现本机 Codex、Antigravity 与 Claude Code 的新会话，客户端清洗密钥与工具日志后幂等推送到云端 Ownmem，离线不丢消息、已删除条目不复活。
+   它会自动增量发现本机 Codex、Antigravity 与 Claude Code 的新会话，客户端清洗密钥与工具日志后幂等推送到云端 Verblore，离线不丢消息、已删除条目不复活。
 4. **日常治理（每周花 1 分钟即可）**：打开「记忆库设置 → 自动记忆」，扫一眼「近期自动变更」和健康度统计；对关键决策点「锁定」，对不满意的自动更新点「撤销」。

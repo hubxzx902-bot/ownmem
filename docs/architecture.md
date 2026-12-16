@@ -1,13 +1,13 @@
-# Ownmem 系统架构说明
+# Verblore 系统架构说明
 
-本文档面向 Ownmem 维护者以及在本仓库协作开发的 Coding Agent（Codex、Antigravity 等），用于快速定位目录结构、模块边界、数据库模型、关键数据流、安全策略与接口清单。
+本文档面向 Verblore 维护者以及在本仓库协作开发的 Coding Agent（Codex、Antigravity 等），用于快速定位目录结构、模块边界、数据库模型、关键数据流、安全策略与接口清单。
 
 ---
 
 ## 1. 核心架构原则与不变量
 
-1. **单二进制、零运行时依赖**：Go 1.25（`cmd/ownmem` + `internal/ownmem` + `web/embed.go`）+ 纯 Go SQLite（`modernc.org/sqlite`，无 CGO）+ 内嵌原生 HTML/CSS/ESM JavaScript（无前端打包链、无外链 CDN）。Go 核心常驻内存 < 150 MiB，既可本机运行，也可在 1–2 GB 云主机稳定部署。
-2. **单连接确定性写入**：[store_core.go](../internal/ownmem/store_core.go) 通过 `db.SetMaxOpenConns(1)`、WAL 模式、`PRAGMA foreign_keys = ON`、`PRAGMA secure_delete = ON` 保证 SQLite 事务与触发器顺序确定；任何模型推理或远程 HTTP 请求（Embedding、Reranker、Consolidation、Summary）都必须在释放 SQLite 连接或事务后执行。
+1. **单二进制、零运行时依赖**：Go 1.25（`cmd/verblore` + `internal/verblore` + `web/embed.go`）+ 纯 Go SQLite（`modernc.org/sqlite`，无 CGO）+ 内嵌原生 HTML/CSS/ESM JavaScript（无前端打包链、无外链 CDN）。Go 核心常驻内存 < 150 MiB，既可本机运行，也可在 1–2 GB 云主机稳定部署。
+2. **单连接确定性写入**：[store_core.go](../internal/verblore/store_core.go) 通过 `db.SetMaxOpenConns(1)`、WAL 模式、`PRAGMA foreign_keys = ON`、`PRAGMA secure_delete = ON` 保证 SQLite 事务与触发器顺序确定；任何模型推理或远程 HTTP 请求（Embedding、Reranker、Consolidation、Summary）都必须在释放 SQLite 连接或事务后执行。
 3. **原文与衍生严格分层，自动变更全程可撤销**：
    - 原始消息存于 `memories.body`（UTF-8 JSON 数组），结构化结论存于 `insights` 并锚定到 `(memory, start_seq, end_seq, anchor)`。
    - 触发器 `recheck_evidence` 在 `memories.body` 更新时将关联 `insights.valid` 置 0；`invalidate_summary` 自动清除过期摘要。
@@ -20,18 +20,18 @@
 ## 2. 仓库目录结构
 
 ```text
-ownmem/
-├── AGENTS.md                 # 仓库开发红线、验证门禁与 Ownmem MCP 使用规范
+verblore/
+├── AGENTS.md                 # 仓库开发红线、验证门禁与 Verblore MCP 使用规范
 ├── Dockerfile                # 多阶段构建（Go 1.25 + Alpine 3.21 + poppler-utils）
 ├── Makefile                  # build / start / check / test-race / docker / demo / benchmark
 ├── README.md                 # 项目总览与快速上手
 ├── compose.yaml              # 本机 Docker Compose
 ├── go.mod / go.sum
 ├── cmd/
-│   └── ownmem/
-│       └── main.go           # 极简 CLI 入口 -> ownmem.Run()
+│   └── verblore/
+│       └── main.go           # 极简 CLI 入口 -> verblore.Run()
 ├── internal/
-│   └── ownmem/               # 核心后端包（按业务域前缀整齐组织）
+│   └── verblore/               # 核心后端包（按业务域前缀整齐组织）
 │       ├── server_*.go       # 启动装配、安全中间件、模型配置与预算账本
 │       ├── auth_*.go         # 单账户认证、OAuth2 PKCE、授权持久化、本机适配器
 │       ├── store_*.go        # SQLite v6 存取、版本、附件、时间轴、片段索引
@@ -57,54 +57,54 @@ ownmem/
 
 ---
 
-## 3. 核心模块地图（`internal/ownmem/`）
+## 3. 核心模块地图（`internal/verblore/`）
 
 ### 3.1 服务装配、认证与配置
 | 文件 | 职责 |
 | --- | --- |
-| [cmd/ownmem/main.go](../cmd/ownmem/main.go) | 可执行文件入口，调用 `ownmem.Run()` |
-| [server_app.go](../internal/ownmem/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-flush-spool`、`-setup`、`-sync`、`-project`、`-sync-new-only`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配（含 `GET /install.sh` 一键安装脚本）、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
-| [server_settings.go](../internal/ownmem/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary 提供方与多套已保存模型配置（`profiles`，每次仅激活 1 套，按配置独立隔离与遮蔽密钥）校验、`autoConsolidate` / `autoRouteProject` 开关、人民币月度预算预留与结算（`spend` 表）、测试连接与手动摘要 |
-| [auth_access.go](../internal/ownmem/auth_access.go)、[auth_oauth.go](../internal/ownmem/auth_oauth.go)、[auth_grants.go](../internal/ownmem/auth_grants.go) | 单账户认领与登录（按客户端 IP 隔离限流 + 全局保护，`-public-url` 下仅信任回环/私网反代透传的 `X-Real-IP`/`X-Forwarded-For`）、会话 Cookie（云端 HTTPS 自动 `Secure`）、OAuth2 发现与授权码兑换、授权持久化与撤销 |
-| [auth_adapter.go](../internal/ownmem/auth_adapter.go) | `-mcp-login` 浏览器授权（同时支持本机端口与 `-server https://...`）、凭据保管与目录锁串行续期 |
+| [cmd/verblore/main.go](../cmd/verblore/main.go) | 可执行文件入口，调用 `verblore.Run()` |
+| [server_app.go](../internal/verblore/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-flush-spool`、`-setup`、`-sync`、`-project`、`-sync-new-only`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配（含 `GET /install.sh` 一键安装脚本）、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
+| [server_settings.go](../internal/verblore/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary 提供方与多套已保存模型配置（`profiles`，每次仅激活 1 套，按配置独立隔离与遮蔽密钥）校验、`autoConsolidate` / `autoRouteProject` 开关、人民币月度预算预留与结算（`spend` 表）、测试连接与手动摘要 |
+| [auth_access.go](../internal/verblore/auth_access.go)、[auth_oauth.go](../internal/verblore/auth_oauth.go)、[auth_grants.go](../internal/verblore/auth_grants.go) | 单账户认领与登录（按客户端 IP 隔离限流 + 全局保护，`-public-url` 下仅信任回环/私网反代透传的 `X-Real-IP`/`X-Forwarded-For`）、会话 Cookie（云端 HTTPS 自动 `Secure`）、OAuth2 发现与授权码兑换、授权持久化与撤销 |
+| [auth_adapter.go](../internal/verblore/auth_adapter.go) | `-mcp-login` 浏览器授权（同时支持本机端口与 `-server https://...`）、凭据保管与目录锁串行续期 |
 
 ### 3.2 存储与多源导入
 | 文件 | 职责 |
 | --- | --- |
-| [store_core.go](../internal/ownmem/store_core.go) | SQLite 初始化与 `PRAGMA user_version` 迁移入口、基础模型、`saveMemory`、`readMemory`、`edit`、`remove`、`VACUUM INTO` 快照备份 |
-| [store_backup.go](../internal/ownmem/store_backup.go) | 内置定时明文 SQLite 滚动备份协程（`backupLoop`）：临时文件 `VACUUM INTO` + 原子重命名、启动补备、保留份数裁剪与健康度状态汇总（`-container` 模式默认 `24h` / 保留 7 份） |
-| [store_versions.go](../internal/ownmem/store_versions.go) | 同源多版本历史（`versions` 表）、版本查看/切换与跨来源同文合并（`Origins`） |
-| [store_attachments.go](../internal/ownmem/store_attachments.go) | Schema v8 迁移（`initV8`）、二进制附件与会话引用文件（`blobs` / `asset_links` / `memory_files`）内容寻址去重、安全预览/下载与孤立回收触发器 |
-| [store_timeline.go](../internal/ownmem/store_timeline.go) | 原始时间解析、`time_source` 追踪、`-repair-times` 历史时间补齐（`restored_times` 表） |
-| [store_index.go](../internal/ownmem/store_index.go) | 片段切分与 `vectors` 复用键计算 |
-| [ingest_batch.go](../internal/ownmem/ingest_batch.go)、[ingest_chatgpt.go](../internal/ownmem/ingest_chatgpt.go)、[ingest_providers.go](../internal/ownmem/ingest_providers.go)、[ingest_gemini.go](../internal/ownmem/ingest_gemini.go)、[ingest_notebook.go](../internal/ownmem/ingest_notebook.go)、[ingest_mobile.go](../internal/ownmem/ingest_mobile.go)、[ingest_markdown.go](../internal/ownmem/ingest_markdown.go)、[ingest_inbox.go](../internal/ownmem/ingest_inbox.go)、[ingest_extract.go](../internal/ownmem/ingest_extract.go) | ChatGPT / Codex / Gemini / DeepSeek / Antigravity / NotebookLM / Markdown / 手机采集包 / 附件批量导入、自动收件箱扫描（`inboxLoop`）、`/extension.zip` 动态打包与跨平台 PDF/图片文字提取 |
+| [store_core.go](../internal/verblore/store_core.go) | SQLite 初始化与 `PRAGMA user_version` 迁移入口、基础模型、`saveMemory`、`readMemory`、`edit`、`remove`、`VACUUM INTO` 快照备份 |
+| [store_backup.go](../internal/verblore/store_backup.go) | 内置定时明文 SQLite 滚动备份协程（`backupLoop`）：临时文件 `VACUUM INTO` + 原子重命名、启动补备、保留份数裁剪与健康度状态汇总（`-container` 模式默认 `24h` / 保留 7 份） |
+| [store_versions.go](../internal/verblore/store_versions.go) | 同源多版本历史（`versions` 表）、版本查看/切换与跨来源同文合并（`Origins`） |
+| [store_attachments.go](../internal/verblore/store_attachments.go) | Schema v8 迁移（`initV8`）、二进制附件与会话引用文件（`blobs` / `asset_links` / `memory_files`）内容寻址去重、安全预览/下载与孤立回收触发器 |
+| [store_timeline.go](../internal/verblore/store_timeline.go) | 原始时间解析、`time_source` 追踪、`-repair-times` 历史时间补齐（`restored_times` 表） |
+| [store_index.go](../internal/verblore/store_index.go) | 片段切分与 `vectors` 复用键计算 |
+| [ingest_batch.go](../internal/verblore/ingest_batch.go)、[ingest_chatgpt.go](../internal/verblore/ingest_chatgpt.go)、[ingest_providers.go](../internal/verblore/ingest_providers.go)、[ingest_gemini.go](../internal/verblore/ingest_gemini.go)、[ingest_notebook.go](../internal/verblore/ingest_notebook.go)、[ingest_mobile.go](../internal/verblore/ingest_mobile.go)、[ingest_markdown.go](../internal/verblore/ingest_markdown.go)、[ingest_inbox.go](../internal/verblore/ingest_inbox.go)、[ingest_extract.go](../internal/verblore/ingest_extract.go) | ChatGPT / Codex / Gemini / DeepSeek / Antigravity / NotebookLM / Markdown / 手机采集包 / 附件批量导入、自动收件箱扫描（`inboxLoop`）、`/extension.zip` 动态打包与跨平台 PDF/图片文字提取 |
 
 ### 3.3 检索、量化向量缓存、重排与语义召回
 | 文件 | 职责 |
 | --- | --- |
-| [recall_embedding.go](../internal/ownmem/recall_embedding.go) | 本地 Ollama 与外部 OpenAI 兼容 `/embeddings` 客户端、后台批量补齐协程（`indexLoop`，优先向量化活跃 `insights`，再补齐 `parts`） |
-| [recall_vector_cache.go](../internal/ownmem/recall_vector_cache.go) | 按向量最大绝对值缩放的 Int8 量化内存缓存（余弦误差 < 0.005，内存降为 ~1/4），随 `libraryRevision`/`vectorRevision` 自动同步与失效 |
-| [recall_query.go](../internal/ownmem/recall_query.go) | 中文短语切分、FTS5 查询构建与关键词规范化 |
-| [recall_search.go](../internal/ownmem/recall_search.go) | FTS5 关键词检索 + Int8 内存向量余弦检索 + 按会话去重与 RRF 融合 + 生命周期评分修正（压低已替代/冷层记忆，回温高频访问）+ 原文锚点定位 |
-| [recall_reranker.go](../internal/ownmem/recall_reranker.go) | 可选重排客户端：支持 Apple Silicon 本机 `Qwen3-Reranker-0.6B` 与预算受控的外部 `/rerank` API（兼容 SiliconFlow / Jina / Cohere / DashScope），单并发，异常自动回退原排序 |
-| [recall_evidence.go](../internal/ownmem/recall_evidence.go) | MCP `memory_search` 证据装配（`manual` / `auto` 分级门槛）、小表 `insights` 语义召回 `semanticInsightMatches`、对比词/属性防误触护栏 `semanticInsightGuard`、`user_reply_link` 与 `<ownmem-evidence>` 块生成 |
+| [recall_embedding.go](../internal/verblore/recall_embedding.go) | 本地 Ollama 与外部 OpenAI 兼容 `/embeddings` 客户端、后台批量补齐协程（`indexLoop`，优先向量化活跃 `insights`，再补齐 `parts`） |
+| [recall_vector_cache.go](../internal/verblore/recall_vector_cache.go) | 按向量最大绝对值缩放的 Int8 量化内存缓存（余弦误差 < 0.005，内存降为 ~1/4），随 `libraryRevision`/`vectorRevision` 自动同步与失效 |
+| [recall_query.go](../internal/verblore/recall_query.go) | 中文短语切分、FTS5 查询构建与关键词规范化 |
+| [recall_search.go](../internal/verblore/recall_search.go) | FTS5 关键词检索 + Int8 内存向量余弦检索 + 按会话去重与 RRF 融合 + 生命周期评分修正（压低已替代/冷层记忆，回温高频访问）+ 原文锚点定位 |
+| [recall_reranker.go](../internal/verblore/recall_reranker.go) | 可选重排客户端：支持 Apple Silicon 本机 `Qwen3-Reranker-0.6B` 与预算受控的外部 `/rerank` API（兼容 SiliconFlow / Jina / Cohere / DashScope），单并发，异常自动回退原排序 |
+| [recall_evidence.go](../internal/verblore/recall_evidence.go) | MCP `memory_search` 证据装配（`manual` / `auto` 分级门槛）、小表 `insights` 语义召回 `semanticInsightMatches`、对比词/属性防误触护栏 `semanticInsightGuard`、`user_reply_link` 与 `<verblore-evidence>` 块生成 |
 
 ### 3.4 结构化记忆、生命周期与跨端自动化
 | 文件 | 职责 |
 | --- | --- |
-| [knowledge_core.go](../internal/ownmem/knowledge_core.go) | 结构化结论（`insights` 表）创建、核对（confirm/reject/lock/unlock）、显式修订、锚点校验、`scope="global"`（偏好/事实/目标）统一校验与 `knowledge_jobs` 队列 |
-| [knowledge_derive.go](../internal/ownmem/knowledge_derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），读取项目与同线索跨项目活跃结论并执行 `ADD / REINFORCE / SUPERSEDE / NOOP`（硬保护 `locked` 与人工确认记录、禁止 `未分类` 跨会话互替、跨项目线索冲突一律挂起为 `candidate`），在同次调用中顺带标注 `scope="global"`、精炼 `handoffs`、输出实体 `mentions` 及 `retention`（`keep`/`ephemeral`）留存判定 |
-| [knowledge_entities.go](../internal/ownmem/knowledge_entities.go) | Schema v9 迁移（`initV9`）、轻量跨端实体/线索聚合（`entities` / `entity_aliases` / `entity_links` 三表与复合外键级联清理）：支持 `object`/`thread`/`custom` 三类、泛化词屏蔽、2 次独立会话指纹激活、身份优先精确召回、跨端原文时间线及合并/解绑/恢复/屏蔽 |
-| [knowledge_handoff.go](../internal/ownmem/knowledge_handoff.go) | Schema v7 迁移（`initV7`）、跨端热交接层（`handoffs` 表：写入 0 ms 规则生成 + 复用 `parts` 向量键 + 后台模型精炼）、Hook/MCP/扩展热交接检索排序、手动移出（dismiss）与高重合项目别名自动建议 |
-| [knowledge_lifecycle.go](../internal/ownmem/knowledge_lifecycle.go) | Schema v6/v10 迁移（`initV6`、`initV10`）、6 小时定时维护协程（`lifecycleLoop`：`compact` 冷静期自动归档一次性低价值对话、冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、记忆健康度指标（`memoryHealth`）与 `insight_events` 一键回滚 |
-| [knowledge_projects.go](../internal/ownmem/knowledge_projects.go)、[knowledge_project_match.go](../internal/ownmem/knowledge_project_match.go)、[knowledge_workspace.go](../internal/ownmem/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、跨端 `scope="global"` 通用偏好/事实/目标共享、默认启用的 `autoRouteProject` 跨项目软路由（高置信命中标注 `[项目名]`）、项目概览聚合与近期交接（`recent_handoffs`）及项目 L0 简报（`project_briefs`） |
-| [knowledge_discussions.go](../internal/ownmem/knowledge_discussions.go)、[knowledge_library.go](../internal/ownmem/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
-| [agent_mcp.go](../internal/ownmem/agent_mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_save` |
-| [agent_hooks.go](../internal/ownmem/agent_hooks.go)、[agent_client.go](../internal/ownmem/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS，含项目级与全局远程召回/Stop 异步队列直推）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回（远程超时 1800ms，fail-open）、Stop 指针落盘与脱离父进程的短命 `-flush-spool` 推送 |
-| [agent_collector.go](../internal/ownmem/agent_collector.go) | 本机后台队列消费协程（`automationLoop`），读取并清洗 Codex / Antigravity 会话、计划文档与消息中引用的本地文件（白名单校验 + 密钥过滤） |
-| [agent_sync.go](../internal/ownmem/agent_sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`，含随会话上传的本地引用文件附件；首次写入自动创建项目并持久化工作区绑定且默认开启召回，保留已有手动配置）、远程 Stop 队列短命推送器（`-flush-spool`）与按工作区/项目过滤或仅同步新对话的本机扫描器（`-sync`） |
-| [agent_setup.go](../internal/ownmem/agent_setup.go) | 新设备一键初始化（`-setup`，自动完成 OAuth 授权并安全增量合并 Codex / Antigravity 全局或项目级 MCP 与 Hook 配置）与 `GET /install.sh` 安装脚本渲染 |
-| [agent_automation_api.go](../internal/ownmem/agent_automation_api.go) | 概览、讨论、召回、Hook、工作区绑定、结构化结论、自动变更审计与回滚、健康度与压缩维护 HTTP API |
+| [knowledge_core.go](../internal/verblore/knowledge_core.go) | 结构化结论（`insights` 表）创建、核对（confirm/reject/lock/unlock）、显式修订、锚点校验、`scope="global"`（偏好/事实/目标）统一校验与 `knowledge_jobs` 队列 |
+| [knowledge_derive.go](../internal/verblore/knowledge_derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），读取项目与同线索跨项目活跃结论并执行 `ADD / REINFORCE / SUPERSEDE / NOOP`（硬保护 `locked` 与人工确认记录、禁止 `未分类` 跨会话互替、跨项目线索冲突一律挂起为 `candidate`），在同次调用中顺带标注 `scope="global"`、精炼 `handoffs`、输出实体 `mentions` 及 `retention`（`keep`/`ephemeral`）留存判定 |
+| [knowledge_entities.go](../internal/verblore/knowledge_entities.go) | Schema v9 迁移（`initV9`）、轻量跨端实体/线索聚合（`entities` / `entity_aliases` / `entity_links` 三表与复合外键级联清理）：支持 `object`/`thread`/`custom` 三类、泛化词屏蔽、2 次独立会话指纹激活、身份优先精确召回、跨端原文时间线及合并/解绑/恢复/屏蔽 |
+| [knowledge_handoff.go](../internal/verblore/knowledge_handoff.go) | Schema v7 迁移（`initV7`）、跨端热交接层（`handoffs` 表：写入 0 ms 规则生成 + 复用 `parts` 向量键 + 后台模型精炼）、Hook/MCP/扩展热交接检索排序、手动移出（dismiss）与高重合项目别名自动建议 |
+| [knowledge_lifecycle.go](../internal/verblore/knowledge_lifecycle.go) | Schema v6/v10 迁移（`initV6`、`initV10`）、6 小时定时维护协程（`lifecycleLoop`：`compact` 冷静期自动归档一次性低价值对话、冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、记忆健康度指标（`memoryHealth`）与 `insight_events` 一键回滚 |
+| [knowledge_projects.go](../internal/verblore/knowledge_projects.go)、[knowledge_project_match.go](../internal/verblore/knowledge_project_match.go)、[knowledge_workspace.go](../internal/verblore/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、跨端 `scope="global"` 通用偏好/事实/目标共享、默认启用的 `autoRouteProject` 跨项目软路由（高置信命中标注 `[项目名]`）、项目概览聚合与近期交接（`recent_handoffs`）及项目 L0 简报（`project_briefs`） |
+| [knowledge_discussions.go](../internal/verblore/knowledge_discussions.go)、[knowledge_library.go](../internal/verblore/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
+| [agent_mcp.go](../internal/verblore/agent_mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_save` |
+| [agent_hooks.go](../internal/verblore/agent_hooks.go)、[agent_client.go](../internal/verblore/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS，含项目级与全局远程召回/Stop 异步队列直推）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回（远程超时 1800ms，fail-open）、Stop 指针落盘与脱离父进程的短命 `-flush-spool` 推送 |
+| [agent_collector.go](../internal/verblore/agent_collector.go) | 本机后台队列消费协程（`automationLoop`），读取并清洗 Codex / Antigravity 会话、计划文档与消息中引用的本地文件（白名单校验 + 密钥过滤） |
+| [agent_sync.go](../internal/verblore/agent_sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`，含随会话上传的本地引用文件附件；首次写入自动创建项目并持久化工作区绑定且默认开启召回，保留已有手动配置）、远程 Stop 队列短命推送器（`-flush-spool`）与按工作区/项目过滤或仅同步新对话的本机扫描器（`-sync`） |
+| [agent_setup.go](../internal/verblore/agent_setup.go) | 新设备一键初始化（`-setup`，自动完成 OAuth 授权并安全增量合并 Codex / Antigravity 全局或项目级 MCP 与 Hook 配置）与 `GET /install.sh` 安装脚本渲染 |
+| [agent_automation_api.go](../internal/verblore/agent_automation_api.go) | 概览、讨论、召回、Hook、工作区绑定、结构化结论、自动变更审计与回滚、健康度与压缩维护 HTTP API |
 
 ---
 
@@ -158,7 +158,7 @@ PrePrompt Hook / memory_search(mode=auto)
   ├─ 2. 查项目活跃 insights（confirmed + inferred，不含 stale）
   ├─ 3. 字面覆盖 matchesFor 优先；未命中且启用向量时走 Int8 小表语义匹配
   │      └─ semanticInsightGuard 校验对比词与属性维度（防跨实体/缺属性误注入）
-  └─ 4. 输出带定位链接的 <ownmem-evidence>（fail-open 超时返回 {}）
+  └─ 4. 输出带定位链接的 <verblore-evidence>（fail-open 超时返回 {}）
 
 Web /api/memories 或 MCP memory_search(mode=manual)
   └─ FTS5 + Int8 内存向量 + RRF 融合 + 生命周期权重修正（降权已替代与冷层）

@@ -1,7 +1,7 @@
-[mcp_servers.ownmem]
-command = "/Users/xzx/App/ownmem/bin/ownmem"
+[mcp_servers.verblore]
+command = "/Users/xzx/App/ownmem/bin/verblore"
 args = ["-mcp-stdio", "-mcp-client", "codex", "-port", "17836"]
 # 仅在本项目屏蔽从用户配置继承的旧密钥文件路径。
-env = { OWNMEM_ACCESS_FILE = "" }
+env = { VERBLORE_ACCESS_FILE = "" }
 startup_timeout_sec = 5
 tool_timeout_sec = 30

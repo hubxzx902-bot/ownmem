@@ -81,7 +81,7 @@
 
 ```sh
 out=$(mktemp -d .local/reranker/replay.XXXXXX)
-binary=bin/ownmem-rerank
+binary=bin/verblore-rerank
 .local/reranker/venv/bin/python benchmark/rerank_dev.py --binary "$binary" \
   --split dev --variants passage context dated nearby --out "$out/ablation"
 .local/reranker/venv/bin/python benchmark/rerank_dev.py --binary "$binary" \
@@ -106,4 +106,4 @@ python3 benchmark/compare.py "$out/off" "$out/on" --out "$out/diff.json"
 - `--top15` 使用检索上限 15，但所有前五与原文指标仍只看前五。测常用延迟时去掉该选项，MCP 请求条数为 5。原版回归可将 `--binary` 替换为改动前的二进制。
 - `--reranker-port` 只写入独立临时实例的设置。校验服务脚本、权重摘要和固定样例，整批没有调用或任一请求发生回退时报告异常。按规则跳过的单题保留在分母，`reranked` 为实际调用占比。
 - `pooled.json` 保存题号、前五会话与消息序号、原文覆盖、排名指标和耗时。`run.json` 保存版本和模型摘要，`summary.json` 保存分组指标及内存。比较脚本核对题号和证据标签并列出进退明细。
-- 浏览器联调需 Chrome 和 Node 的 Playwright 包。两个服务启动后可运行 `OWNMEM_UI_BINARY="$binary" node scripts/check_reranker.cjs 11478 17838`。脚本只向独立临时应用写合成资料，退出时清理。
+- 浏览器联调需 Chrome 和 Node 的 Playwright 包。两个服务启动后可运行 `VERBLORE_UI_BINARY="$binary" node scripts/check_reranker.cjs 11478 17838`。脚本只向独立临时应用写合成资料，退出时清理。

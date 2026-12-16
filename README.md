@@ -1,4 +1,4 @@
-# Ownmem · 个人记忆库
+# Verblore · 个人记忆库
 
 本机单文件跨平台个人记忆库。集中保存来自 ChatGPT、Codex、Antigravity、Gemini、DeepSeek、NotebookLM 与日常收集的对话、项目方案和多媒体原件。在浏览器中阅读和核对原文，在外部 AI 中通过 MCP 与 Hook 共享同一份记忆。
 
@@ -17,9 +17,9 @@
 ## 项目结构
 
 ```text
-ownmem/
-├── cmd/ownmem/           # CLI 入口（main.go -> ownmem.Run()）
-├── internal/ownmem/      # Go 后端核心（按 server_/auth_/store_/ingest_/recall_/knowledge_/agent_ 分组）
+verblore/
+├── cmd/verblore/           # CLI 入口（main.go -> verblore.Run()）
+├── internal/verblore/      # Go 后端核心（按 server_/auth_/store_/ingest_/recall_/knowledge_/agent_ 分组）
 ├── web/                  # 内嵌原生前端（embed.go + 页面/样式 + 双向 Chrome 扩展）
 ├── deploy/               # 部署模板（cloud 轻核心 HTTPS 方案 / lightsail 私网方案）
 ├── docs/                 # 架构、分平台方案、采集接入、重排、需求与验收文档
@@ -47,14 +47,14 @@ ownmem/
 
 - **密钥位置**　`make start` 默认使用 `data/auth/settings.json`，样例库通常是 `.local/demo/auth/settings.json`，个人体验库是 `.local/experience/auth/settings.json`。首次启动自动生成。已有私有密钥可在首次启动前将仅含 `access_token` 的文件放到该位置，目录权限 0700、文件权限 0600。不要使用模型设置文件。
 - **后续登录**　使用注册邮箱和密码。在「记忆库设置」中退出登录。浏览器会话有效期 24 小时，服务重启后需重新登录。没有开放第二个账户的注册、找回密码或通过 API 重置账户的入口。
-- **连接 AI**　打开「记忆库设置 → MCP 授权」，选择客户端，复制接入指令。首次连接时在浏览器核对并允许访问，Ownmem 按授权随机签发凭证，客户端自动保管。无需把注册密钥交给 AI。浏览器扩展和旧版脚本仍使用原有访问密钥。[客户端接入说明](docs/sources.md#本机访问凭据)
+- **连接 AI**　打开「记忆库设置 → MCP 授权」，选择客户端，复制接入指令。首次连接时在浏览器核对并允许访问，Verblore 按授权随机签发凭证，客户端自动保管。无需把注册密钥交给 AI。浏览器扩展和旧版脚本仍使用原有访问密钥。[客户端接入说明](docs/sources.md#本机访问凭据)
 
 **完整体验路径（使用样例库）**
 1. 在搜索框（`⌘K`）输入「冲突副本」，点击结果核对当时的用户决定、前后讨论与实施计划。
 2. 改搜「断网时跨端改动如何避免相互覆盖」验证混合语义检索（左下角可查看后台向量化进度，向量未就绪时全文检索仍可用）。
 3. 点击单条消息右侧链接图标复制定位地址（支持长消息字符偏移），复制原文时保留原始文字。
 4. 在首页点击 **复制提示词** 将[通用导出提示词](web/export-prompt.txt)发给任意聊天 AI，返回的 JSON 可直接在首页粘贴预览；点击旁侧下拉箭头可复制各客户端 MCP 接入指令。
-5. 在已配置本项目的 Codex 会话中提问「使用 ownmem 查找冲突副本，读取用户原话并附本地链接」。
+5. 在已配置本项目的 Codex 会话中提问「使用 verblore 查找冲突副本，读取用户原话并附本地链接」。
 
 ---
 
@@ -69,7 +69,7 @@ make start
 默认数据库为 `data/memories.sqlite`，监听 [http://127.0.0.1:17836/](http://127.0.0.1:17836/)。二进制已嵌入前端页面，无需 Node、外部数据库或 CDN。直接运行支持以下参数：
 
 ```sh
-./bin/ownmem -data ./data -port 17836 -ollama http://127.0.0.1:11434 -model qwen3-embedding:0.6b-q8_0
+./bin/verblore -data ./data -port 17836 -ollama http://127.0.0.1:11434 -model qwen3-embedding:0.6b-q8_0
 ```
 
 - **全文检索**：基于 SQLite FTS5 与中日韩切分；传 `-ollama ''` 可只使用关键词检索。
@@ -82,7 +82,7 @@ make start
 
 ```sh
 make docker
-docker compose logs ownmem
+docker compose logs verblore
 docker compose down
 ```
 
@@ -119,8 +119,8 @@ docker compose down
 
 | 场景 | 操作 |
 | --- | --- |
-| 本仓库 Codex 或需要 Hook 的本机接入 | 启动新版服务后运行 `./bin/ownmem -mcp-login -mcp-client codex -port 17836`，同意后重载项目。[内置配置](.codex/config.toml) 使用 stdio 转发器，自动读取和续期。Antigravity 把客户端名换成 `antigravity` |
-| 只连接 MCP | 复制「仅配置」并合并到客户端。Codex 使用不带密钥的 HTTP 地址后运行 `codex mcp login ownmem`。其他客户端需要支持本机 OAuth 回调，详见[接入说明](docs/sources.md#本机访问凭据) |
+| 本仓库 Codex 或需要 Hook 的本机接入 | 启动新版服务后运行 `./bin/verblore -mcp-login -mcp-client codex -port 17836`，同意后重载项目。[内置配置](.codex/config.toml) 使用 stdio 转发器，自动读取和续期。Antigravity 把客户端名换成 `antigravity` |
+| 只连接 MCP | 复制「仅配置」并合并到客户端。Codex 使用不带密钥的 HTTP 地址后运行 `codex mcp login verblore`。其他客户端需要支持本机 OAuth 回调，详见[接入说明](docs/sources.md#本机访问凭据) |
 | 查看与撤销 | 在「MCP 授权」检查最近访问、权限和有效期。撤销后该授权的访问和续期同时失效，其他授权保持有效。退出网页只结束本次网页登录 |
 
 旧版共享访问密钥继续兼容，不能按设备撤销。迁移后请移除客户端的旧密钥引用，保留服务端的 `auth/settings.json`。不要同时给同一客户端配置 HTTP 和 stdio 两条连接。撤销授权只停止对应的网络访问，关闭本机对话采集需另行停用 Stop Hook 或工作区的采集开关。
@@ -134,7 +134,7 @@ docker compose down
 
 ### 绑定工作区与 Hook
 
-可选的全局自动写入适用于 Codex 和 Antigravity：本机库调用 `/绝对路径/ownmem -hook codex -auto-capture /记忆库绝对目录`，云端库直接调用 `/绝对路径/ownmem -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`；新设备可直接从网页「AI 接入 → 新设备一键命令」复制 `curl -fsSL https://<域名>/install.sh | sh -s -- --client all` 一步完成二进制安装、OAuth 授权与全局 MCP/Hook 合并）。启用后所有项目在每轮结束时异步采集推送，已有绑定及关闭开关优先；新工作区使用最近的 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启召回），无法识别或临时目录写入「未分类」且不绑定主目录。
+可选的全局自动写入适用于 Codex 和 Antigravity：本机库调用 `/绝对路径/verblore -hook codex -auto-capture /记忆库绝对目录`，云端库直接调用 `/绝对路径/verblore -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`；新设备可直接从网页「AI 接入 → 新设备一键命令」复制 `curl -fsSL https://<域名>/install.sh | sh -s -- --client all` 一步完成二进制安装、OAuth 授权与全局 MCP/Hook 合并）。启用后所有项目在每轮结束时异步采集推送，已有绑定及关闭开关优先；新工作区使用最近的 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启召回），无法识别或临时目录写入「未分类」且不绑定主目录。
 
 本机 stdio 和相同客户端的 Hook 召回共用本次授权。客户端未传 workspace 时，适配器使用进程当前目录。Antigravity 使用 `-mcp-stdio -mcp-client antigravity`，共享进程的客户端应显式传当前工作区。重复绑定时，`-bind-project` 加 `-keep-binding` 会保留原有项目名和别名，启用三个自动记忆开关。
 
@@ -142,14 +142,14 @@ docker compose down
 
 ```sh
 make build
-./bin/ownmem -data ./data -workspace "$PWD" -bind-project Ownmem -aliases "个人记忆库,个人记忆系统"
+./bin/verblore -data ./data -workspace "$PWD" -bind-project Verblore -aliases "个人记忆库,个人记忆系统"
 python3 scripts/configure_hooks.py --port 17836
 ```
 
 `configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
 - **启动与按需语义召回**：`SessionStart` 注入项目核心记忆；`UserPromptSubmit` / `PreInvocation` 先做字面匹配，未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入），超时（本机 360ms / 云端 1800ms）或离线自动 fail-open 返回 `{}`。
-- **异步采集、云端直推与按需补传**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；云端 `Stop` Hook 落盘后以短命后台任务异步直推当次会话至 `POST /api/sync/session`（不扫历史、无常驻进程，首次写入自动建项目并持久化绑定）；如需按项目补传历史会话，可按需运行 `ownmem -sync -sync-once -mcp-client codex -server https://<域名> -workspace /项目绝对路径`。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
+- **异步采集、云端直推与按需补传**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；云端 `Stop` Hook 落盘后以短命后台任务异步直推当次会话至 `POST /api/sync/session`（不扫历史、无常驻进程，首次写入自动建项目并持久化绑定）；如需按项目补传历史会话，可按需运行 `verblore -sync -sync-once -mcp-client codex -server https://<域名> -workspace /项目绝对路径`。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
 
 ---
 
@@ -158,19 +158,19 @@ python3 scripts/configure_hooks.py --port 17836
 通过 SQLite `VACUUM INTO` 导出一致性快照（包含原文、版本、附件、索引、向量与删除墓碑，不含 `settings.json` 密钥）：
 
 ```sh
-./bin/ownmem -data ./data -backup ./memory-backup.sqlite
+./bin/verblore -data ./data -backup ./memory-backup.sqlite
 mkdir -m 700 ./restored
 cp -n ./memory-backup.sqlite ./restored/memories.sqlite
-./bin/ownmem -data ./restored -port 17837
+./bin/verblore -data ./restored -port 17837
 ```
 
-容器内默认内置定时明文滚动备份（每 24 小时自动写入 `/data/backups/ownmem-*.sqlite` 并保留最近 7 份，可通过 `-backup-interval` / `-backup-keep` 调整或传 `-backup-interval 0` 关闭）。手动即时备份也可使用：
+容器内默认内置定时明文滚动备份（每 24 小时自动写入 `/data/backups/verblore-*.sqlite` 并保留最近 7 份，可通过 `-backup-interval` / `-backup-keep` 调整或传 `-backup-interval 0` 关闭）。手动即时备份也可使用：
 
 ```sh
-docker compose exec -T ownmem /ownmem -data /data -backup /data/memory-backup.sqlite
+docker compose exec -T verblore /verblore -data /data -backup /data/memory-backup.sqlite
 ```
 
-**直接阅读原文**　主库和快照没有应用层加密。SQLite 文件是数据库格式，`memories.body` 保存 UTF-8 JSON 消息数组。无需运行 Ownmem，也不需要模型或解密密钥。用支持 JSON 函数的 SQLite 客户端只读打开快照，下面的示例按顺序显示最近保存的一段未归档对话。
+**直接阅读原文**　主库和快照没有应用层加密。SQLite 文件是数据库格式，`memories.body` 保存 UTF-8 JSON 消息数组。无需运行 Verblore，也不需要模型或解密密钥。用支持 JSON 函数的 SQLite 客户端只读打开快照，下面的示例按顺序显示最近保存的一段未归档对话。
 
 ```sh
 sqlite3 -readonly ./memory-backup.sqlite <<'SQL'
@@ -199,7 +199,7 @@ SQL
 make check                                      # go vet + go test + 前端 JS 语法检查
 go test -race ./...                             # 竞态检测
 python3 scripts/check_automation.py             # Codex & Antigravity Hook 集成检查
-OWNMEM_ACCESS_FILE=/path/to/test/auth/settings.json python3 scripts/check_codex.py --port 17837 --expect 保留冲突副本  # 仅在隔离样例库运行
+VERBLORE_ACCESS_FILE=/path/to/test/auth/settings.json python3 scripts/check_codex.py --port 17837 --expect 保留冲突副本  # 仅在隔离样例库运行
 node scripts/check_ui.cjs                       # 浏览器端到端回归（需 Playwright + Chrome）
 node scripts/check_mcp_auth.cjs                 # 临时账户授权、回调、续期、撤销及 Hook（需 Playwright + Chrome）
 python3 scripts/check_summary.py --ollama-port 11478  # 本地 Qwen3 4B 提炼检查

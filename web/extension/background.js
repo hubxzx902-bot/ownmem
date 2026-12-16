@@ -3,8 +3,8 @@ const DEFAULT_BASE = 'http://127.0.0.1:17836';
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() =>
     chrome.contextMenus.create({
-      id: 'ownmem-save',
-      title: '保存所选文字到 Ownmem',
+      id: 'verblore-save',
+      title: '保存所选文字到 Verblore',
       contexts: ['selection'],
     }),
   );
@@ -81,7 +81,7 @@ function nowHM() {
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== 'ownmem-save' || !info.selectionText) return;
+  if (info.menuItemId !== 'verblore-save' || !info.selectionText) return;
   try {
     const dest = new URL(info.pageUrl);
     if (!['https:', 'http:'].includes(dest.protocol)) throw Error('只支持网页文字');
@@ -107,7 +107,7 @@ function scrapeActivePage() {
   const turns = [];
   const push = (role, text) => {
     const clean = (text || '')
-      .replace(/<(?:ownmem|supersleep)-evidence>[\s\S]*?<\/(?:ownmem|supersleep)-evidence>/g, '')
+      .replace(/<(?:verblore|ownmem|supersleep)-evidence>[\s\S]*?<\/(?:verblore|ownmem|supersleep)-evidence>/g, '')
       .replace(/\u00a0/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();

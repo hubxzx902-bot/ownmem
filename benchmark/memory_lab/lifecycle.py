@@ -1,4 +1,4 @@
-"""Disposable Ownmem, MemoryOS and OpenWiki data only. Checks fail closed."""
+"""Disposable Verblore, MemoryOS and OpenWiki data only. Checks fail closed."""
 
 import argparse
 import json
@@ -31,7 +31,7 @@ def asleep(tmp):
     wiki = tmp / "wiki-copy"
     directory = tmp / "ss"
     directory.mkdir()
-    with service(ROOT / "bin/ownmem", directory) as app:
+    with service(ROOT / "bin/verblore", directory) as app:
 
         def save(topic, text, kind="decision", project=PROJECT, **kw):
             return app.mcp(

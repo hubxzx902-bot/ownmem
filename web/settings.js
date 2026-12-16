@@ -103,12 +103,12 @@ function connectors(data) {
  <p class="help">将导出包、会话、方案或附件放入下方目录。按「来源 / 项目」分文件夹，文件写完后自动入库。仅扫描该目录，保留原文件。</p>
  <button class="address" type="button" data-copy="${esc(data.inbox)}">${esc(data.inbox)} ${ico('Copy', 15)}</button>
  ${data.imports.length ? '<h3>最近的自动导入</h3>' + data.imports.map((x) => `<div class="recent"><b>${esc(x.file)}</b><small>${esc(x.result)}</small></div>`).join('') : ''}
- <h3>连接 AI 客户端</h3><p class="help">以下 HTTP 配置适合支持 OAuth 的本机客户端。首次连接时在浏览器授权。Codex 可运行 <code>codex mcp login ownmem</code>。需要自动记忆时，请到「MCP 授权」复制完整接入指令。</p>
+ <h3>连接 AI 客户端</h3><p class="help">以下 HTTP 配置适合支持 OAuth 的本机客户端。首次连接时在浏览器授权。Codex 可运行 <code>codex mcp login verblore</code>。需要自动记忆时，请到「MCP 授权」复制完整接入指令。</p>
  <button class="address" type="button" data-copy="${esc(addr)}">${esc(addr)} ${ico('Copy', 15)}</button>
  <div class="ports">${snippets.map(([title, config]) => `<button type="button" class="test" data-copy="${esc(config)}">复制 ${title} 配置</button>`).join('')}</div>
  <output id="copied" role="status"></output>
  <h3>浏览器和移动端</h3><p class="help">电脑可从扩展菜单保存选中文字。手机和平板可用离线采集页打包文字、图片和音频，传回本机导入。</p>
- <div class="ports"><a href="/capture.html" download="Ownmem-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
+ <div class="ports"><a href="/capture.html" download="Verblore-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
  </div>`;
 }
 function grantPanel() {
@@ -166,7 +166,7 @@ function automation({ bindings, jobs, failed }, health, events, config, projects
   const projectOpts = (projects || [])
     .map((p) => `<option value="${esc(p.name)}">${esc(p.name)}（${p.count} 条）</option>`)
     .join('');
-  return `<div class="fields"><p class="help">支持本地 Hook、跨设备增量同步（<code>ownmem -sync</code>）以及导入/网页摘录自动入队整理。开启「自动整理与乐观合并」后，新记忆可自动生效并支持下方一键撤销。</p>
+  return `<div class="fields"><p class="help">支持本地 Hook、跨设备增量同步（<code>verblore -sync</code>）以及导入/网页摘录自动入队整理。开启「自动整理与乐观合并」后，新记忆可自动生效并支持下方一键撤销。</p>
  <label class="check"><input type="checkbox" name="autoRouteProject" ${config?.autoRouteProject ? 'checked' : ''}>本项目未命中时，自动识别其他项目的匹配记忆（用于打通网页版与 Agent 分类不一致；仅在单一项目高置信命中时生效并标注 <code>[项目名]</code>）</label>
  ${health ? `<section class="model-set"><h3>记忆健康度与长期维护</h3>
   <p class="help">热记忆 ${health.memories_hot} · 冷层 ${health.memories_cold} · 已归档 ${health.memories_archived}${health.memories_auto_archived ? `（含自动归档 ${health.memories_auto_archived}）` : ''}；已确认 ${health.insights_confirmed}（锁定 ${health.insights_locked}）· 自动整理 ${health.insights_inferred} · 待核对 ${health.insights_candidate} · 过时 ${health.insights_stale}</p>

@@ -25,10 +25,10 @@ async function run() {
   await once(listener, 'listening');
   const port = listener.address().port;
   listener.close();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownmem-rerank-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verblore-rerank-'));
   const url = 'http://127.0.0.1:' + port;
   const app = spawn(
-    path.resolve(process.env.OWNMEM_UI_BINARY || './bin/ownmem'),
+    path.resolve(process.env.VERBLORE_UI_BINARY || './bin/verblore'),
     ['-data', dir, '-port', String(port), '-ollama', 'http://127.0.0.1:' + ollama],
     { cwd: dir, env: { HOME: dir, PATH: process.env.PATH }, stdio: ['ignore', 'ignore', 'pipe'] },
   );

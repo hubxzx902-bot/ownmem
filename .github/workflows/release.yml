@@ -1,4 +1,4 @@
-name: Release Ownmem Binaries
+name: Release Verblore Binaries
 
 on:
   push:
@@ -37,11 +37,11 @@ jobs:
             OS="${target%/*}"
             ARCH="${target#*/}"
             STAGE="$(mktemp -d)"
-            CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE}/ownmem" ./cmd/ownmem
-            tar -czf "dist/ownmem_${OS}_${ARCH}.tar.gz" -C "$STAGE" ownmem
+            CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE}/verblore" ./cmd/verblore
+            tar -czf "dist/verblore_${OS}_${ARCH}.tar.gz" -C "$STAGE" verblore
             rm -rf "$STAGE"
           done
-          (cd dist && sha256sum ownmem_*.tar.gz > checksums.txt)
+          (cd dist && sha256sum verblore_*.tar.gz > checksums.txt)
           ls -la dist
 
       - name: Publish GitHub Release
@@ -51,9 +51,9 @@ jobs:
         run: |
           set -eu
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/ownmem_*.tar.gz dist/checksums.txt --clobber
+            gh release upload "$TAG" dist/verblore_*.tar.gz dist/checksums.txt --clobber
           else
-            gh release create "$TAG" dist/ownmem_*.tar.gz dist/checksums.txt \
-              --title "Ownmem ${TAG}" \
+            gh release create "$TAG" dist/verblore_*.tar.gz dist/checksums.txt \
+              --title "Verblore ${TAG}" \
               --generate-notes
           fi

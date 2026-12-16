@@ -13,7 +13,7 @@ const account = {email: 'reader@example.org', password: 'test-only-password'};
 
 async function testLauncher(browser, url, keyFile) {
   // Point a fixture at the isolated service, never at the user's library.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownmem-entry-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verblore-entry-'));
   const file = path.join(dir, 'index.html');
   const original = fs.readFileSync('web/index.html', 'utf8');
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -52,7 +52,7 @@ async function testLauncher(browser, url, keyFile) {
     await page.locator('.nothing').waitFor();
     assert.equal((await page.request.post(url + '/api/auth/register', {data:account})).status(),409);
     const cookies=await page.context().cookies();
-    assert(cookies.some(c=>c.name==='ownmem_session' && c.httpOnly && c.sameSite==='Strict'));
+    assert(cookies.some(c=>c.name==='verblore_session' && c.httpOnly && c.sameSite==='Strict'));
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.locator('#shell').evaluate((el) => getComputedStyle(el).display), 'grid');
     assert.equal(await page.locator('.brand img').evaluate((img) => img.naturalWidth > 0), true);
@@ -270,7 +270,7 @@ async function test(url,keyFile) {
     assert.equal(await p.evaluate(() => navigator.clipboard.readText()), template);
     await act('connect');
     const preview = p.locator('#connect-preview');
-    assert((await preview.inputValue()).includes('[mcp_servers.ownmem]'));
+    assert((await preview.inputValue()).includes('[mcp_servers.verblore]'));
     for (const [idx, field, suffix] of [
       ['0', null, ''],
       ['1', 'httpUrl', '/gemini'],
@@ -283,7 +283,7 @@ async function test(url,keyFile) {
       assert.equal(intro, await preview.inputValue());
       assert(intro.includes(url + '/mcp' + suffix) && intro.includes('memory_save'));
       assert.match(intro, /OAuth 浏览器授权/);
-      assert.doesNotMatch(intro, /sk-ownmem-|auth\/settings\.json|access_token|OWNMEM_ACCESS_TOKEN/);
+      assert.doesNotMatch(intro, /sk-verblore-|auth\/settings\.json|access_token|VERBLORE_ACCESS_TOKEN/);
       if (idx === '1') {
         assert.doesNotMatch(intro, /-bind-project|hooks\.json|-hook /);
       } else {
@@ -296,14 +296,14 @@ async function test(url,keyFile) {
         assert(intro.includes('-mcp-stdio'));
         assert(intro.includes(file) && intro.includes('recall、capture、extract'));
         assert(intro.includes('信任') && intro.includes('入库待验证'));
-        if (codex) assert(intro.includes('/hooks') && intro.includes('trustStatus=trusted') && intro.includes('codex mcp login ownmem'));
+        if (codex) assert(intro.includes('/hooks') && intro.includes('trustStatus=trusted') && intro.includes('codex mcp login verblore'));
         const template = JSON.parse(intro.split('\n').find((line) => line.startsWith('{"')));
-        const hooks = codex ? template.hooks : template.ownmem;
+        const hooks = codex ? template.hooks : template.verblore;
         assert.deepEqual(Object.keys(hooks).sort(), ['SessionStart', event, 'Stop'].sort());
         for (const handlers of Object.values(hooks)) {
           const handler = {
             type: 'command',
-            command: `OWNMEM_BIN -hook ${client} -workspace ROOT -port ${new URL(url).port}`,
+            command: `VERBLORE_BIN -hook ${client} -workspace ROOT -port ${new URL(url).port}`,
             timeout: 2,
           };
           assert.deepEqual(handlers, codex ? [{ hooks: [handler] }] : [handler]);
@@ -316,8 +316,8 @@ async function test(url,keyFile) {
       await p.locator('#content').selectOption('config');
       await click('#connect-copy');
       const text = await p.evaluate(() => navigator.clipboard.readText());
-      if (field) assert.equal(JSON.parse(text).mcpServers.ownmem[field], url + '/mcp' + suffix);
-      else assert.equal(text, `[mcp_servers.ownmem]\nurl = "${url}/mcp"`);
+      if (field) assert.equal(JSON.parse(text).mcpServers.verblore[field], url + '/mcp' + suffix);
+      else assert.equal(text, `[mcp_servers.verblore]\nurl = "${url}/mcp"`);
       await p.locator('#content').selectOption('address');
       assert.equal(await preview.inputValue(), url + '/mcp' + suffix);
     }
@@ -327,7 +327,7 @@ async function test(url,keyFile) {
     await click('#connect-copy');
     assert((await p.evaluate(() => navigator.clipboard.readText())).startsWith('仅导出'));
     await click('#connect-close');
-    const fixture = template.split('\n').find((line) => line.startsWith('{"ownmemCapture"'));
+    const fixture = template.split('\n').find((line) => line.startsWith('{"verbloreCapture"'));
     const payload = JSON.parse(fixture),
       sample = payload.records[0];
     payload.records.push({
@@ -365,7 +365,7 @@ async function test(url,keyFile) {
     assert.equal(await p.locator('.prose').textContent(), sample.text);
     await act('import');
     await click('#paste-toggle');
-    await p.locator('#paste-input').fill('{"ownmemCapture": 1, "records":[{"title":"错误"}]}');
+    await p.locator('#paste-input').fill('{"verbloreCapture": 1, "records":[{"title":"错误"}]}');
     await submit();
     await visible('#failure');
     assert.equal(await p.locator('.entry').count(), 2);
@@ -670,13 +670,13 @@ async function test(url,keyFile) {
     await click('[data-tab=sources]');
     await click('button:text("复制 Gemini CLI 配置")');
     const mcp = JSON.parse(await p.evaluate(() => navigator.clipboard.readText()));
-    assert.equal(mcp.mcpServers.ownmem.httpUrl, url + '/mcp/gemini');
+    assert.equal(mcp.mcpServers.verblore.httpUrl, url + '/mcp/gemini');
     await click('[data-tab=grants]');
     await visible('.grant-empty');
     await click('#grant-copy');
     const hookup = await p.evaluate(() => navigator.clipboard.readText());
     assert(hookup.includes('-mcp-login -mcp-client codex'));
-    assert.doesNotMatch(hookup, /sk-ownmem-|auth\/settings\.json|access_token/);
+    assert.doesNotMatch(hookup, /sk-verblore-|auth\/settings\.json|access_token/);
     await p.keyboard.press('Escape');
     assert.deepEqual(errors, []);
     console.log('Verified rich text, source grouping, revision restoration and model/inbox settings.');
@@ -815,7 +815,7 @@ async function test(url,keyFile) {
       } else {
         await click('#paste-toggle');
         await p.locator('#paste-input').fill(JSON.stringify({
-          ownmemCapture: 1, records: [{ ...sample, title: name, text: name }],
+          verbloreCapture: 1, records: [{ ...sample, title: name, text: name }],
         }));
         await p.locator('#paste-project').selectOption(target);
       }
@@ -829,7 +829,7 @@ async function test(url,keyFile) {
 
     // Verify manual refresh button + synced local referenced file links & preview modal.
     const accessKey = JSON.parse(fs.readFileSync(keyFile, 'utf8')).access_token;
-    const localDocPath = '/Users/demo/.gemini/antigravity/brain/ref-session-01/ownmem_arch.md';
+    const localDocPath = '/Users/demo/.gemini/antigravity/brain/ref-session-01/verblore_arch.md';
     const syncRes = await p.request.post(url + '/api/sync/session', {
       headers: { Authorization: 'Bearer ' + accessKey, 'Content-Type': 'application/json' },
       data: {
@@ -837,22 +837,22 @@ async function test(url,keyFile) {
         batch_key: 'ui-ref-file-1',
         client: 'Antigravity',
         session_id: 'ref-session-01',
-        project: 'Ownmem',
+        project: 'Verblore',
         title: '架构图与引用文件验证',
         messages: [
           { role: 'user', text: '请生成架构文档', at: '2026-12-16T15:30:00Z' },
           {
             role: 'assistant',
-            text: '请查看完整文档：[ownmem_arch.md](file://' + localDocPath + ')。',
+            text: '请查看完整文档：[verblore_arch.md](file://' + localDocPath + ')。',
             at: '2026-12-16T15:31:00Z',
           },
         ],
         files: [
           {
             path: localDocPath,
-            name: 'ownmem_arch.md',
+            name: 'verblore_arch.md',
             mime: 'text/markdown; charset=utf-8',
-            data: Buffer.from('# Ownmem 架构说明\n\n这是随会话上传的本地引用文档。').toString('base64'),
+            data: Buffer.from('# Verblore 架构说明\n\n这是随会话上传的本地引用文档。').toString('base64'),
           },
         ],
       },
@@ -862,13 +862,13 @@ async function test(url,keyFile) {
     await p.locator('#notice').filter({ hasText: '已刷新' }).waitFor();
     await p.locator('.entry').filter({ hasText: '架构图与引用文件验证' }).first().click();
     await p.locator('.ref-files').filter({ hasText: '引用文件 · 1' }).waitFor();
-    const inlineLink = p.locator('#reader .file-ref-link').filter({ hasText: 'ownmem_arch.md' });
+    const inlineLink = p.locator('#reader .file-ref-link').filter({ hasText: 'verblore_arch.md' });
     await inlineLink.waitFor();
     await inlineLink.click();
     await p.locator('#modal.file-viewer').waitFor();
     await p.locator('#file-modal-content').filter({ hasText: '这是随会话上传的本地引用文档。' }).waitFor();
     await p.locator('#file-toggle-raw').click();
-    await p.locator('#file-modal-content pre code').filter({ hasText: '# Ownmem 架构说明' }).waitFor();
+    await p.locator('#file-modal-content pre code').filter({ hasText: '# Verblore 架构说明' }).waitFor();
     const dlHref = await p.locator('#modal a[download]').getAttribute('href');
     assert(dlHref && dlHref.startsWith('/api/files/'));
     const dlRes = await p.request.get(url + dlHref);
@@ -927,13 +927,13 @@ async function test(url,keyFile) {
   }
 }
 (async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownmem-ui-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verblore-ui-'));
   const listener = net.createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const port = listener.address().port;
   listener.close();
   const app = spawn(
-    process.env.OWNMEM_UI_BINARY || './bin/ownmem',
+    process.env.VERBLORE_UI_BINARY || './bin/verblore',
     ['-data', dir, '-port', String(port), '-ollama', ''],
     {
       stdio: ['ignore', 'ignore', 'pipe'],

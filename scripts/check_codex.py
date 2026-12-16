@@ -1,4 +1,4 @@
-"""Verify authenticated Codex -> MCP -> Ownmem on an isolated fixture."""
+"""Verify authenticated Codex -> MCP -> Verblore on an isolated fixture."""
 
 import argparse
 import json
@@ -45,7 +45,7 @@ def verify(proc, args, home):
     call(
         "initialize",
         {
-            "clientInfo": {"name": "ownmem_smoke", "version": "0.1.0"},
+            "clientInfo": {"name": "verblore_smoke", "version": "0.1.0"},
             "capabilities": {"experimentalApi": True},
         },
     )
@@ -56,15 +56,15 @@ def verify(proc, args, home):
     )
     tid = t["thread"]["id"]
     status = call("mcpServerStatus/list", {"threadId": tid})
-    server = next((x for x in status["data"] if x["name"] == "ownmem"), None)
+    server = next((x for x in status["data"] if x["name"] == "verblore"), None)
     if not server or "memory_search" not in server["tools"]:
-        raise RuntimeError("Ownmem tools unavailable. Is the local service running?")
+        raise RuntimeError("Verblore tools unavailable. Is the local service running?")
     print("Codex tools:", ", ".join(sorted(server["tools"])))
 
     def tool(name, payload):
         r = call(
             "mcpServer/tool/call",
-            {"threadId": tid, "server": "ownmem", "tool": name, "arguments": payload},
+            {"threadId": tid, "server": "verblore", "tool": name, "arguments": payload},
         )
         if r.get("isError"):
             raise RuntimeError(r["content"][0]["text"])
@@ -114,17 +114,17 @@ if __name__ == "__main__":
     opts.add_argument("--query", default="冲突副本")
     opts.add_argument("--expect", default="")
     args = opts.parse_args()
-    with tempfile.TemporaryDirectory(prefix="ownmem-codex-") as home:
+    with tempfile.TemporaryDirectory(prefix="verblore-codex-") as home:
         suffix = "" if args.client == "Codex" else "/" + args.client.lower()
-        key_file = Path(os.environ.get("OWNMEM_ACCESS_FILE", f".local/ownmem-client/{args.port}/settings.json")).resolve()
+        key_file = Path(os.environ.get("VERBLORE_ACCESS_FILE", f".local/verblore-client/{args.port}/settings.json")).resolve()
         if args.stdio:
             if suffix:
                 opts.error("stdio is only available for Codex")
-            command = json.dumps(str(Path("bin/ownmem").resolve()))
-            transport = f'command = {command}\nargs = ["-mcp-stdio", "-port", "{args.port}"]\nenv_vars = ["OWNMEM_ACCESS_FILE"]'
+            command = json.dumps(str(Path("bin/verblore").resolve()))
+            transport = f'command = {command}\nargs = ["-mcp-stdio", "-port", "{args.port}"]\nenv_vars = ["VERBLORE_ACCESS_FILE"]'
         else:
-            transport = f'url = "http://127.0.0.1:{args.port}/mcp{suffix}"\nbearer_token_env_var = "OWNMEM_ACCESS_TOKEN"'
-        Path(home, "config.toml").write_text("[mcp_servers.ownmem]\n" + transport + "\n")
+            transport = f'url = "http://127.0.0.1:{args.port}/mcp{suffix}"\nbearer_token_env_var = "VERBLORE_ACCESS_TOKEN"'
+        Path(home, "config.toml").write_text("[mcp_servers.verblore]\n" + transport + "\n")
         env = {
             "HOME": home,
             "CODEX_HOME": home,
@@ -133,9 +133,9 @@ if __name__ == "__main__":
             "NO_PROXY": "localhost,127.0.0.1",
         }
         if args.stdio:
-            env["OWNMEM_ACCESS_FILE"] = str(key_file)
+            env["VERBLORE_ACCESS_FILE"] = str(key_file)
         else:
-            env["OWNMEM_ACCESS_TOKEN"] = json.loads(key_file.read_text())["access_token"]
+            env["VERBLORE_ACCESS_TOKEN"] = json.loads(key_file.read_text())["access_token"]
         proc = subprocess.Popen(
             ["codex", "app-server", "--stdio"],
             env=env,

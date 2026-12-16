@@ -1,6 +1,6 @@
-{$OWNMEM_DOMAIN} {
+{$VERBLORE_DOMAIN} {
 	encode gzip
-	reverse_proxy ownmem:17836 {
+	reverse_proxy verblore:17836 {
 		header_up Host {host}
 		header_up X-Real-IP {remote_host}
 	}

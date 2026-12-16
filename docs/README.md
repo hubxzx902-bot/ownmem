@@ -1,4 +1,4 @@
-# Ownmem 文档索引
+# Verblore 文档索引
 
 按使用目标选择对应文档：
 
@@ -8,7 +8,7 @@
 - [多平台采集、MCP 与模型配置](sources.md)：ChatGPT / Codex / Antigravity / Claude Code / Gemini / DeepSeek / NotebookLM 导入边界、跨设备同步、双向 Chrome 扩展与模型预算配置。
 
 ## 架构与专题设计
-- [系统架构与模块地图](architecture.md)：仓库目录结构、`internal/ownmem/` 模块职责、SQLite v6 表结构、核心数据流、安全边界与全量 HTTP/CLI 接口。
+- [系统架构与模块地图](architecture.md)：仓库目录结构、`internal/verblore/` 模块职责、SQLite v6 表结构、核心数据流、安全边界与全量 HTTP/CLI 接口。
 - [可选重排说明（本机 MLX / 云端外部 API）](reranker.md)：Apple Silicon 本地 Qwen3 重排与云端兼容 `/rerank` API 的配置、调用边界与回退机制。
 - [需求范围与产品边界](requirements.md)：首轮需求访谈结论、能力红线与演进目标。
 

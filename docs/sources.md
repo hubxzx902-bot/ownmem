@@ -1,6 +1,6 @@
 # 多平台采集与更新
 
-先在本机打开 [记忆库](http://127.0.0.1:17836/)。以下入口接收你选择的资料，不需要把平台密码、登录 Cookie 或整个用户目录交给 Ownmem。
+先在本机打开 [记忆库](http://127.0.0.1:17836/)。以下入口接收你选择的资料，不需要把平台密码、登录 Cookie 或整个用户目录交给 Verblore。
 
 ## 本机访问凭据
 
@@ -16,34 +16,34 @@
 | 接入方式 | 操作和权限 |
 | --- | --- |
 | 本机 Codex、Antigravity | 完整接入指令使用下方本机转发器。一次授权支持四个 MCP 工具及本机项目 Hook 召回。首次在浏览器确认，已有有效授权时复用 |
-| 原生 HTTP MCP | 仅配置服务地址，由客户端完成 OAuth。Codex 在配置生效后执行 `codex mcp login ownmem`。该授权只对指定的 MCP 地址生效 |
+| 原生 HTTP MCP | 仅配置服务地址，由客户端完成 OAuth。Codex 在配置生效后执行 `codex mcp login verblore`。该授权只对指定的 MCP 地址生效 |
 | 网页 | 登录会话单独管理，写入需同源 Origin。网页登录凭证不能直接调用 MCP |
 | 旧版脚本、浏览器扩展 | 仍需本机访问密钥。扩展默认在 `chrome.storage.session` 保存（浏览器重开后需重设），也可在弹窗中勾选「记住密钥」以在重启后保持网页自动同步 |
 
-两个本机转发器按需分别授权。启动新版服务后在 Ownmem 目录运行对应的一行，端口应与运行中的服务一致。
+两个本机转发器按需分别授权。启动新版服务后在 Verblore 目录运行对应的一行，端口应与运行中的服务一致。
 
 ```sh
-./bin/ownmem -mcp-login -mcp-client codex -port 17836
-./bin/ownmem -mcp-login -mcp-client antigravity -port 17836
+./bin/verblore -mcp-login -mcp-client codex -port 17836
+./bin/verblore -mcp-login -mcp-client antigravity -port 17836
 ```
 
 - **授权流程**　命令会打开本机浏览器，等待 5 分钟。没有自动打开时可加 `-no-browser`，仅在本机浏览器打开命令给出的授权页。请勿转发链接或把浏览器回调地址贴进聊天。转发器和 Hook 运行时不会自行弹窗。
-- **保管与续期**　服务端只保存客户端令牌摘要和授权记录。访问令牌有效 1 小时。允许离线续期时，每次换新同时替换刷新令牌，连续 90 天没有续期需重新授权。原生客户端负责自己的凭证存储。Ownmem 转发器保存在当前系统用户的配置目录 `Ownmem/mcp/<端口>/<客户端>/settings.json`，目录 0700、文件 0600。macOS 的配置目录是 `~/Library/Application Support`，Linux 通常是 `~/.config`。该私有文件含明文凭据，请勿共享。
+- **保管与续期**　服务端只保存客户端令牌摘要和授权记录。访问令牌有效 1 小时。允许离线续期时，每次换新同时替换刷新令牌，连续 90 天没有续期需重新授权。原生客户端负责自己的凭证存储。Verblore 转发器保存在当前系统用户的配置目录 `Verblore/mcp/<端口>/<客户端>/settings.json`，目录 0700、文件 0600。macOS 的配置目录是 `~/Library/Application Support`，Linux 通常是 `~/.config`。该私有文件含明文凭据，请勿共享。
 - **权限**　MCP 可以读写所有项目的记忆，不允许访问账户、设置、批量管理、附件 HTTP API 或扩展。工作区归属不隔离记忆。撤销不会停止本机独立的 Stop 采集，若要停止采集，在「自动记忆」关闭对应开关或停用 Stop Hook。
 - **兼容范围**　原生 HTTP 需要支持 OAuth 授权码、PKCE S256、动态客户端注册、带目标地址的 `resource` 和本机回调。授权只接受本机回环地址，不会让远程聊天产品直接访问本机。只需要导出对话时无需授权。
-- **旧版迁移**　HTTP 配置移除旧 `bearer_token_env_var` 或 Authorization 头后重新授权。stdio 和项目 Hook 优先读取已配对凭据，授权撤销或过期时不会切回旧密钥。没有配对文件时才兼容 `OWNMEM_ACCESS_FILE` 或原有的 `.local/ownmem-client/<端口>/settings.json`。旧版 Mac 脚本仍按原方式读取。请移除不再需要的客户端旧密钥引用，勿删除服务端认证文件。旧访问密钥拥有广泛权限，无法按设备撤销，不应交给 AI。
+- **旧版迁移**　HTTP 配置移除旧 `bearer_token_env_var` 或 Authorization 头后重新授权。stdio 和项目 Hook 优先读取已配对凭据，授权撤销或过期时不会切回旧密钥。没有配对文件时才兼容 `VERBLORE_ACCESS_FILE` 或原有的 `.local/verblore-client/<端口>/settings.json`。旧版 Mac 脚本仍按原方式读取。请移除不再需要的客户端旧密钥引用，勿删除服务端认证文件。旧访问密钥拥有广泛权限，无法按设备撤销，不应交给 AI。
 - **恢复**　`auth/` 与客户端私有凭据均不进入 SQLite 快照。只把 SQLite 恢复到空目录时，使用新密钥注册并重新授权。原有客户端如报告授权失效，请重新运行登录命令。
 
 
 ## 把当前对话交给另一个 AI
 
 1. 在首页点 **复制提示词**，把[通用导出提示词](../web/export-prompt.txt)粘贴到目标对话末尾。可以在前面写「项目用某某，只整理这次讨论的研究方法」来限定范围。
-2. 已连接 Ownmem 的 Agent 可以按提示逐条调用 `memory_save`。传当前工作区绝对路径 workspace，显式 project（或 proj）优先。首次保存自动创建项目，无法识别时归入「未分类」。如果只想拿到文件，点旁边的下拉箭头 → **导出对话**，勾选 **仅导出文件** 后再复制。
-3. 普通聊天返回的 `ownmem.json` 可以直接作为文件导入（旧版 `supersleep.json` 同样兼容）。若 AI 返回代码块，复制 JSON 后在首页的非输入区域按 ⌘V 或 Ctrl+V，或点 **导入 → 粘贴 JSON**。核对项目、来源和标题，点 **开始导入** 后才会写入。
+2. 已连接 Verblore 的 Agent 可以按提示逐条调用 `memory_save`。传当前工作区绝对路径 workspace，显式 project（或 proj）优先。首次保存自动创建项目，无法识别时归入「未分类」。如果只想拿到文件，点旁边的下拉箭头 → **导出对话**，勾选 **仅导出文件** 后再复制。
+3. 普通聊天返回的 `verblore.json` 可以直接作为文件导入（旧版 `supersleep.json` 同样兼容）。若 AI 返回代码块，复制 JSON 后在首页的非输入区域按 ⌘V 或 Ctrl+V，或点 **导入 → 粘贴 JSON**。核对项目、来源和标题，点 **开始导入** 后才会写入。
 
 **首次连接 Agent**　点提示词旁的下拉箭头 → **接入 Agent**，选择客户端并将 **接入指令** 粘贴到目标项目中。复制本身不会改动配置或发送记忆。
 
-- Codex 和 Antigravity 的接入指令会让 Agent 绑定当前工作区，配置 MCP、项目规则和自动记忆。只核对并信任该项目的三个 Ownmem Hook。重新加载后，在 **记忆库设置 → 自动记忆** 查看最近一轮的采集时间和新增或更新条数。
+- Codex 和 Antigravity 的接入指令会让 Agent 绑定当前工作区，配置 MCP、项目规则和自动记忆。只核对并信任该项目的三个 Verblore Hook。重新加载后，在 **记忆库设置 → 自动记忆** 查看最近一轮的采集时间和新增或更新条数。
 - 其他客户端的接入指令只配置 MCP 和项目规则。只需要连接服务时，可单独复制 **仅配置** 或 **仅服务地址**。**持久化规则** 不包含安装步骤。
 
 提示词方式按主题保存文字片段，问答角色保存在 Markdown 正文中。它只能覆盖 AI 看得到的材料，无法还原被截断的原文。需要逐条消息、原始时间和稳定会话 ID 时，优先使用平台导出文件。改写后的摘要可能被识别为另一条记录。
@@ -71,7 +71,7 @@
 
 ### NotebookLM 的可选结构化格式
 
-下面是 Ownmem 接受的交换格式，供整理后的导出资料使用。原始 Markdown、DOCX、图片或 PDF 不需要转换成 JSON。
+下面是 Verblore 接受的交换格式，供整理后的导出资料使用。原始 Markdown、DOCX、图片或 PDF 不需要转换成 JSON。
 
 ```json
 {
@@ -108,7 +108,7 @@ Markdown 对话可在首个角色标题之前写 `created_at: 2025-03-06T16:20:0
 
 ## 采集入口
 
-**电脑浏览器**　在「记忆库设置 → 采集与接入」下载 [Chrome 扩展](http://127.0.0.1:17836/extension.zip)。解压后，在扩展管理页通过开发者模式加载已解压的文件夹。扩展支持配置本地（`http://127.0.0.1:17836`）或云端 HTTPS 服务地址，在 Gemini / ChatGPT / Claude / DeepSeek 网页中默认开启三项自动能力：① **空白新对话「接着上次继续」热交接**：打开空白新对话并聚焦输入框时，若近期在 Codex / Antigravity 或其他 AI 刚结束过讨论，会在输入框上方浮出轻量交接条，一键带入目标、已敲定要点与下一步；② **输入浮出记忆提醒**：打字停顿时自动调用语义护栏检索（同时覆盖结构化结论与近期热交接），命中后在输入框上方浮出卡片，点击一键塞入 `<ownmem-evidence>`；③ **对话后自动静默同步**：回复输出稳定后自动按会话 ID 幂等更新到 Ownmem（自动剥离已注入的记忆标签并尊重删除墓碑）。同时也保留右键选中保存、手动一键抓取与弹窗「快捷召回」。
+**电脑浏览器**　在「记忆库设置 → 采集与接入」下载 [Chrome 扩展](http://127.0.0.1:17836/extension.zip)。解压后，在扩展管理页通过开发者模式加载已解压的文件夹。扩展支持配置本地（`http://127.0.0.1:17836`）或云端 HTTPS 服务地址，在 Gemini / ChatGPT / Claude / DeepSeek 网页中默认开启三项自动能力：① **空白新对话「接着上次继续」热交接**：打开空白新对话并聚焦输入框时，若近期在 Codex / Antigravity 或其他 AI 刚结束过讨论，会在输入框上方浮出轻量交接条，一键带入目标、已敲定要点与下一步；② **输入浮出记忆提醒**：打字停顿时自动调用语义护栏检索（同时覆盖结构化结论与近期热交接），命中后在输入框上方浮出卡片，点击一键塞入 `<verblore-evidence>`；③ **对话后自动静默同步**：回复输出稳定后自动按会话 ID 幂等更新到 Verblore（自动剥离已注入的记忆标签并尊重删除墓碑）。同时也保留右键选中保存、手动一键抓取与弹窗「快捷召回」。
 
 **新设备一键接入与云端实时同步（Codex / Antigravity）**　云端部署后，新电脑可直接从网页「AI 接入 → 新设备一键命令」复制执行：
 
@@ -116,12 +116,12 @@ Markdown 对话可在首个角色标题之前写 `created_at: 2025-03-06T16:20:0
 curl -fsSL https://<域名>/install.sh | sh -s -- --client all
 ```
 
-脚本自动下载并校验对应架构的 `ownmem` 单文件二进制，随后执行 `ownmem -setup -server https://<域名> -mcp-client all` 完成浏览器 OAuth 授权并安全合并全局 MCP 与 Hook（保留原有配置并写 `.ownmem.bak` 备份）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。同步与本机自动采集均会自动识别对话中通过 `file://` 或 Markdown 图片引用的本地文档/媒体（以及 Antigravity 会话的 `.user_uploaded/` 附件），在安全路径与密钥校验通过后随会话一并去重上传（单文件文本上限 2 MB、媒体/PDF/DOCX 上限 6 MB，单会话最多 12 个 / 总计 12 MB），并在网页端转为可点击预览与下载的引用文件。
+脚本自动下载并校验对应架构的 `verblore` 单文件二进制，随后执行 `verblore -setup -server https://<域名> -mcp-client all` 完成浏览器 OAuth 授权并安全合并全局 MCP 与 Hook（保留原有配置并写 `.verblore.bak` 备份）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。同步与本机自动采集均会自动识别对话中通过 `file://` 或 Markdown 图片引用的本地文档/媒体（以及 Antigravity 会话的 `.user_uploaded/` 附件），在安全路径与密钥校验通过后随会话一并去重上传（单文件文本上限 2 MB、媒体/PDF/DOCX 上限 6 MB，单会话最多 12 个 / 总计 12 MB），并在网页端转为可点击预览与下载的引用文件。
 
 **按需补传历史会话（`-sync`）**　仅当需要把某个旧项目的历史对话补传到云端时，可手动按目录或项目过滤执行：
 
 ```sh
-ownmem -sync -sync-once -mcp-client codex -server https://<域名> -workspace /你的项目绝对路径
+verblore -sync -sync-once -mcp-client codex -server https://<域名> -workspace /你的项目绝对路径
 ```
 
 也可附加 `-project <项目名>` 指定目标项目，或使用 `-sync-new-only` 仅记录历史基线并同步后续新对话。所有同步请求均经敏感清洗并通过 `POST /api/sync/session` 幂等推送，断网重连不丢消息且尊重删除墓碑。详见 [组件选型与分平台方案](platforms.md)。
@@ -147,7 +147,7 @@ inbox/
 
 ## MCP 与模型
 
-可选的全局自动写入适用于 Codex 和 Antigravity：本机库在全局 Stop Hook 中调用 `/绝对路径/ownmem -hook codex -auto-capture /记忆库绝对目录`；云端库直接调用 `/绝对路径/ownmem -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`，或直接通过 `ownmem -setup -server https://<域名> -mcp-client all` 一键合并配置）。启用后所有项目在每轮结束时异步采集并推送，已有绑定及关闭开关优先。新工作区使用最近的 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启采集、提炼与召回）。无法识别或临时目录写入「未分类」，不绑定主目录。关闭全局 Stop Hook 可停止全局采集，项目单独安装的 Hook 仍独立运行。
+可选的全局自动写入适用于 Codex 和 Antigravity：本机库在全局 Stop Hook 中调用 `/绝对路径/verblore -hook codex -auto-capture /记忆库绝对目录`；云端库直接调用 `/绝对路径/verblore -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`，或直接通过 `verblore -setup -server https://<域名> -mcp-client all` 一键合并配置）。启用后所有项目在每轮结束时异步采集并推送，已有绑定及关闭开关优先。新工作区使用最近的 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启采集、提炼与召回）。无法识别或临时目录写入「未分类」，不绑定主目录。关闭全局 Stop Hook 可停止全局采集，项目单独安装的 Hook 仍独立运行。
 
 stdio 通过 `-mcp-login` 完成本机授权。客户端未传 workspace 时，适配器使用进程当前目录。Antigravity 使用 `-mcp-stdio -mcp-client antigravity`，共享进程的客户端应显式传当前工作区。
 

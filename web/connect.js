@@ -2,11 +2,11 @@ import { $, esc, ico, notify } from './view.js';
 
 const addr = location.origin + '/mcp';
 export const clients = [
-  ['Codex', '[mcp_servers.ownmem]\nurl = "' + addr + '"'],
-  ['Gemini CLI', JSON.stringify({ mcpServers: { ownmem: { httpUrl: addr + '/gemini' } } }, null, 2)],
+  ['Codex', '[mcp_servers.verblore]\nurl = "' + addr + '"'],
+  ['Gemini CLI', JSON.stringify({ mcpServers: { verblore: { httpUrl: addr + '/gemini' } } }, null, 2)],
   [
     'Antigravity',
-    JSON.stringify({ mcpServers: { ownmem: { serverUrl: addr + '/antigravity' } } }, null, 2),
+    JSON.stringify({ mcpServers: { verblore: { serverUrl: addr + '/antigravity' } } }, null, 2),
   ],
   ...['ChatGPT', 'DeepSeek', 'NotebookLM', 'Claude'].map((name) => [name, addr + '/' + name.toLowerCase()]),
   ['其他 MCP 客户端', addr + '/other'],
@@ -23,7 +23,7 @@ const loading = fetch('/export-prompt.txt')
     $('[data-action=prompt]').disabled = false;
   });
 
-const durableRules = `## Ownmem 记忆使用规则
+const durableRules = `## Verblore 记忆使用规则
 
 - 用户明确回顾旧决定或偏好时，用 memory_search 的 manual 模式检索。核对具体决定前调用 memory_get，短对话可从头读。未覆盖命中点时按原 id、seq、offset 读取，必要时加 before=2 到 4，引用本机原文链接。
 - 新会话需要项目背景时，memory_overview 传当前工作区路径。项目选型、方案和排障只做一次本项目 mode=auto 检索。已有 Hook 证据足够时直接使用，不重复检索。
@@ -40,7 +40,7 @@ const hookClients = {
   },
   Antigravity: {
     file: '.agents/hooks.json',
-    rules: '.agents/rules/ownmem.md',
+    rules: '.agents/rules/verblore.md',
     promptEvent: 'PreInvocation',
     review: '在 Antigravity 中核对项目 Hook 的信任、启用和加载状态。',
   },
@@ -55,34 +55,34 @@ function localSetup(name) {
   const targetFlagStr = isRemote ? `-server ${location.origin}` : `-port ${port}`;
   const args = ['-mcp-stdio', '-mcp-client', platform, ...targetFlags];
   const config = name === 'Codex'
-    ? `[mcp_servers.ownmem]
-command = "OWNMEM_BIN"
+    ? `[mcp_servers.verblore]
+command = "VERBLORE_BIN"
 args = ${JSON.stringify(args)}`
-    : JSON.stringify({ mcpServers: { ownmem: { command: 'OWNMEM_BIN', args } } }, null, 2);
+    : JSON.stringify({ mcpServers: { verblore: { command: 'VERBLORE_BIN', args } } }, null, 2);
   const hookTimeout = isRemote ? 3 : 2;
-  const command = `OWNMEM_BIN -hook ${platform} -workspace ROOT ${targetFlagStr}`;
+  const command = `VERBLORE_BIN -hook ${platform} -workspace ROOT ${targetFlagStr}`;
   const handler = { type: 'command', command, timeout: hookTimeout };
   const events = ['SessionStart', client.promptEvent, 'Stop'];
   const entry = name === 'Codex' ? { hooks: [handler] } : handler;
   const hooks = Object.fromEntries(events.map((event) => [event, [entry]]));
-  const template = name === 'Codex' ? { hooks } : { ownmem: hooks };
-  const syncCmd = `"$OWNMEM_BIN" -sync -sync-once -mcp-client ${platform} ${targetFlagStr} -workspace "$ROOT"`;
+  const template = name === 'Codex' ? { hooks } : { verblore: hooks };
+  const syncCmd = `"$VERBLORE_BIN" -sync -sync-once -mcp-client ${platform} ${targetFlagStr} -workspace "$ROOT"`;
   const quickCmd = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}`;
 
-  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实目标 Ownmem 服务（${location.origin}）和本机可执行文件 OWNMEM_BIN。${isRemote ? `如新设备尚未安装 OWNMEM_BIN，可先运行一键安装与全局接入：\n${quickCmd}\n` : ''}不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
+  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实目标 Verblore 服务（${location.origin}）和本机可执行文件 VERBLORE_BIN。${isRemote ? `如新设备尚未安装 VERBLORE_BIN，可先运行一键安装与全局接入：\n${quickCmd}\n` : ''}不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
 
-2. 在本机终端运行以下命令。它会复用有效授权，首次连接时打开浏览器，由我在 Ownmem 登录并点「允许访问」。等待命令完成，不代替我点击，不转发授权链接。若旧配置显式指定了 OWNMEM_ACCESS_FILE，先说明冲突并在本项目接入时移除旧引用。不要读取、复制或打印任何凭证。
-"$OWNMEM_BIN" -mcp-login -mcp-client ${platform} ${targetFlagStr}
+2. 在本机终端运行以下命令。它会复用有效授权，首次连接时打开浏览器，由我在 Verblore 登录并点「允许访问」。等待命令完成，不代替我点击，不转发授权链接。若旧配置显式指定了 VERBLORE_ACCESS_FILE，先说明冲突并在本项目接入时移除旧引用。不要读取、复制或打印任何凭证。
+"$VERBLORE_BIN" -mcp-login -mcp-client ${platform} ${targetFlagStr}
 
-3. 授权成功后，向当前项目合并以下 stdio 配置。将 OWNMEM_BIN 替换为实际绝对路径，按配置格式转义。若已有可用的相同转发器，请复用它。不要同时启用两套连接。
+3. 授权成功后，向当前项目合并以下 stdio 配置。将 VERBLORE_BIN 替换为实际绝对路径，按配置格式转义。若已有可用的相同转发器，请复用它。不要同时启用两套连接。
 ${config}
 
-4. 开启当前工作区的自动记忆。PROJECT 首次绑定时使用我指定的项目名，未指定时用项目目录名。${isRemote ? '云端服务在首次写入（Stop Hook 或 memory_save）时会自动创建项目并持久化工作区绑定（默认开启召回），无需全量上传历史会话；如需按项目补传已有历史会话，可手动执行：\n' + syncCmd : '下列命令保留原有项目名和别名，并回读 recall、capture、extract 三个开关。项目归属冲突时先确认。\n"$OWNMEM_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT" -keep-binding'}
+4. 开启当前工作区的自动记忆。PROJECT 首次绑定时使用我指定的项目名，未指定时用项目目录名。${isRemote ? '云端服务在首次写入（Stop Hook 或 memory_save）时会自动创建项目并持久化工作区绑定（默认开启召回），无需全量上传历史会话；如需按项目补传已有历史会话，可手动执行：\n' + syncCmd : '下列命令保留原有项目名和别名，并回读 recall、capture、extract 三个开关。项目归属冲突时先确认。\n"$VERBLORE_BIN" -data "$DATA" -workspace "$ROOT" -bind-project "$PROJECT" -keep-binding'}
 
-5. 只向当前项目的 ${client.file} 合并以下 JSON。将命令中的 OWNMEM_BIN 和 ROOT 替换为经过 shell 安全转义的实际绝对路径。保留其他 Hook，相同项不重复添加，同名命令冲突时先确认。
+5. 只向当前项目的 ${client.file} 合并以下 JSON。将命令中的 VERBLORE_BIN 和 ROOT 替换为经过 shell 安全转义的实际绝对路径。保留其他 Hook，相同项不重复添加，同名命令冲突时先确认。
 ${JSON.stringify(template)}
 
-6. 只信任并启用本项目这三条 Ownmem Hook，重新加载工作区。${client.review}不要全部信任或绕过审核。若需我在界面操作，请给出具体入口和待确认命令。
+6. 只信任并启用本项目这三条 Verblore Hook，重新加载工作区。${client.review}不要全部信任或绕过审核。若需我在界面操作，请给出具体入口和待确认命令。
 
 7. 验收。核实 SessionStart 启动召回、${client.promptEvent} 按需语义召回、Stop 每轮结束后自动异步采集${isRemote ? '并直推云端（不扫历史、无常驻进程）' : ''}。检查「记忆库设置 → 自动记忆」中的健康度、事件时间与新增或更新条数。没有新事件或只显示跳过时，标记入库待验证。分别报告 MCP 连接、Hook 生效、采集入库和自动整理的验证结果。
 
@@ -101,8 +101,8 @@ function quickstart(client) {
   const extra = isRemote ? '' : ' --workspace /你的项目绝对路径';
   const oneLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}${extra}`;
   const bothLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client all${extra}`;
-  const backfill = `ownmem -sync -sync-once -mcp-client ${platform} ${isRemote ? `-server ${location.origin}` : `-port ${location.port || '17836'}`} -workspace /你的项目绝对路径`;
-  return `# 1) 在新电脑终端粘贴执行（自动下载 ownmem、浏览器授权并配置全局 MCP 与 Stop Hook）
+  const backfill = `verblore -sync -sync-once -mcp-client ${platform} ${isRemote ? `-server ${location.origin}` : `-port ${location.port || '17836'}`} -workspace /你的项目绝对路径`;
+  return `# 1) 在新电脑终端粘贴执行（自动下载 verblore、浏览器授权并配置全局 MCP 与 Stop Hook）
 ${oneLiner}
 
 # 如需同时配置 Codex 与 Antigravity，改用：
@@ -118,8 +118,8 @@ export function setup(client) {
   const instructions = hookClients[name]
     ? localSetup(name)
     : `只接入 MCP 和项目规则，不要每轮调用 memory_save。请使用以下 Streamable HTTP 地址或配置。`;
-  const login = name === 'Codex' ? 'Codex HTTP 配置生效后运行 codex mcp login ownmem。' : '';
-  return `请帮我在当前项目的 ${name} 接入本机 Ownmem 记忆库，服务名为 ownmem。
+  const login = name === 'Codex' ? 'Codex HTTP 配置生效后运行 codex mcp login verblore。' : '';
+  return `请帮我在当前项目的 ${name} 接入本机 Verblore 记忆库，服务名为 verblore。
 
 先检查现有设置。保留其他服务，不覆盖同名但地址不同的服务。若没有项目配置权限，请说明手动配置方式。禁止开放公网端口、修改全局权限、关闭鉴权或把凭证写入对话、配置、Hook 和日志。
 
@@ -199,12 +199,12 @@ export async function connectionDialog(manual = false) {
     $('#connect-hint').textContent = !agent
       ? '粘贴至对话末尾。已接入的 Agent 可直接写入，普通聊天返回的 JSON 可以在「导入」中粘贴。'
       : what === 'quickstart'
-        ? '换新电脑时直接粘贴到终端运行：自动下载 ownmem、浏览器授权并配置全局 MCP 与云端 Stop Hook，只传后续新对话、不扫历史。'
+        ? '换新电脑时直接粘贴到终端运行：自动下载 verblore、浏览器授权并配置全局 MCP 与云端 Stop Hook，只传后续新对话、不扫历史。'
         : what === 'setup' && hookClients[clients[client][0]]
           ? '将指令交给本机 Agent。首次连接只需在浏览器授权，无需提供密钥。启用 Hook 后，每轮结束会自动异步采集当前对话。'
           : what === 'rules'
             ? '合并到当前项目的规则文件。规则中不包含安装步骤或凭证。'
-            : '仅适用于能访问本机的 OAuth 客户端。' + (client === 0 ? '配置生效后运行 codex mcp login ownmem，在浏览器授权。' : '首次连接时在浏览器授权。') + '授权可在设置中撤销。';
+            : '仅适用于能访问本机的 OAuth 客户端。' + (client === 0 ? '配置生效后运行 codex mcp login verblore，在浏览器授权。' : '首次连接时在浏览器授权。') + '授权可在设置中撤销。';
     preview.value = payload;
     preview.scrollTop = 0;
     $('#connect-copy').disabled = !agent && !promptText;
@@ -270,11 +270,11 @@ export function parsePaste(raw) {
     throw Error('无法解析 JSON。请复制完整的 JSON 内容，去掉额外的说明文字。');
   }
   if (
-    (bundle?.ownmemCapture !== 1 && bundle?.supersleepCapture !== 1) ||
+    (bundle?.verbloreCapture !== 1 && bundle?.ownmemCapture !== 1 && bundle?.supersleepCapture !== 1) ||
     !Array.isArray(bundle.records) ||
     !bundle.records.length
   )
-    throw Error('缺少 Ownmem 格式标记或记录列表，请用导出提示词重新生成。');
+    throw Error('缺少 Verblore 格式标记或记录列表，请用导出提示词重新生成。');
   const records = bundle.records.map((row, i) => {
     const fail = (msg) => {
       throw Error(`第 ${i + 1} 条记录${msg}`);
@@ -291,12 +291,12 @@ export function parsePaste(raw) {
     if (Array.from(row.title).length > 240 || Array.from(row.project).length > 60) fail('标题或项目名过长');
     return row;
   });
-  return { ownmemCapture: 1, records };
+  return { verbloreCapture: 1, records };
 }
 
 export function isMemoryPaste(text) {
   const trimmed = text.trimStart();
-  return (trimmed.startsWith('{') || trimmed.startsWith('```')) && /"(?:ownmemCapture|supersleepCapture)"\s*:/.test(trimmed);
+  return (trimmed.startsWith('{') || trimmed.startsWith('```')) && /"(?:verbloreCapture|ownmemCapture|supersleepCapture)"\s*:/.test(trimmed);
 }
 
 export function bindPaste(pastedText) {

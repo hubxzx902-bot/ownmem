@@ -12,7 +12,7 @@ const { resolveIndexLabels } = await import(new URL("okf/index-labels.js", dist)
 const rootDir = path.join(process.cwd(), "wiki");
 const outputMode = "local-wiki";
 assert.equal(process.cwd(),process.env.OPENWIKI_CONFIG_DIR);
-assert.equal(await fs.readFile("lab.flag","utf8"), "ownmem-okf-test");
+assert.equal(await fs.readFile("lab.flag","utf8"), "verblore-okf-test");
 await fs.mkdir(rootDir,{recursive:true,mode:0o700});
 assert.equal(await fs.realpath(rootDir), rootDir);
 const backend = new OpenWikiLocalShellBackend({rootDir,outputMode,docsOnly:true,virtualMode:true});
@@ -56,7 +56,7 @@ for (let i=0;i<labels.length;i++) {
   actions[prev===null?"added":"updated"].push(name);
 }
 await finalizeWikiArtifacts({backend,outputMode,prepared,at:new Date().toISOString(),labels:resolveIndexLabels("zh-CN"),
-                             producerActor:"Ownmem local experiment"});
+                             producerActor:"Verblore local experiment"});
 const check=await validateWikiInternalLinks(backend,outputMode);
 assert.equal(check.issuesFound,0);
 console.log(JSON.stringify({actions,check}));

@@ -1,7 +1,7 @@
 services:
-  ownmem:
+  verblore:
     build: .
-    image: ownmem:local
+    image: verblore:local
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     read_only: true
     tmpfs:

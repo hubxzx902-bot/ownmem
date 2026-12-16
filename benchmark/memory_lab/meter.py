@@ -1,4 +1,4 @@
-"""Count actual loopback model requests by Ownmem, without persisting prompts."""
+"""Count actual loopback model requests by Verblore, without persisting prompts."""
 
 import json
 import tempfile
@@ -37,7 +37,7 @@ def measure():
     data = timl.histories(timl.DATA)
     pool = {"sessions": [s for w in data for s in w["sessions"]], "qa": [q for w in data for q in w["qa"]]}
     chats, ids, cases = timl.fixture(pool)
-    binary = ROOT / "bin/ownmem"
+    binary = ROOT / "bin/verblore"
     contract = json.loads((LAB / "ss-pooled/run.json").read_text())
     assert file_hash(binary) == contract["binary"] and model_digest(PORT) == contract["embedding"]
     reference = json.loads((LAB / "ss-pooled/pooled.json").read_text())

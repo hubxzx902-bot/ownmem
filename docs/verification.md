@@ -8,7 +8,7 @@
 
 ## 2026-12-15 · v2 演进与目录整理验收
 
-在 Mac（Apple M5 / 32 GB）独立临时库与本机隔离 Ollama（端口 `11478`，`qwen3-embedding:0.6b-q8_0`）上验证 v2 架构改造与 `cmd/ownmem` + `internal/ownmem` 目录整理：
+在 Mac（Apple M5 / 32 GB）独立临时库与本机隔离 Ollama（端口 `11478`，`qwen3-embedding:0.6b-q8_0`）上验证 v2 架构改造与 `cmd/verblore` + `internal/verblore` 目录整理：
 
 | 验收项 | 结果 |
 | --- | --- |
@@ -16,7 +16,7 @@
 | 独立中文留出集自动召回（`validation.py --ollama-port 11478`） | `auto_direct` 14/16 → **16/16（100%）**；`auto_paraphrase`（口语改写）0/16 → **14/16（87.5%，P50 48.4 ms / P95 55.8 ms）**；`auto_near` **0/16 误注入**；`auto_unrelated` **0/12 误注入**；`auto_opt_out` **8/8 拦截（0.63 ms）** |
 | 中文开发集混合评测（`make benchmark BENCH_ARGS="--ollama-port 11478"`） | `demo` 7/7（100%）、`challenge` 31/34（91.2%）、`auto_positive` **22/22（100%）**、`auto_opt_out` 8/8、`auto_scope` 2/2、`auto_unrelated` 6/6 |
 | 自动化、Hook 与浏览器回归 | `scripts/check_automation.py`、`scripts/check_ui.cjs`、`scripts/check_mcp_auth.cjs`、`benchmark/hooks.py` 与 `unittest discover -s benchmark` 全部通过 |
-| 部署模板校验 | `compose.yaml`、`deploy/lightsail/compose.yaml` 与 `OWNMEM_DOMAIN=mem.example.com docker compose -f deploy/cloud/compose.yaml` 均通过 `docker compose config --quiet` |
+| 部署模板校验 | `compose.yaml`、`deploy/lightsail/compose.yaml` 与 `VERBLORE_DOMAIN=mem.example.com docker compose -f deploy/cloud/compose.yaml` 均通过 `docker compose config --quiet` |
 | 尚未实机验证项 | 真实 Linux 云服务器容器构建与公网 TLS、真实付费外部 Embedding/Rerank/Chat API 调用、真实云端 ChatGPT/Claude Remote MCP 实机握手、真实浏览器加载升级版 Chrome 扩展抓页注入 |
 
 ---
@@ -46,7 +46,7 @@
 | 来源 | 同一提问重新生成的历史分支不会混入当前分支。Markdown 独立解析角色，保留连续两条助手发言。没有原始时间的文件显示未知 |
 | 检索 | 本机 SQLite FTS5 + Ollama `qwen3-embedding:0.6b-q8_0`。关键词「冲突副本」返回原用户决定，改问「断网时跨端改动如何避免相互覆盖」仍返回同一对话。停用向量服务时仍能检索原文 |
 | 网页 | Playwright 驱动本机 Chrome，覆盖导入、主动保存、标题标签、收藏、按来源筛选、长消息定位、复制、归档、删除和 HTML 转义。检查 320、390、768、834、1110、1440 像素宽度。手机与平板按视口模拟 |
-| Codex | Codex CLI 0.172.0 的 app-server 在临时主目录中发现并调用 `memory_search`、`memory_get`、`memory_save`。检查命中原文和定位链接，重复写入仅产生 1 条记录。项目目录中 `codex mcp get ownmem` 能识别配置 |
+| Codex | Codex CLI 0.172.0 的 app-server 在临时主目录中发现并调用 `memory_search`、`memory_get`、`memory_save`。检查命中原文和定位链接，重复写入仅产生 1 条记录。项目目录中 `codex mcp get verblore` 能识别配置 |
 | 迁移 | 实际构建并运行本地 Docker Compose，重启后仍可检索。从容器导出 SQLite 快照，在新目录用 Mac 原生程序恢复。同版本下列表、6 条详情和两次检索的 9 个响应逐项相同 |
 | 自动化 | `make check`、`go test -race -count=1 -cover ./...`、`docker compose config -q`、浏览器与 Codex 测试通过。9 个 Go 测试，语句覆盖率 69.3% |
 

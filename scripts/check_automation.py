@@ -9,7 +9,7 @@ import time
 import urllib.request as http
 from pathlib import Path
 
-binfile = Path(__file__).resolve().parents[1] / "bin" / "ownmem"
+binfile = Path(__file__).resolve().parents[1] / "bin" / "verblore"
 
 
 def main(temp):
@@ -17,7 +17,7 @@ def main(temp):
     repo = tmp / "project"
     repo.mkdir()
     key_file = tmp / "db" / "auth" / "settings.json"
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp), "OWNMEM_ACCESS_FILE": str(key_file)}
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp), "VERBLORE_ACCESS_FILE": str(key_file)}
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -72,7 +72,7 @@ def main(temp):
         return data["result"]["structuredContent"]
 
     try:
-        assert b"Ownmem" in app.stderr.readline()
+        assert b"Verblore" in app.stderr.readline()
         w = request("/api/automation")["bindings"][0]
         w["extract"] = False
         request("/api/automation", w, "PUT")
@@ -258,5 +258,5 @@ def main(temp):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="ownmem-automation-") as d:
+    with tempfile.TemporaryDirectory(prefix="verblore-automation-") as d:
         main(d)

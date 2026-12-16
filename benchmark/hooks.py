@@ -42,7 +42,7 @@ def replay(binary, folder):
         check=True,
     )
     with service(binary, folder) as app:
-        env["OWNMEM_ACCESS_FILE"] = str(Path(folder) / "auth" / "settings.json")
+        env["VERBLORE_ACCESS_FILE"] = str(Path(folder) / "auth" / "settings.json")
         facts = corpus(app)
         port = app.base.split(":")[-1]
         for client in ("codex", "antigravity"):

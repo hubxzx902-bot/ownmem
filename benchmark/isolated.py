@@ -32,9 +32,9 @@ def file_hash(path):
 def frozen_binary(path=None):
     # A concurrent developer may replace the working binary during a long run.
     with tempfile.TemporaryDirectory(prefix="ss-zh-bin-") as directory:
-        target = Path(directory) / "ownmem"
+        target = Path(directory) / "verblore"
         if path is None:
-            subprocess.run(["go", "build", "-trimpath", "-o", target, "./cmd/ownmem"], check=True, cwd=ROOT)
+            subprocess.run(["go", "build", "-trimpath", "-o", target, "./cmd/verblore"], check=True, cwd=ROOT)
         else:
             shutil.copy(path, target)
         yield target
@@ -52,7 +52,7 @@ def model_digest(port, model=MODEL):
 
 
 def chat(key, title, turns, timestamp=1700000000):
-    """Produce only the fields understood by Ownmem's ChatGPT importer."""
+    """Produce only the fields understood by Verblore's ChatGPT importer."""
     mapping = {}
     for i, (role, text) in enumerate(turns):
         mapping[str(i)] = {

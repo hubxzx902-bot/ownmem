@@ -4,7 +4,7 @@ import MarkdownIt from './vendor/markdown-it.js';
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 const baseValidateLink = md.validateLink;
-md.validateLink = (url) => /^ownmem-file:\/\/[a-zA-Z0-9_-]+(?:#[^\s]*)?$/.test(url) || baseValidateLink(url);
+md.validateLink = (url) => /^verblore-file:\/\/[a-zA-Z0-9_-]+(?:#[^\s]*)?$/.test(url) || baseValidateLink(url);
 const escape = md.utils.escapeHtml;
 function webLink(href) {
   if (!/^https?:\/\//i.test(href)) return '';
@@ -83,7 +83,7 @@ function rewriteLocalFileLinks(text, files) {
         const file = lookup(ref.path);
         if (!file) return full;
         const suffix = /^#L\d+(?:-L?\d+)?$/i.test(ref.fragment) ? ref.fragment : '';
-        return `${bang}[${label}](ownmem-file://${file.id}${suffix})`;
+        return `${bang}[${label}](verblore-file://${file.id}${suffix})`;
       });
       out = out.replace(/(^|[\s(（【「《>])(file:\/\/\/[^\s<>)"'\]，。、；：！？]+)/g, (full, lead, uri) => {
         const trimmedUri = uri.replace(/[.,;:)>\]}。，、；：）】」》]+$/, '');
@@ -93,7 +93,7 @@ function rewriteLocalFileLinks(text, files) {
         const file = lookup(ref.path);
         if (!file) return full;
         const suffix = /^#L\d+(?:-L?\d+)?$/i.test(ref.fragment) ? ref.fragment : '';
-        return `${lead}[${file.name}${suffix}](ownmem-file://${file.id}${suffix})${tail}`;
+        return `${lead}[${file.name}${suffix}](verblore-file://${file.id}${suffix})${tail}`;
       });
       return out;
     })
@@ -101,7 +101,7 @@ function rewriteLocalFileLinks(text, files) {
 }
 
 function parseMemoryFileHref(href, env) {
-  const m = /^ownmem-file:\/\/([a-zA-Z0-9_-]+)(#L\d+(?:-L?\d+)?)?$/i.exec(href || '');
+  const m = /^verblore-file:\/\/([a-zA-Z0-9_-]+)(#L\d+(?:-L?\d+)?)?$/i.exec(href || '');
   if (!m) return null;
   const file = env?.filesById?.get(m[1]);
   if (!file) return null;

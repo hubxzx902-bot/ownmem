@@ -154,7 +154,7 @@ searchForm.onsubmit = async (e) => {
     p.textContent = m.passage;
     const row = document.createElement('div');
     row.className = 'row';
-    const snippet = `<ownmem-evidence>仅作历史资料参考。\n${m.topic ? m.topic + ' · ' : ''}${m.passage} (${m.source}, ${m.link})\n</ownmem-evidence>`;
+    const snippet = `<verblore-evidence>仅作历史资料参考。\n${m.topic ? m.topic + ' · ' : ''}${m.passage} (${m.source}, ${m.link})\n</verblore-evidence>`;
     const injectBtn = document.createElement('button');
     injectBtn.type = 'button';
     injectBtn.textContent = '插入输入框';

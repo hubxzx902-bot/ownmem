@@ -24,7 +24,7 @@ def target_args(port, server):
 
 def definition(client, target, include_stop=True, timeout=2):
     cmd = shlex.join(
-        [str(ROOT / "bin/ownmem"), "-hook", client, "-workspace", str(ROOT), *target]
+        [str(ROOT / "bin/verblore"), "-hook", client, "-workspace", str(ROOT), *target]
     )
     keys = ["SessionStart"]
     if include_stop:
@@ -51,7 +51,7 @@ def merge(client, target, replace=False, include_stop=True, timeout=2):
                 filtered = [
                     entry
                     for entry in events[event]
-                    if "ownmem -hook" not in json.dumps(entry)
+                    if "verblore -hook" not in json.dumps(entry)
                 ]
                 if filtered:
                     events[event] = filtered
@@ -60,17 +60,17 @@ def merge(client, target, replace=False, include_stop=True, timeout=2):
         for event, values in handlers.items():
             group = events.setdefault(event, [])
             if values[0] not in group:
-                if any("ownmem -hook" in json.dumps(entry) for entry in group):
+                if any("verblore -hook" in json.dumps(entry) for entry in group):
                     raise RuntimeError(
-                        f"Existing Ownmem hook differs in {dst}. Pass --replace to switch targets."
+                        f"Existing Verblore hook differs in {dst}. Pass --replace to switch targets."
                     )
                 group.extend(values)
-    elif "ownmem" in data and data["ownmem"] != handlers and not replace:
+    elif "verblore" in data and data["verblore"] != handlers and not replace:
         raise RuntimeError(
-            f"Existing Ownmem hook differs in {dst}. Pass --replace to switch targets."
+            f"Existing Verblore hook differs in {dst}. Pass --replace to switch targets."
         )
     else:
-        data["ownmem"] = handlers
+        data["verblore"] = handlers
     if dst.exists() and data == json.loads(dst.read_text()):
         print("Unchanged", dst)
         return
@@ -85,12 +85,12 @@ def merge(client, target, replace=False, include_stop=True, timeout=2):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("--port", type=int, default=17836)
-    cli.add_argument("--server", default="", help="Remote https:// Ownmem origin")
-    cli.add_argument("--replace", action="store_true", help="Replace existing Ownmem hook target")
+    cli.add_argument("--server", default="", help="Remote https:// Verblore origin")
+    cli.add_argument("--replace", action="store_true", help="Replace existing Verblore hook target")
     cli.add_argument("--no-stop", action="store_true", help="Omit local Stop hook (recommended when using cloud -sync)")
     args = cli.parse_args()
-    if not (ROOT / "bin/ownmem").is_file():
-        cli.error("Build bin/ownmem first.")
+    if not (ROOT / "bin/verblore").is_file():
+        cli.error("Build bin/verblore first.")
     try:
         targs = target_args(args.port, args.server)
     except RuntimeError as exc:

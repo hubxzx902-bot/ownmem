@@ -9,15 +9,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-const binary = path.resolve(process.env.OWNMEM_UI_BINARY || './bin/ownmem');
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ownmem-consent-')));
+const binary = path.resolve(process.env.VERBLORE_UI_BINARY || './bin/verblore');
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'verblore-consent-')));
 const db = path.join(tmp, 'db');
 const env = { HOME: tmp, XDG_CONFIG_HOME: tmp, PATH: process.env.PATH, CODEX_HOME: tmp };
 const opts = { cwd: tmp, env, timeout: 15000 };
 const account = { email: 'owner@example.org', password: 'isolated-password' };
 const loginArgs = (port, client) => ['-mcp-login', '-no-browser', '-mcp-client', client, '-port', port];
 const keyPath = (port, client) => path.join(tmp, ...(process.platform === 'darwin' ? ['Library', 'Application Support'] : []),
-  'Ownmem', 'mcp', port, client, 'settings.json');
+  'Verblore', 'mcp', port, client, 'settings.json');
 
 async function authorize(page, origin, client, name, firstLogin = false) {
   const proc = spawn(binary, loginArgs(new URL(origin).port, client), opts);
@@ -28,7 +28,7 @@ async function authorize(page, origin, client, name, firstLogin = false) {
       output += part.toString();
       const link = output.split('\n').find((line) => line.startsWith(origin + '/api/auth/authorize?'));
       if (!link || !output.endsWith('\n')) continue;
-      assert(!/code_verifier|sk-ownmem-|access_token|refresh_token/.test(output));
+      assert(!/code_verifier|sk-verblore-|access_token|refresh_token/.test(output));
       const callback = new URL(link).searchParams.get('redirect_uri');
       assert(callback.startsWith('http://127.0.0.1:'));
       const callbackRequest = page.waitForRequest((r) => r.url().startsWith(callback + '?'));
@@ -44,13 +44,13 @@ async function authorize(page, origin, client, name, firstLogin = false) {
       await page.locator(name ? '#allow' : '#deny').click();
       const request = await callbackRequest;
       const headers = await request.allHeaders();
-      assert(!(headers.cookie || '').includes('ownmem_session='), 'API cookie sent to the client');
+      assert(!(headers.cookie || '').includes('verblore_session='), 'API cookie sent to the client');
       assert(!headers.referer && !headers.authorization);
       const params = new URL(request.url()).searchParams;
       assert.equal(params.has('code'), !!name);
       assert.equal(params.has('error'), !name);
       assert(!params.has('access_token') && !params.has('refresh_token'));
-      await page.getByText(name ? '已连接 Ownmem' : '已取消 MCP 授权', { exact: false }).waitFor();
+      await page.getByText(name ? '已连接 Verblore' : '已取消 MCP 授权', { exact: false }).waitFor();
       const [rc] = await exit;
       assert.equal(rc, name ? 0 : 1);
       return;
@@ -65,7 +65,7 @@ function tools(port, client, allowed) {
   const input = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n';
   const result = spawnSync(binary, ['-mcp-stdio', '-mcp-client', client, '-port', port],
     { ...opts, input, encoding: 'utf8' });
-  assert(!/sk-ownmem-/.test(result.stdout + result.stderr));
+  assert(!/sk-verblore-/.test(result.stdout + result.stderr));
   if (allowed) {
     assert.equal(result.status, 0);
     assert.equal(JSON.parse(result.stdout).result.tools.length, 4);
@@ -107,7 +107,7 @@ async function exercise(page, port) {
     const response = await page.request.get(origin + '/api/auth/grants');
     assert(response.ok());
     const text = await response.text();
-    assert(!/sha256|sk-ownmem-|access_token|refresh_token|client_id/.test(text));
+    assert(!/sha256|sk-verblore-|access_token|refresh_token|client_id/.test(text));
     return JSON.parse(text);
   };
   await authorize(page, origin, 'codex', '', true);
@@ -129,7 +129,7 @@ async function exercise(page, port) {
   assert(recall('sample-granted').hookSpecificOutput.additionalContext.includes('本机存储方案'));
   const updated = JSON.parse(fs.readFileSync(cached));
   assert(updated.refresh_token !== key.refresh_token && updated.access_token !== key.access_token);
-  assert(!fs.readFileSync(path.join(db, 'auth/grants.json'), 'utf8').includes('sk-ownmem-'));
+  assert(!fs.readFileSync(path.join(db, 'auth/grants.json'), 'utf8').includes('sk-verblore-'));
   assert((await grants()).every((x) => x.last_used && x.expires > x.last_used));
   console.log('Verified local login, rejection, callback cookie isolation, two clients, reuse and automatic renewal.');
 
@@ -149,10 +149,10 @@ async function exercise(page, port) {
   await row.waitFor({ state: 'detached' });
   assert.equal((await grants()).length, 1);
   // An old explicit administrator file must not silently bypass revocation.
-  env.OWNMEM_ACCESS_FILE = path.join(db, 'auth/settings.json');
+  env.VERBLORE_ACCESS_FILE = path.join(db, 'auth/settings.json');
   tools(port, 'codex', false);
   assert.deepEqual(recall('sample-revoked'), {});
-  delete env.OWNMEM_ACCESS_FILE;
+  delete env.VERBLORE_ACCESS_FILE;
   tools(port, 'antigravity', true);
   await page.locator('#logout').click();
   await page.locator('#email').waitFor();
@@ -169,7 +169,7 @@ async function exercise(page, port) {
   let browser;
   try {
     const [ready] = await once(app.stderr, 'data');
-    assert(ready.toString().includes('Ownmem'));
+    assert(ready.toString().includes('Verblore'));
     browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'chrome' });
     const page = await browser.newPage({ viewport: { width: 320, height: 730 } });
     page.setDefaultTimeout(6000);

@@ -19,7 +19,7 @@
 | --- | --- |
 | `configure_hooks.py` | 安全合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`（不触碰全局客户端配置） |
 | `demo.command` | Mac 一键启动体验脚本（优先打开已有体验库，否则在 `.local/demo/` 导入合成样例） |
-| `extract.swift` | macOS 可选 Vision OCR 与 PDFKit 文字提取源码（`make build` 自动编译至 `bin/ownmem-extract`） |
+| `extract.swift` | macOS 可选 Vision OCR 与 PDFKit 文字提取源码（`make build` 自动编译至 `bin/verblore-extract`） |
 | `save_text.py` / `save-clipboard.command` | Mac 命令行与双击剪贴板快速保存脚本 |
 | `make_sample.py` | 生成合成测试会话样例 |
 | `reranker/` | Apple Silicon MLX `Qwen3-Reranker-0.6B` 准备脚本与 HTTP 边车（详见 [docs/reranker.md](../docs/reranker.md)） |

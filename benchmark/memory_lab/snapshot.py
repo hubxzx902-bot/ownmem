@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 snapshot = json.loads(Path(sys.argv[1]).read_text())
-mcp = FastMCP("Ownmem evidence snapshot")
+mcp = FastMCP("Verblore evidence snapshot")
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
