@@ -867,6 +867,51 @@ kbd {
   background: var(--active-bg);
 }
 
+.entry.dragging {
+  opacity: 0.42;
+}
+
+.entry[draggable='true'] {
+  -webkit-user-drag: element;
+}
+
+#sidebar.drag-active .project-list .nav-item,
+#sidebar.drag-active [data-action='page'][data-key='archive'] {
+  outline: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
+  outline-offset: -1px;
+}
+
+#sidebar .nav-item.drop-target {
+  background: color-mix(in srgb, var(--accent, var(--ink)) 14%, var(--surface));
+  color: var(--ink);
+  outline: 1.5px solid var(--accent, var(--ink));
+  outline-offset: -1px;
+  font-weight: 600;
+}
+
+#sidebar .nav-item.drop-target small {
+  color: var(--accent, var(--ink));
+  font-weight: 600;
+}
+
+.drag-ghost {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  max-width: 240px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}
+
 .entry-ops {
   position: absolute;
   top: 7px;

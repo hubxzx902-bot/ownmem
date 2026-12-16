@@ -933,6 +933,14 @@ async function test(url,keyFile) {
     await p.locator('#notice').filter({ hasText: '已迁移 2 条记忆到「MovedDest」' }).waitFor();
     await p.locator('#groups [data-action=project]').filter({ hasText: 'MovedDest' }).click();
     await p.locator('.entry').nth(1).waitFor();
+    // Drag a memory row onto a sidebar project folder to migrate it, then undo via toast.
+    const dragSource = p.locator('.entry').filter({ hasText: '快捷归档验证条目' }).first();
+    const dragTarget = p.locator('#groups [data-action=project]').filter({ hasText: 'Verblore' }).first();
+    await dragSource.dragTo(dragTarget);
+    await p.locator('#notice').filter({ hasText: '已迁移到「Verblore」' }).waitFor();
+    await dragSource.waitFor({ state: 'detached' });
+    await p.locator('#notice .notice-undo').click();
+    await p.locator('.entry').filter({ hasText: '快捷归档验证条目' }).waitFor();
     await p.locator('[data-action=batch-toggle]').click();
     await p.locator('[data-action=batch-select-all]').click();
     await p.locator('[data-action=batch-delete]').click();

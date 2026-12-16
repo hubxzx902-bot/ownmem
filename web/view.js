@@ -55,6 +55,7 @@ export const st = {
   batchMode: false,
   selectedIds: new Set(),
   menuId: '',
+  dragging: null,
 };
 let noticeTimer;
 const sessions = typeof BroadcastChannel === 'function' ? new BroadcastChannel('verblore-session') : null;
@@ -520,7 +521,7 @@ export function drawList() {
           !h.archived && h.retention === 'ephemeral' && !matchLabel
             ? `<small class="ephemeral-tag" title="${esc(h.retention_reason || '一次性低价值对话，满 3 天未回看将自动归档')}">一次性</small>`
             : '';
-        return `<div data-action="open" data-id="${h.id}" role="button" tabindex="0" class="entry ${selected ? 'selected' : ''} ${st.batchMode ? 'batch-mode' : ''} ${checked ? 'batch-checked' : ''} ${menuOpen ? 'menu-open' : ''}" aria-current="${selected}">
+        return `<div data-action="open" data-id="${h.id}" role="button" tabindex="0" draggable="true" class="entry ${selected ? 'selected' : ''} ${st.batchMode ? 'batch-mode' : ''} ${checked ? 'batch-checked' : ''} ${menuOpen ? 'menu-open' : ''}" aria-current="${selected}">
     ${st.batchMode ? `<span class="entry-check ${checked ? 'checked' : ''}" aria-hidden="true">${checked ? ico('Check', 12) : ''}</span>` : ''}
     <div class="entry-body">
       <span class="meta">${sourceIcon(h.source)} <span class="clip">${esc(h.source)}</span>${h.favorite ? `<span class="gold">${ico('Star', 13)}</span>` : ''}${h.auto_archived ? `<span class="auto-badge" title="${esc(h.retention_reason || '系统自动归档')}">自动归档</span>` : ''}<time title="${esc('原始时间 ' + precise(h.at) + ' · 保存于 ' + precise(h.saved))}">${!f.q && f.sort === 'saved' ? '保存于 ' + shortDate(h.saved) : h.at ? shortDate(h.at) : '时间未知'}</time></span>

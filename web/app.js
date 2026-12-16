@@ -691,6 +691,139 @@ document.addEventListener('click', (ev) => {
 });
 $('#entries').addEventListener('scroll', closeEntryMenu, { passive: true });
 window.addEventListener('resize', closeEntryMenu);
+const DRAG_MIME = 'application/x-verblore-memories';
+function clearDragState() {
+  st.dragging = null;
+  $('#sidebar')?.classList.remove('drag-active');
+  document.querySelectorAll('.entry.dragging').forEach((el) => el.classList.remove('dragging'));
+  document.querySelectorAll('#sidebar .drop-target').forEach((el) => el.classList.remove('drop-target'));
+}
+async function moveMemoriesByDrag(ids, targetProject, fromProject = '') {
+  if (!ids.length || !targetProject) return;
+  if (ids.length === 1) {
+    const id = ids[0];
+    if (fromProject && fromProject === targetProject) return;
+    await api('memories/' + encodeURIComponent(id), 'PATCH', { project: targetProject });
+    const movedOutActive = id === st.active && st.filter.project && st.filter.project !== targetProject;
+    await afterChange(movedOutActive ? null : st.active || null);
+    notify(`已迁移到「${targetProject}」`, fromProject ? {
+      label: '撤销',
+      onClick: async () => {
+        await api('memories/' + encodeURIComponent(id), 'PATCH', { project: fromProject });
+        await afterChange(st.active || null);
+        notify(`已迁回「${fromProject}」`);
+      },
+    } : null);
+    return;
+  }
+  const res = await api('memories/batch', 'POST', { action: 'move', ids, project: targetProject });
+  st.batchMode = false;
+  st.selectedIds.clear();
+  const movedOutActive = st.active && ids.includes(st.active) && st.filter.project && st.filter.project !== targetProject;
+  await afterChange(movedOutActive ? null : st.active || null);
+  notify(res.affected ? `已迁移 ${res.affected} 条记忆到「${targetProject}」` : `所选记忆已在「${targetProject}」`);
+}
+async function archiveMemoriesByDrag(ids) {
+  if (!ids.length || st.filter.view === 'archive') return;
+  if (ids.length === 1) {
+    return quickArchiveMemory(ids[0]);
+  }
+  const res = await api('memories/batch', 'POST', { action: 'archive', ids });
+  st.batchMode = false;
+  st.selectedIds.clear();
+  const keepId = st.active && !ids.includes(st.active) ? st.active : null;
+  await afterChange(keepId);
+  notify(`已批量归档 ${res.affected} 条记忆`);
+}
+$('#entries').addEventListener('dragstart', (ev) => {
+  if (ev.target.closest('button')) {
+    ev.preventDefault();
+    return;
+  }
+  const row = ev.target.closest('.entry[data-id]');
+  if (!row || !ev.dataTransfer) return;
+  const id = row.dataset.id;
+  const hit = st.hits.find((x) => x.id === id);
+  if (!hit) return;
+  closeEntryMenu();
+  const ids = st.batchMode && st.selectedIds.has(id) ? [...st.selectedIds] : [id];
+  st.dragging = { ids, fromProject: ids.length === 1 ? hit.project || '未分类' : '' };
+  ev.dataTransfer.effectAllowed = 'move';
+  ev.dataTransfer.setData(DRAG_MIME, JSON.stringify(ids));
+  ev.dataTransfer.setData('text/plain', ids.length > 1 ? `迁移 ${ids.length} 条记忆` : hit.title || id);
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost';
+  ghost.textContent = ids.length > 1 ? `迁移 ${ids.length} 条记忆` : (hit.title || '迁移记忆').slice(0, 28);
+  document.body.appendChild(ghost);
+  ev.dataTransfer.setDragImage(ghost, 14, 14);
+  requestAnimationFrame(() => ghost.remove());
+  for (const dragId of ids) {
+    document.querySelector(`.entry[data-id="${CSS.escape(dragId)}"]`)?.classList.add('dragging');
+  }
+  $('#sidebar')?.classList.add('drag-active');
+});
+document.addEventListener('dragend', clearDragState);
+const sidebar = $('#sidebar');
+if (sidebar) {
+  const dropZoneFor = (el) => {
+    const proj = el?.closest?.('[data-action="project"][data-key]');
+    if (proj) return { el: proj, kind: 'project', key: proj.dataset.key };
+    const arch = el?.closest?.('[data-action="page"][data-key="archive"]');
+    if (arch && st.filter.view !== 'archive') return { el: arch, kind: 'archive', key: 'archive' };
+    return null;
+  };
+  const canAcceptDrop = (ev, zone) => {
+    if (!zone) return false;
+    const hasPayload = Boolean(st.dragging) || Boolean(ev.dataTransfer?.types?.includes(DRAG_MIME));
+    if (!hasPayload) return false;
+    if (zone.kind === 'project' && st.dragging?.ids?.length === 1 && st.dragging.fromProject === zone.key) {
+      return false;
+    }
+    return true;
+  };
+  sidebar.addEventListener('dragover', (ev) => {
+    const zone = dropZoneFor(ev.target);
+    if (!canAcceptDrop(ev, zone)) {
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+      sidebar.querySelectorAll('.drop-target').forEach((el) => {
+        if (!zone || el !== zone.el) el.classList.remove('drop-target');
+      });
+      return;
+    }
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    sidebar.querySelectorAll('.drop-target').forEach((el) => {
+      if (el !== zone.el) el.classList.remove('drop-target');
+    });
+    zone.el.classList.add('drop-target');
+  });
+  sidebar.addEventListener('dragleave', (ev) => {
+    const zone = dropZoneFor(ev.target);
+    if (zone && !zone.el.contains(ev.relatedTarget)) {
+      zone.el.classList.remove('drop-target');
+    }
+  });
+  sidebar.addEventListener('drop', (ev) => {
+    const zone = dropZoneFor(ev.target);
+    if (!canAcceptDrop(ev, zone)) return;
+    ev.preventDefault();
+    let ids = st.dragging?.ids || [];
+    const fromProject = st.dragging?.fromProject || '';
+    if (!ids.length) {
+      try {
+        const parsed = JSON.parse(ev.dataTransfer?.getData(DRAG_MIME) || '[]');
+        if (Array.isArray(parsed)) ids = parsed.filter((x) => typeof x === 'string' && x);
+      } catch {
+        ids = [];
+      }
+    }
+    clearDragState();
+    if (!ids.length) return;
+    const task =
+      zone.kind === 'archive' ? archiveMemoriesByDrag(ids) : moveMemoriesByDrag(ids, zone.key, fromProject);
+    task.catch((e) => notify(e.message));
+  });
+}
 document.addEventListener('input', (ev) => {
   if (ev.target?.id === 'entity-search') {
     st.entityQuery = ev.target.value.trim();
