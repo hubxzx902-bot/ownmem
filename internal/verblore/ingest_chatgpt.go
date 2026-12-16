@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,9 +36,10 @@ type Capture struct {
 	Tags            []string  `json:"tags,omitempty"`
 	Kind            string    `json:"kind,omitempty" jsonschema:"开发、研究或日常"`
 	Source          string    `json:"source,omitempty" jsonschema:"原始资料的平台。默认按连接客户端识别。可传 ChatGPT Codex Gemini Antigravity DeepSeek NotebookLM Claude 网页 文档 等"`
-	URL             string    `json:"url,omitempty"`
-	SessionID       string    `json:"session_id,omitempty"`
-	Messages        []Message `json:"messages,omitempty"`
+	URL               string    `json:"url,omitempty"`
+	SessionID         string    `json:"session_id,omitempty"`
+	ReplacesSessionID string    `json:"replaces_session_id,omitempty"`
+	Messages          []Message `json:"messages,omitempty"`
 }
 
 func (s *Store) capture(in Capture) (Change, error) {
@@ -84,8 +86,18 @@ func (s *Store) capture(in Capture) (Change, error) {
 		if !safeSession.MatchString(in.SessionID) {
 			return result, errors.New("会话标识无效")
 		}
-		if len(in.Messages) == 0 || len(in.Messages) > 500 {
-			return result, errors.New("对话消息数需在 1 到 500 条之间")
+		in.ReplacesSessionID = strings.TrimSpace(in.ReplacesSessionID)
+		if in.ReplacesSessionID != "" && !safeSession.MatchString(in.ReplacesSessionID) {
+			return result, errors.New("被替换的会话标识无效")
+		}
+		maxMessages := 500
+		maxBytes := 1024 * 1024
+		if in.channel == "browser" {
+			maxMessages = 1000
+			maxBytes = 4 * 1024 * 1024
+		}
+		if len(in.Messages) == 0 || len(in.Messages) > maxMessages {
+			return result, errors.New("对话消息数超出允许范围")
 		}
 		cleaned := make([]Message, 0, len(in.Messages))
 		totalBytes := 0
@@ -103,7 +115,7 @@ func (s *Store) capture(in Capture) (Change, error) {
 				continue
 			}
 			totalBytes += len(text)
-			if totalBytes > 1024*1024 {
+			if totalBytes > maxBytes {
 				break
 			}
 			if msg.At != "" {
@@ -142,6 +154,41 @@ func (s *Store) capture(in Capture) (Change, error) {
 			revision: float64(time.Now().UTC().UnixMicro()) / 1e6,
 		}
 		err = s.transact(func(tx *sql.Tx) error {
+			var gone bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM removed WHERE id=?)", m.ID).Scan(&gone); err != nil {
+				return err
+			}
+			if gone {
+				result.Removed++
+				return nil
+			}
+			var folded []Memory
+			if in.channel == "browser" {
+				existing, existErr := readMemory(tx, m.ID)
+				hasExisting := existErr == nil
+				if existErr != nil && !errors.Is(existErr, sql.ErrNoRows) {
+					return existErr
+				}
+				changed := true
+				if hasExisting {
+					var merged []Message
+					merged, changed = mergeBrowserMessages(existing.Messages, m.Messages)
+					m.Messages = merged
+					if len(m.Messages) > maxMessages {
+						m.Messages = m.Messages[len(m.Messages)-maxMessages:]
+					}
+				}
+				var foldErr error
+				folded, foldErr = collectBrowserMergeCandidatesTx(tx, &m, in.ReplacesSessionID, maxMessages)
+				if foldErr != nil {
+					return foldErr
+				}
+				if hasExisting && !changed && len(folded) == 0 {
+					result.Skipped++
+					result.ID = m.ID
+					return nil
+				}
+			}
 			if err := saveMemory(tx, &m, &result); err != nil {
 				return err
 			}
@@ -149,7 +196,27 @@ func (s *Store) capture(in Capture) (Change, error) {
 				return nil
 			}
 			result.ID = m.ID
-			if s.autoExtractEnabled() && (result.Added > 0 || result.Updated > 0) && !projectExtractDisabledTx(tx, m.Project) {
+			if len(folded) > 0 {
+				movedInsights, inheritedFav, err := foldBrowserCandidatesTx(tx, &m, folded)
+				if err != nil {
+					return err
+				}
+				result.Merged += len(folded)
+				if inheritedFav && !m.Favorite {
+					if _, err := tx.Exec("UPDATE memories SET favorite=1 WHERE id=?", m.ID); err != nil {
+						return err
+					}
+				}
+				if movedInsights > 0 {
+					if err := reanchor(tx, &m); err != nil {
+						return err
+					}
+					if err := deriveEntities(tx, &m); err != nil {
+						return err
+					}
+				}
+			}
+			if s.autoExtractEnabled() && (result.Added > 0 || result.Updated > 0 || result.Merged > 0) && !projectExtractDisabledTx(tx, m.Project) {
 				if err := deriveRules(tx, m); err != nil {
 					return err
 				}
@@ -409,3 +476,421 @@ const maxJSON = 256 << 20
 var partFile = regexp.MustCompile(`(?i)^conversations?([_-][0-9]+)?\.json$`)
 
 func validateText(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
+
+func normClipSpaces(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")), " ")
+}
+
+func legacyUserTextCore(norm string) (string, bool) {
+	cur := norm
+	changed := false
+	for _, prefix := range []string{"你说 ", "You said ", "you said "} {
+		if strings.HasPrefix(cur, prefix) {
+			cur = strings.TrimSpace(cur[len(prefix):])
+			changed = true
+			break
+		}
+	}
+	if len(cur) >= 3 && len(cur)%2 == 1 && cur[len(cur)/2] == ' ' {
+		half := cur[:len(cur)/2]
+		if half == cur[len(cur)/2+1:] {
+			cur = half
+			changed = true
+		}
+	}
+	return cur, changed
+}
+
+func clipMsgEqual(a, b Message) bool {
+	if a.Role != b.Role {
+		return false
+	}
+	na, nb := normClipSpaces(a.Text), normClipSpaces(b.Text)
+	if na == nb {
+		return true
+	}
+	if a.Role == "user" {
+		ca, caLegacy := legacyUserTextCore(na)
+		cb, cbLegacy := legacyUserTextCore(nb)
+		if (caLegacy || cbLegacy) && ca != "" && ca == cb {
+			return true
+		}
+	}
+	return false
+}
+
+func pickCleanerMessage(existing, incoming Message) Message {
+	chosen := incoming
+	na, nb := normClipSpaces(existing.Text), normClipSpaces(incoming.Text)
+	if existing.Role == "user" && incoming.Role == "user" {
+		_, aLegacy := legacyUserTextCore(na)
+		_, bLegacy := legacyUserTextCore(nb)
+		if bLegacy && !aLegacy {
+			chosen = existing
+		}
+	}
+	if chosen.At == "" && existing.At != "" {
+		chosen.At = existing.At
+	}
+	return chosen
+}
+
+func rawMsgsEqual(a, b []Message) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Role != b[i].Role || a[i].Text != b[i].Text {
+			return false
+		}
+	}
+	return true
+}
+
+func findClipSubslice(haystack, needle []Message) int {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return -1
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		ok := true
+		for j := range needle {
+			if !clipMsgEqual(haystack[i+j], needle[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return i
+		}
+	}
+	return -1
+}
+
+func strongClipOverlap(overlap []Message) bool {
+	if len(overlap) >= 2 {
+		return true
+	}
+	if len(overlap) == 1 {
+		if overlap[0].Role == "assistant" {
+			return true
+		}
+		return utf8.RuneCountInString(normClipSpaces(overlap[0].Text)) >= 12
+	}
+	return false
+}
+
+// clipTailHeadOverlap finds the longest suffix of left matching a prefix of right.
+func clipTailHeadOverlap(left, right []Message) int {
+	maxK := min(len(left), len(right))
+	for k := maxK; k >= 1; k-- {
+		ok := true
+		for i := 0; i < k; i++ {
+			if !clipMsgEqual(left[len(left)-k+i], right[i]) {
+				ok = false
+				break
+			}
+		}
+		if ok && strongClipOverlap(right[:k]) {
+			return k
+		}
+	}
+	return 0
+}
+
+func clipCommonPrefix(a, b []Message) int {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && clipMsgEqual(a[i], b[i]) {
+		i++
+	}
+	return i
+}
+
+func totalMsgRunes(msgs []Message) int {
+	n := 0
+	for _, msg := range msgs {
+		n += utf8.RuneCountInString(msg.Text)
+	}
+	return n
+}
+
+// mergeBrowserMessages reconciles an incoming browser DOM snapshot against the
+// stored messages for the same conversation. It prevents partial lazy-loaded
+// views from overwriting fuller stored history and stitches overlapping scroll
+// windows without losing either end.
+func mergeBrowserMessages(existing, incoming []Message) ([]Message, bool) {
+	if len(existing) == 0 {
+		return incoming, true
+	}
+	if len(incoming) == 0 {
+		return existing, false
+	}
+	if rawMsgsEqual(existing, incoming) {
+		return existing, false
+	}
+	if len(existing) == len(incoming) && clipCommonPrefix(existing, incoming) == len(existing) {
+		out := make([]Message, len(incoming))
+		changed := false
+		for i := range incoming {
+			out[i] = pickCleanerMessage(existing[i], incoming[i])
+			if out[i].Text != existing[i].Text || out[i].Role != existing[i].Role {
+				changed = true
+			}
+		}
+		return out, changed
+	}
+	// Incoming is a contiguous subslice of existing: never downgrade a fuller stored history.
+	if pos := findClipSubslice(existing, incoming); pos >= 0 {
+		out := slices.Clone(existing)
+		changed := false
+		for i := range incoming {
+			picked := pickCleanerMessage(existing[pos+i], incoming[i])
+			if picked.Text != existing[pos+i].Text {
+				out[pos+i] = picked
+				changed = true
+			}
+		}
+		return out, changed
+	}
+	// Existing is a contiguous subslice of incoming: upgrade to the fuller superset.
+	if pos := findClipSubslice(incoming, existing); pos >= 0 {
+		out := slices.Clone(incoming)
+		for i := range existing {
+			out[pos+i] = pickCleanerMessage(existing[i], incoming[pos+i])
+		}
+		return out, true
+	}
+	// Suffix of incoming overlaps prefix of existing (user scrolled UP in a virtualized DOM).
+	if k := clipTailHeadOverlap(incoming, existing); k > 0 {
+		out := make([]Message, 0, len(incoming)+len(existing)-k)
+		out = append(out, incoming[:len(incoming)-k]...)
+		for i := 0; i < k; i++ {
+			out = append(out, pickCleanerMessage(existing[i], incoming[len(incoming)-k+i]))
+		}
+		out = append(out, existing[k:]...)
+		return out, true
+	}
+	// Suffix of existing overlaps prefix of incoming (user scrolled DOWN or continued chatting).
+	if k := clipTailHeadOverlap(existing, incoming); k > 0 {
+		out := make([]Message, 0, len(existing)+len(incoming)-k)
+		out = append(out, existing[:len(existing)-k]...)
+		for i := 0; i < k; i++ {
+			out = append(out, pickCleanerMessage(existing[len(existing)-k+i], incoming[i]))
+		}
+		out = append(out, incoming[k:]...)
+		return out, true
+	}
+	// Shared prefix with regenerated/edited tail: accept updated branch (old stays in versions).
+	if prefix := clipCommonPrefix(existing, incoming); prefix >= 2 || (prefix == 1 && len(incoming) >= len(existing)) {
+		out := slices.Clone(incoming)
+		for i := 0; i < prefix; i++ {
+			out[i] = pickCleanerMessage(existing[i], incoming[i])
+		}
+		return out, true
+	}
+	// Disjoint windows: refuse destructive downgrade to a strictly shorter partial slice.
+	if len(incoming) < len(existing) && totalMsgRunes(incoming) < totalMsgRunes(existing) {
+		return existing, false
+	}
+	return incoming, true
+}
+
+func canMergeBrowserCandidate(cand, target []Message) bool {
+	if len(cand) == 0 || len(target) == 0 {
+		return false
+	}
+	if findClipSubslice(target, cand) >= 0 || findClipSubslice(cand, target) >= 0 {
+		return true
+	}
+	if clipTailHeadOverlap(cand, target) > 0 || clipTailHeadOverlap(target, cand) > 0 {
+		return true
+	}
+	return clipCommonPrefix(cand, target) >= 2
+}
+
+func hasConcreteSessionURL(source, rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	findAfter := func(seg string, offset int) string {
+		for i, p := range parts {
+			if p == seg && i+offset < len(parts) {
+				return parts[i+offset]
+			}
+		}
+		return ""
+	}
+	switch source {
+	case "Gemini":
+		for _, cand := range []string{findAfter("app", 1), findAfter("gem", 2), findAfter("chat", 1), findAfter("c", 1)} {
+			if len(cand) >= 6 {
+				return true
+			}
+		}
+	case "ChatGPT":
+		return len(findAfter("c", 1)) >= 6
+	case "Claude":
+		return len(findAfter("chat", 1)) >= 6
+	case "DeepSeek":
+		return len(findAfter("s", 1)) >= 6
+	}
+	return false
+}
+
+func collectBrowserMergeCandidatesTx(tx *sql.Tx, m *Memory, replacesSessionID string, maxMessages int) ([]Memory, error) {
+	seen := map[string]bool{m.ID: true}
+	var ids []string
+	var explicitID string
+	if replacesSessionID != "" {
+		explicitID = "x_" + digest(m.Source+"\x00"+replacesSessionID)[:32]
+		if !seen[explicitID] {
+			seen[explicitID] = true
+			ids = append(ids, explicitID)
+		}
+	}
+	if hasConcreteSessionURL(m.Source, m.URL) {
+		rows, err := tx.Query(`SELECT id FROM memories WHERE source=? AND channel='browser' AND url=? AND archived=0 AND id<>? AND id LIKE 'x_%' ORDER BY saved ASC`, m.Source, m.URL, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	// Also discover orphaned provisional (*_tmp_*) browser sessions whose URL was
+	// still at the root path (e.g. /app) before upgrading to a concrete chat ID.
+	// These still require strict message-content overlap/subslice before folding.
+	if !strings.Contains(m.File, "_tmp_") && m.Title != "" {
+		rows, err := tx.Query(`SELECT id FROM memories WHERE source=? AND channel='browser' AND archived=0 AND id<>? AND id LIKE 'x_%' AND file LIKE '%\_tmp\_%' ESCAPE '\' AND title=? ORDER BY saved ASC`, m.Source, m.ID, m.Title)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	var folded []Memory
+	for _, id := range ids {
+		cand, err := readMemory(tx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(cand.ID, "x_") || cand.Source != m.Source || cand.Channel != "browser" || cand.Archived {
+			continue
+		}
+		isExplicit := id == explicitID
+		sameConcreteURL := hasConcreteSessionURL(m.Source, m.URL) && cand.URL == m.URL
+		isTempFile := strings.Contains(cand.File, "_tmp_")
+		if !isExplicit && !(sameConcreteURL && isTempFile) && !canMergeBrowserCandidate(cand.Messages, m.Messages) {
+			continue
+		}
+		merged, _ := mergeBrowserMessages(cand.Messages, m.Messages)
+		if len(merged) > maxMessages {
+			merged = merged[len(merged)-maxMessages:]
+		}
+		m.Messages = merged
+		if (m.Project == "" || m.Project == defaultProject) && cand.Project != "" && cand.Project != defaultProject {
+			m.Project = cand.Project
+		}
+		for _, tag := range cand.Tags {
+			if tag != "" && !slices.Contains(m.Tags, tag) && len(m.Tags) < 12 {
+				m.Tags = append(m.Tags, tag)
+			}
+		}
+		if m.At == "" && cand.At != "" {
+			m.At = cand.At
+			m.TimeSource = cand.TimeSource
+		}
+		folded = append(folded, cand)
+	}
+	return folded, nil
+}
+
+func foldBrowserCandidatesTx(tx *sql.Tx, canonical *Memory, folded []Memory) (int, bool, error) {
+	movedInsights := 0
+	inheritedFav := false
+	for _, cand := range folded {
+		if cand.Favorite {
+			inheritedFav = true
+		}
+		type savedEntityLink struct {
+			entity, insight, anchor, origin, state string
+			seq                                    int
+			rankAt                                 int64
+		}
+		var links []savedEntityLink
+		rows, err := tx.Query(`SELECT entity,insight,seq,anchor,origin,state,rank_at FROM entity_links WHERE memory=? AND insight IS NOT NULL`, cand.ID)
+		if err != nil {
+			return movedInsights, inheritedFav, err
+		}
+		for rows.Next() {
+			var l savedEntityLink
+			if err := rows.Scan(&l.entity, &l.insight, &l.seq, &l.anchor, &l.origin, &l.state, &l.rankAt); err != nil {
+				rows.Close()
+				return movedInsights, inheritedFav, err
+			}
+			links = append(links, l)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return movedInsights, inheritedFav, err
+		}
+		if len(links) > 0 {
+			if _, err := tx.Exec(`DELETE FROM entity_links WHERE memory=? AND insight IS NOT NULL`, cand.ID); err != nil {
+				return movedInsights, inheritedFav, err
+			}
+		}
+		res, err := tx.Exec(`UPDATE insights SET memory=?, valid=0 WHERE memory=?`, canonical.ID, cand.ID)
+		if err != nil {
+			return movedInsights, inheritedFav, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			movedInsights += int(n)
+		}
+		for _, l := range links {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO entity_links(entity,memory,insight,seq,anchor,origin,state,rank_at) VALUES(?,?,?,?,?,?,?,?)`,
+				l.entity, canonical.ID, l.insight, l.seq, l.anchor, l.origin, l.state, l.rankAt); err != nil {
+				return movedInsights, inheritedFav, err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE OR IGNORE memory_files SET memory=? WHERE memory=?`, canonical.ID, cand.ID); err != nil {
+			return movedInsights, inheritedFav, err
+		}
+		if _, err := tx.Exec(`DELETE FROM memories WHERE id=?`, cand.ID); err != nil {
+			return movedInsights, inheritedFav, err
+		}
+	}
+	return movedInsights, inheritedFav, nil
+}

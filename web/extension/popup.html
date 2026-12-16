@@ -21,6 +21,8 @@ summary{cursor:pointer;font-size:12px;color:var(--sub)}
 .auto-box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px}
 .check{display:flex;align-items:center;gap:7px;font-size:12.5px;margin:4px 0;cursor:pointer}
 .sync-meta{font-size:11.5px;color:var(--sub);margin:6px 0 0}
+.btn-row{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:7px}
+.btn-row button{margin-top:0;font-size:12px;padding:7px 6px}
 .hit{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;margin-top:8px}
 .hit strong{display:block;font-size:12.5px}
 .hit small{color:var(--sub);font-size:11.5px}
@@ -44,8 +46,11 @@ summary{cursor:pointer;font-size:12px;color:var(--sub)}
 </div>
 <div class="tabs"><button type="button" data-tab="capture" aria-pressed="true">采集保存</button><button type="button" data-tab="recall" aria-pressed="false">快捷召回</button></div>
 <section data-pane="capture">
-<button type="button" id="capture-tab">一键抓取当前 AI 对话</button>
-<p>支持 Gemini、ChatGPT、Claude、DeepSeek 网页对话，或手动粘贴：</p>
+<div class="btn-row">
+<button type="button" id="capture-tab">抓取当前对话</button>
+<button type="button" id="capture-full" class="ghost">拉全历史并同步</button>
+</div>
+<p>长对话可点「拉全历史并同步」自动向上翻页并合并（支持 Gemini、ChatGPT、Claude、DeepSeek），或手动粘贴：</p>
 <form id="save-form">
 <select name="source" aria-label="来源"><option>网页</option><option>Gemini</option><option>ChatGPT</option><option>Codex</option><option>DeepSeek</option><option>Antigravity</option><option>NotebookLM</option><option>Claude</option><option>其他</option></select>
 <input name="project" id="project" placeholder="项目（可选）" maxlength="60">

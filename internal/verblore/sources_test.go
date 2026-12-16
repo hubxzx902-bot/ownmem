@@ -533,3 +533,226 @@ func TestMixedFolderClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserClipSlidingWindowMerge(t *testing.T) {
+	s := testStore(t, nil)
+	clip := func(in Capture) Change {
+		t.Helper()
+		in.channel = "browser"
+		res, err := s.capture(in)
+		if err != nil {
+			t.Fatalf("capture failed: %v", err)
+		}
+		return res
+	}
+
+	// 1. Initial partial sync (tail window of a long Gemini chat, including legacy "你说 ... 重复" user prompt).
+	tailRes := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_house_001",
+		Title:     "中国房价走势",
+		URL:       "https://gemini.google.com/app/house_001",
+		Messages: []Message{
+			{Role: "user", Text: "你说 五年后呢 五年后呢"},
+			{Role: "assistant", Text: "五年后核心城市和三四线城市的分化会更明显。"},
+			{Role: "user", Text: "租售比会怎么变化？"},
+			{Role: "assistant", Text: "一线核心地段的租售比会逐步向无风险利率靠拢。"},
+		},
+	})
+	if tailRes.Added != 1 {
+		t.Fatalf("expected initial tail added, got %+v", tailRes)
+	}
+
+	// 2. Scroll UP in virtualized DOM: sends earlier window overlapping on turn 3-4, with clean user text.
+	upRes := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_house_001",
+		Title:     "中国房价走势",
+		URL:       "https://gemini.google.com/app/house_001",
+		Messages: []Message{
+			{Role: "user", Text: "我们来聊一聊关于中国房价的问题"},
+			{Role: "assistant", Text: "可以从人口结构、居民杠杆和城市分化三个角度看。"},
+			{Role: "user", Text: "五年后呢"},
+			{Role: "assistant", Text: "五年后核心城市和三四线城市的分化会更明显。"},
+		},
+	})
+	if upRes.Updated != 1 || upRes.ID != tailRes.ID {
+		t.Fatalf("expected overlap merge update on same ID, got %+v", upRes)
+	}
+	merged, err := readMemory(s.db, tailRes.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(merged.Messages) != 6 {
+		t.Fatalf("expected 6 stitched messages, got %d: %+v", len(merged.Messages), merged.Messages)
+	}
+	if merged.Messages[0].Text != "我们来聊一聊关于中国房价的问题" || merged.Messages[2].Text != "五年后呢" || merged.Messages[4].Text != "租售比会怎么变化？" {
+		t.Fatalf("unexpected stitched order or dirty text: %+v", merged.Messages)
+	}
+
+	// 3. Re-opening the same chat later only loads the bottom 2 turns: must NOT downgrade stored 6-turn history.
+	subRes := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_house_001",
+		Title:     "中国房价走势",
+		URL:       "https://gemini.google.com/app/house_001",
+		Messages: []Message{
+			{Role: "user", Text: "租售比会怎么变化？"},
+			{Role: "assistant", Text: "一线核心地段的租售比会逐步向无风险利率靠拢。"},
+		},
+	})
+	if subRes.Skipped != 1 || subRes.Updated != 0 {
+		t.Fatalf("expected partial subslice skipped without downgrade, got %+v", subRes)
+	}
+	afterSub, err := readMemory(s.db, tailRes.ID)
+	if err != nil || len(afterSub.Messages) != 6 {
+		t.Fatalf("expected 6 messages preserved after partial reopen, got len=%d err=%v", len(afterSub.Messages), err)
+	}
+
+	// 4. Scroll DOWN + new turn in virtualized DOM: overlaps tail and appends new turn cleanly.
+	downRes := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_house_001",
+		Title:     "中国房价走势",
+		URL:       "https://gemini.google.com/app/house_001",
+		Messages: []Message{
+			{Role: "user", Text: "租售比会怎么变化？"},
+			{Role: "assistant", Text: "一线核心地段的租售比会逐步向无风险利率靠拢。"},
+			{Role: "user", Text: "那改善型住房还有支撑吗？"},
+			{Role: "assistant", Text: "核心学区和次新改善盘仍具备结构性需求。"},
+		},
+	})
+	if downRes.Updated != 1 {
+		t.Fatalf("expected tail-head merge update, got %+v", downRes)
+	}
+	afterDown, err := readMemory(s.db, tailRes.ID)
+	if err != nil || len(afterDown.Messages) != 8 {
+		t.Fatalf("expected 8 stitched messages, got len=%d err=%v", len(afterDown.Messages), err)
+	}
+
+	// 5. Provisional tmp ID -> concrete ID upgrade via replaces_session_id migrates project & confirmed insights.
+	tmpRes := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_tmp_abc999",
+		Project:   "房产研究",
+		Title:     "一线城市租金回报",
+		URL:       "https://gemini.google.com/app",
+		Messages: []Message{
+			{Role: "user", Text: "一线城市租金回报率目前大概多少？"},
+			{Role: "assistant", Text: "多数板块在 1.5% 到 2.2% 之间。"},
+		},
+	})
+	if tmpRes.Added != 1 {
+		t.Fatalf("expected tmp session added, got %+v", tmpRes)
+	}
+	ins, err := s.addInsight(tmpRes.ID, InsightInput{
+		Start: 0, End: 1, Type: "fact", Topic: "租金回报率",
+		Statement: "一线城市租金回报率大多在 1.5%～2.2%", Status: "confirmed",
+	}, "explicit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	promoted := clip(Capture{
+		Source:            "Gemini",
+		SessionID:         "gemini_real777888",
+		ReplacesSessionID: "gemini_tmp_abc999",
+		Title:             "一线城市租金回报",
+		URL:               "https://gemini.google.com/app/real777888",
+		Messages: []Message{
+			{Role: "user", Text: "先聊聊宏观利率背景。"},
+			{Role: "assistant", Text: "十年期国债收益率已回落至低位。"},
+			{Role: "user", Text: "一线城市租金回报率目前大概多少？"},
+			{Role: "assistant", Text: "多数板块在 1.5% 到 2.2% 之间。"},
+		},
+	})
+	if promoted.Merged != 1 || promoted.ID == tmpRes.ID {
+		t.Fatalf("expected provisional session folded into canonical ID, got %+v", promoted)
+	}
+	if _, err := readMemory(s.db, tmpRes.ID); err == nil {
+		t.Fatalf("expected superseded tmp record %s to be deleted", tmpRes.ID)
+	}
+	canonical, err := readMemory(s.db, promoted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonical.Project != "房产研究" || len(canonical.Messages) != 4 {
+		t.Fatalf("expected inherited project and 4 messages, got project=%q len=%d", canonical.Project, len(canonical.Messages))
+	}
+	var insMem string
+	var insStart, insEnd int
+	var insValid bool
+	if err := s.db.QueryRow("SELECT memory,start_seq,end_seq,valid FROM insights WHERE id=?", ins).Scan(&insMem, &insStart, &insEnd, &insValid); err != nil {
+		t.Fatal(err)
+	}
+	if insMem != promoted.ID || insStart != 2 || insEnd != 3 || !insValid {
+		t.Fatalf("expected migrated & re-anchored insight on seq 2..3 valid=true, got mem=%s seq=%d..%d valid=%v", insMem, insStart, insEnd, insValid)
+	}
+
+	// 6. Legacy orphaned *_tmp_* splits self-heal on canonical full sync, while unrelated same-title tmp and manual m_ clips stay untouched.
+	orphanA := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_tmp_split_a",
+		Title:     "宏观周期观察",
+		URL:       "https://gemini.google.com/app",
+		Messages: []Message{
+			{Role: "user", Text: "你说 五年后呢 五年后呢"},
+			{Role: "assistant", Text: "五年后主要看科技产业升级和内需恢复。"},
+		},
+	})
+	orphanB := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_tmp_split_b",
+		Title:     "宏观周期观察",
+		URL:       "https://gemini.google.com/app/macro_998877",
+		Messages: []Message{
+			{Role: "user", Text: "你说 我们来聊一聊宏观周期 我们来聊一聊宏观周期"},
+			{Role: "assistant", Text: "可以从库存周期、产能周期和信用周期切入。"},
+		},
+	})
+	unrelatedSameTitle := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_tmp_unrelated",
+		Title:     "宏观周期观察",
+		URL:       "https://gemini.google.com/app",
+		Messages: []Message{
+			{Role: "user", Text: "这是另一场完全无关的讨论"},
+			{Role: "assistant", Text: "不应仅因标题相同被误合并。"},
+		},
+	})
+	manualClip := clip(Capture{
+		Source: "Gemini",
+		Title:  "宏观周期观察",
+		URL:    "https://gemini.google.com/app/macro_998877",
+		Text:   "右键手动划词保存的一段摘录，不能被会话同步删掉。",
+	})
+	if orphanA.Added != 1 || orphanB.Added != 1 || unrelatedSameTitle.Added != 1 || manualClip.Added != 1 {
+		t.Fatalf("unexpected seed results: %+v %+v %+v %+v", orphanA, orphanB, unrelatedSameTitle, manualClip)
+	}
+	healed := clip(Capture{
+		Source:    "Gemini",
+		SessionID: "gemini_macro_998877",
+		Title:     "宏观周期观察",
+		URL:       "https://gemini.google.com/app/macro_998877",
+		Messages: []Message{
+			{Role: "user", Text: "我们来聊一聊宏观周期"},
+			{Role: "assistant", Text: "可以从库存周期、产能周期和信用周期切入。"},
+			{Role: "user", Text: "五年后呢"},
+			{Role: "assistant", Text: "五年后主要看科技产业升级和内需恢复。"},
+		},
+	})
+	if healed.Merged != 2 {
+		t.Fatalf("expected both orphaned tmp splits folded (Merged=2), got %+v", healed)
+	}
+	if _, err := readMemory(s.db, orphanA.ID); err == nil {
+		t.Fatalf("expected orphanA folded and removed")
+	}
+	if _, err := readMemory(s.db, orphanB.ID); err == nil {
+		t.Fatalf("expected orphanB folded and removed")
+	}
+	if _, err := readMemory(s.db, unrelatedSameTitle.ID); err != nil {
+		t.Fatalf("unrelated same-title tmp session must NOT be merged: %v", err)
+	}
+	if _, err := readMemory(s.db, manualClip.ID); err != nil {
+		t.Fatalf("manual m_ selection clip must NOT be deleted: %v", err)
+	}
+}

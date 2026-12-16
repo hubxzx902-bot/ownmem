@@ -64,8 +64,22 @@ async function apiPost(path, body, { silent = false } = {}) {
   return data;
 }
 
+async function postClip(doc) {
+  try {
+    return await apiPost('/api/clip', doc);
+  } catch (e) {
+    if (doc && doc.replaces_session_id) {
+      const fallback = { ...doc };
+      delete fallback.replaces_session_id;
+      return await apiPost('/api/clip', fallback);
+    }
+    throw e;
+  }
+}
+
 async function storeClip(doc) {
-  const data = await apiPost('/api/clip', doc);
+  const data = await postClip(doc);
+  if (data.merged > 0) return '已合并更新到记忆库';
   return data.skipped ? '内容已存在' : data.updated ? '已更新到记忆库' : '已保存到记忆库';
 }
 
@@ -101,41 +115,77 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-// Fallback scraper for generic pages where content.js is not injected.
+// Fallback scraper for generic pages or tabs opened before extension reload.
 function scrapeActivePage() {
   const host = location.hostname;
   const turns = [];
+  const safeId = (raw) => {
+    const clean = (raw || '').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+    return clean.length >= 6 && clean.length <= 160 ? clean : '';
+  };
   const push = (role, text) => {
     const clean = (text || '')
       .replace(/<(?:verblore|ownmem|supersleep)-evidence>[\s\S]*?<\/(?:verblore|ownmem|supersleep)-evidence>/g, '')
       .replace(/\u00a0/g, ' ')
+      .replace(/\r\n?/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
     if (clean) turns.push({ role, text: clean });
   };
+  let sessionId = '';
+  const parts = location.pathname.split('/').filter(Boolean);
   if (host.includes('chatgpt.com') || host.includes('chat.openai.com')) {
+    const m = /\/c\/([a-zA-Z0-9_-]+)/.exec(location.pathname);
+    if (m) sessionId = safeId('chatgpt_' + m[1]);
     document.querySelectorAll('[data-message-author-role]').forEach((el) => {
       const r = el.getAttribute('data-message-author-role');
       if (r === 'user' || r === 'assistant') push(r, el.innerText);
     });
   } else if (host.includes('gemini.google.com')) {
+    const appIdx = parts.indexOf('app');
+    const gemIdx = parts.indexOf('gem');
+    const chatIdx = parts.indexOf('chat');
+    if (appIdx >= 0 && parts[appIdx + 1]) sessionId = safeId('gemini_' + parts[appIdx + 1]);
+    else if (gemIdx >= 0 && parts[gemIdx + 2]) sessionId = safeId('gemini_gem_' + parts[gemIdx + 2]);
+    else if (chatIdx >= 0 && parts[chatIdx + 1]) sessionId = safeId('gemini_' + parts[chatIdx + 1]);
     document.querySelectorAll('user-query, model-response').forEach((el) => {
-      push(el.tagName.toLowerCase() === 'user-query' ? 'user' : 'assistant', el.innerText);
+      const isUser = el.tagName.toLowerCase() === 'user-query';
+      if (isUser) {
+        const lines = Array.from(el.querySelectorAll('.query-text-line'))
+          .map((n) => (n.innerText || '').trim())
+          .filter(Boolean);
+        push('user', lines.length ? lines.join('\n') : el.innerText);
+      } else {
+        const content = el.querySelector('message-content .markdown, message-content, .model-response-text');
+        push('assistant', content ? content.innerText : el.innerText);
+      }
     });
   } else if (host.includes('claude.ai')) {
+    const m = /\/chat\/([a-zA-Z0-9_-]+)/.exec(location.pathname);
+    if (m) sessionId = safeId('claude_' + m[1]);
     document.querySelectorAll('[data-testid="user-message"], .font-claude-response, [data-testid="assistant-message"]').forEach((el) => {
       const isUser = el.getAttribute('data-testid') === 'user-message';
       push(isUser ? 'user' : 'assistant', el.innerText);
     });
   } else if (host.includes('deepseek.com')) {
+    const m = /\/s\/([a-zA-Z0-9_-]+)/.exec(location.pathname);
+    if (m) sessionId = safeId('deepseek_' + m[1]);
     document.querySelectorAll('.fbb737a4, .ds-markdown').forEach((el) => {
       push(el.classList.contains('ds-markdown') ? 'assistant' : 'user', el.innerText);
     });
   }
   const url = location.origin + location.pathname;
+  const rawTitle = (document.title || '')
+    .replace(/\s*[-–—|·]\s*(Google\s+)?(Gemini|ChatGPT|Claude|DeepSeek).*$/i, '')
+    .replace(/^(?:Google\s+)?(?:Gemini|ChatGPT|Claude|DeepSeek)$/i, '')
+    .trim();
   if (turns.length >= 2) {
+    const title = (rawTitle || turns.find((t) => t.role === 'user')?.text.split('\n')[0] || '网页对话').slice(0, 120);
+    if (sessionId) {
+      return { title, url, session_id: sessionId, messages: turns, turns: turns.length };
+    }
     const md = turns.map((t) => (t.role === 'user' ? '## 用户\n' : '## 助手\n') + t.text).join('\n\n');
-    return { title: document.title || '网页对话', url, text: md, turns: turns.length };
+    return { title, url, text: md, turns: turns.length };
   }
   const sel = window.getSelection()?.toString().trim();
   const fallback = sel || (document.querySelector('main')?.innerText || document.body?.innerText || '').trim().slice(0, 16000);
@@ -202,16 +252,16 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         reply({ ok: false, error: '未设置访问密钥' });
         return;
       }
-      const data = await apiPost('/api/clip', msg.payload);
+      const data = await postClip(msg.payload);
       const turns = msg.payload.messages?.length || 0;
-      const verb = data.added > 0 ? '已保存' : data.updated > 0 ? '已更新' : '已是最新';
+      const verb = data.merged > 0 ? '已合并更新' : data.added > 0 ? '已保存' : data.updated > 0 ? '已更新' : '已是最新';
       const summary = `${nowHM()} 自动同步 ${msg.payload.source}（${turns} 段，${verb}）`;
       await chrome.storage.local.set({ lastAutoSync: summary });
-      if (data.added > 0 || data.updated > 0) {
+      if (data.added > 0 || data.updated > 0 || data.merged > 0) {
         await chrome.action.setBadgeText({ text: '✓' });
         await chrome.action.setBadgeBackgroundColor({ color: '#22763e' });
       }
-      reply({ ok: true, added: data.added || 0, updated: data.updated || 0, skipped: data.skipped || 0 });
+      reply({ ok: true, added: data.added || 0, updated: data.updated || 0, merged: data.merged || 0, skipped: data.skipped || 0 });
     })().catch(async (e) => {
       const errMsg = e?.message || '网络或权限受限';
       await chrome.storage.local.set({ lastAutoSync: `${nowHM()} 自动同步失败：${errMsg}` });
@@ -240,18 +290,54 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         // Not a content-script AI site; fall back to generic page scraper.
       }
       const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: scrapeActivePage });
-      if (!result?.text) throw Error('未在当前页面识别到正文');
-      const status = await storeClip({
-        source: sourceOf(result.url),
-        project: msg.project || '',
-        kind: '研究',
-        title: [...result.title].slice(0, 180).join(''),
-        text: result.text,
-        url: result.url,
-      });
+      if (!result || (!result.text && !(result.messages && result.messages.length))) throw Error('未在当前页面识别到正文');
+      const doc = result.session_id && result.messages?.length
+        ? {
+            source: sourceOf(result.url),
+            session_id: result.session_id,
+            project: msg.project || '',
+            kind: '研究',
+            title: [...result.title].slice(0, 180).join(''),
+            url: result.url,
+            messages: result.messages,
+          }
+        : {
+            source: sourceOf(result.url),
+            project: msg.project || '',
+            kind: '研究',
+            title: [...result.title].slice(0, 180).join(''),
+            text: result.text,
+            url: result.url,
+          };
+      const status = await storeClip(doc);
       await report(true, status);
       reply({ status: `${status}（${result.turns} 段）` });
     })().catch((e) => reply({ status: e.message || '抓取失败', error: true }));
+    return true;
+  }
+  if (msg.type === 'capture_full_tab') {
+    (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) throw Error('当前标签页不支持拉取历史');
+      let extracted;
+      try {
+        extracted = await chrome.tabs.sendMessage(tab.id, { type: 'capture_full_history' });
+      } catch {
+        throw Error('当前页面未挂载对话同步脚本，请刷新 Gemini / ChatGPT 等对话页后重试');
+      }
+      if (extracted?.error) throw Error(extracted.error);
+      if (!extracted?.snap?.payload) throw Error('未识别到可同步的对话轮次');
+      const payload = { ...extracted.snap.payload };
+      if (msg.project) payload.project = msg.project;
+      const data = await postClip(payload);
+      const turns = payload.messages?.length || 0;
+      const verb = data.merged > 0 ? '已合并更新' : data.added > 0 ? '已保存' : data.updated > 0 ? '已更新' : '已是最新';
+      const stepsNote = extracted.steps > 0 ? `，回溯 ${extracted.steps} 步` : '';
+      const status = `${verb}（${turns} 段${stepsNote}）`;
+      await chrome.storage.local.set({ lastAutoSync: `${nowHM()} 完整同步 ${payload.source}（${turns} 段，${verb}）` });
+      await report(true, status);
+      reply({ status });
+    })().catch((e) => reply({ status: e.message || '拉取历史失败', error: true }));
     return true;
   }
   if (msg.type === 'search') {

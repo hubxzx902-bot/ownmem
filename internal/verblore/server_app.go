@@ -305,7 +305,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	mux.HandleFunc("GET /install.sh", serveInstallScript(auth))
 	mux.HandleFunc("POST /api/clip", func(w http.ResponseWriter, r *http.Request) {
 		var in Capture
-		if err := decode(w, r, &in); err != nil {
+		if err := decodeWithLimit(w, r, &in, 6<<20); err != nil {
 			respond(w, nil, err)
 			return
 		}

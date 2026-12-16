@@ -106,13 +106,39 @@ document.querySelector('#forget-token').onclick = async () => {
   feedback.textContent = '已清除访问密钥。';
 };
 
-document.querySelector('#capture-tab').onclick = async () => {
+const captureTabBtn = document.querySelector('#capture-tab');
+const captureFullBtn = document.querySelector('#capture-full');
+
+captureTabBtn.onclick = async () => {
   feedback.textContent = '正在抓取当前页面对话…';
-  const res = await chrome.runtime.sendMessage({
-    type: 'capture_tab',
-    project: document.querySelector('#project').value.trim() || defaultProjectInput.value.trim(),
-  });
-  feedback.textContent = res.status;
+  captureTabBtn.disabled = true;
+  captureFullBtn.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'capture_tab',
+      project: document.querySelector('#project').value.trim() || defaultProjectInput.value.trim(),
+    });
+    feedback.textContent = res.status;
+  } finally {
+    captureTabBtn.disabled = false;
+    captureFullBtn.disabled = false;
+  }
+};
+
+captureFullBtn.onclick = async () => {
+  feedback.textContent = '正在向上自动拉取完整历史并合并，请勿切走页面…';
+  captureTabBtn.disabled = true;
+  captureFullBtn.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'capture_full_tab',
+      project: document.querySelector('#project').value.trim() || defaultProjectInput.value.trim(),
+    });
+    feedback.textContent = res.status;
+  } finally {
+    captureTabBtn.disabled = false;
+    captureFullBtn.disabled = false;
+  }
 };
 
 form.onsubmit = async (e) => {

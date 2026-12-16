@@ -43,18 +43,134 @@
     return false;
   }
 
-  function pickNodeText(el, selectors) {
+  const BLOCK_TAGS = new Set([
+    'P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'BLOCKQUOTE', 'PRE', 'TR', 'HR', 'SECTION', 'ARTICLE', 'UL', 'OL', 'TABLE',
+  ]);
+
+  function isHiddenAuxNode(node) {
+    if (!(node instanceof Element)) return false;
+    if (node.getAttribute('aria-hidden') === 'true') return true;
+    const cls = typeof node.className === 'string' ? node.className : '';
+    if (/\b(cdk-visually-hidden|sr-only|visually-hidden)\b/.test(cls)) return true;
+    const tag = node.tagName.toUpperCase();
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG' || tag === 'MAT-ICON' || tag === 'BUTTON') {
+      return true;
+    }
+    try {
+      const st = window.getComputedStyle(node);
+      if (st.display === 'none' || st.visibility === 'hidden') return true;
+      if (
+        (st.position === 'absolute' || st.position === 'fixed') &&
+        parseFloat(st.width) <= 1 &&
+        parseFloat(st.height) <= 1 &&
+        st.overflow === 'hidden'
+      ) {
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function readVisibleText(root) {
+    if (!root) return '';
+    let out = '';
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        out += node.nodeValue || '';
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      if (isHiddenAuxNode(node)) return;
+      const tag = node.tagName.toUpperCase();
+      if (tag === 'BR') {
+        out += '\n';
+        return;
+      }
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (isBlock && out.length && !out.endsWith('\n')) out += '\n';
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        walk(child);
+      }
+      if (isBlock && out.length && !out.endsWith('\n')) out += '\n';
+    };
+    walk(root);
+    return out.trim() || (root.innerText || '').trim();
+  }
+
+  function stripLeadingSrPrefix(text) {
+    return (text || '').replace(/^(?:你说|You said)\s*\n+/, '').trim();
+  }
+
+  function pickNodeText(el, selectors, { dedupeExact = false } = {}) {
     for (const sel of selectors) {
-      const nodes = el.querySelectorAll(sel);
-      if (nodes.length) {
-        const joined = Array.from(nodes)
-          .map((n) => (n.innerText || '').trim())
-          .filter(Boolean)
-          .join('\n\n');
-        if (joined) return joined;
+      const rawNodes = Array.from(el.querySelectorAll(sel));
+      if (!rawNodes.length) continue;
+      const visible = rawNodes.filter((n) => !isHiddenAuxNode(n));
+      const pool = visible.length ? visible : rawNodes;
+      const topLevel = pool.filter((n) => !pool.some((other) => other !== n && other.contains(n)));
+      const parts = [];
+      for (const n of topLevel) {
+        const t = cleanText(readVisibleText(n));
+        if (!t) continue;
+        if (dedupeExact && parts.length && parts[parts.length - 1] === t) continue;
+        parts.push(t);
+      }
+      if (parts.length) {
+        if (dedupeExact && parts.length === 2 && parts[0] === parts[1]) return parts[0];
+        return parts.join('\n\n');
       }
     }
-    return el.innerText || '';
+    return readVisibleText(el);
+  }
+
+  function extractGeminiIdFromPath(pathname) {
+    const parts = (pathname || '').split('/').filter(Boolean);
+    // Match /app/<id>, /u/<n>/app/<id>, /gem/<gemId>/<chatId>, /u/<n>/gem/<gemId>/<chatId>, /chat/<id>, /c/<id>, /share/<id>
+    const appIdx = parts.indexOf('app');
+    if (appIdx >= 0 && parts[appIdx + 1]) {
+      return { id: safeId('gemini_' + parts[appIdx + 1]), path: pathname };
+    }
+    const gemIdx = parts.indexOf('gem');
+    if (gemIdx >= 0 && parts[gemIdx + 2]) {
+      return { id: safeId('gemini_gem_' + parts[gemIdx + 2]), path: pathname };
+    }
+    const chatIdx = parts.indexOf('chat');
+    if (chatIdx >= 0 && parts[chatIdx + 1]) {
+      return { id: safeId('gemini_' + parts[chatIdx + 1]), path: pathname };
+    }
+    const cIdx = parts.indexOf('c');
+    if (cIdx >= 0 && parts[cIdx + 1]) {
+      return { id: safeId('gemini_' + parts[cIdx + 1]), path: pathname };
+    }
+    const shareIdx = parts.indexOf('share');
+    if (shareIdx >= 0 && parts[shareIdx + 1]) {
+      return { id: safeId('gemini_share_' + parts[shareIdx + 1]), path: pathname };
+    }
+    return null;
+  }
+
+  function findActiveGeminiSidebarChat() {
+    const selectors = [
+      'a[aria-current="page"][href]',
+      '[aria-current="page"] a[href]',
+      '[data-test-id="conversation"].selected a[href]',
+      'a.conversation.selected[href]',
+      '.conversation-items-container .selected a[href]',
+    ];
+    for (const sel of selectors) {
+      const a = document.querySelector(sel);
+      if (!a || !a.getAttribute('href')) continue;
+      try {
+        const u = new URL(a.getAttribute('href'), location.origin);
+        if (u.hostname !== location.hostname) continue;
+        const found = extractGeminiIdFromPath(u.pathname);
+        if (found && found.id) {
+          return { id: found.id, url: u.origin + u.pathname };
+        }
+      } catch {}
+    }
+    return null;
   }
 
   function buildAdapter() {
@@ -64,26 +180,23 @@
     if (match('gemini.google.com')) {
       return {
         source: 'Gemini',
+        turnSelectors: 'user-query, model-response, .query-content, .response-content',
+        scrollSelectors: ['infinite-scroller', 'chat-window-content', '[data-test-id="chat-history-container"]', 'main'],
         inputSelectors: [
           'rich-textarea div.ql-editor[contenteditable="true"]',
           'div.ql-editor[contenteditable="true"]',
           'div[contenteditable="true"][role="textbox"]',
         ],
-        sessionId(turns) {
-          const parts = location.pathname.split('/').filter(Boolean);
-          // Match /app/<id>, /gem/<gemId>/<chatId>, /u/<n>/app/<id>
-          const appIdx = parts.indexOf('app');
-          if (appIdx >= 0 && parts[appIdx + 1]) {
-            return safeId('gemini_' + parts[appIdx + 1]);
+        sessionInfo() {
+          const fromPath = extractGeminiIdFromPath(location.pathname);
+          if (fromPath && fromPath.id) {
+            return { id: fromPath.id, stable: true, url: location.origin + location.pathname };
           }
-          const gemIdx = parts.indexOf('gem');
-          if (gemIdx >= 0 && parts[gemIdx + 2]) {
-            return safeId('gemini_gem_' + parts[gemIdx + 2]);
+          const fromSidebar = findActiveGeminiSidebarChat();
+          if (fromSidebar && fromSidebar.id) {
+            return { id: fromSidebar.id, stable: true, url: fromSidebar.url };
           }
-          if (turns && turns.length >= 2) {
-            return safeId('gemini_tmp_' + hashText(turns[0].text.slice(0, 240)));
-          }
-          return '';
+          return { id: '', stable: false, url: location.origin + location.pathname };
         },
         extractTurns() {
           const turns = [];
@@ -92,7 +205,7 @@
             primary.forEach((el) => {
               const isUser = el.tagName.toLowerCase() === 'user-query';
               const raw = isUser
-                ? pickNodeText(el, ['.query-text', '.query-text-line', '.user-query-bubble-with-background'])
+                ? stripLeadingSrPrefix(pickNodeText(el, ['.query-text-line', '.query-text', '.user-query-bubble-with-background'], { dedupeExact: true }))
                 : pickNodeText(el, ['message-content .markdown', 'message-content', '.model-response-text']);
               const text = cleanText(raw);
               if (text) turns.push({ role: isUser ? 'user' : 'assistant', text });
@@ -101,7 +214,8 @@
           }
           document.querySelectorAll('.query-content, .response-content').forEach((el) => {
             const isUser = el.classList.contains('query-content');
-            const text = cleanText(el.innerText);
+            const raw = isUser ? stripLeadingSrPrefix(readVisibleText(el)) : readVisibleText(el);
+            const text = cleanText(raw);
             if (text) turns.push({ role: isUser ? 'user' : 'assistant', text });
           });
           return turns;
@@ -115,12 +229,13 @@
     if (match('chatgpt.com') || match('chat.openai.com')) {
       return {
         source: 'ChatGPT',
+        turnSelectors: '[data-message-author-role]',
+        scrollSelectors: ['main div[class*="overflow-y-auto"]', 'main'],
         inputSelectors: ['#prompt-textarea', 'div[contenteditable="true"][id="prompt-textarea"]', 'textarea'],
-        sessionId(turns) {
+        sessionInfo() {
           const m = /\/c\/([a-zA-Z0-9_-]+)/.exec(location.pathname);
-          if (m) return safeId('chatgpt_' + m[1]);
-          if (turns && turns.length >= 2) return safeId('chatgpt_tmp_' + hashText(turns[0].text.slice(0, 240)));
-          return '';
+          if (m) return { id: safeId('chatgpt_' + m[1]), stable: true, url: location.origin + location.pathname };
+          return { id: '', stable: false, url: location.origin + location.pathname };
         },
         extractTurns() {
           const turns = [];
@@ -141,12 +256,13 @@
     if (match('claude.ai')) {
       return {
         source: 'Claude',
+        turnSelectors: '[data-testid="user-message"], .font-claude-response, [data-testid="assistant-message"]',
+        scrollSelectors: ['main'],
         inputSelectors: ['div.ProseMirror[contenteditable="true"]', 'div[contenteditable="true"][role="textbox"]'],
-        sessionId(turns) {
+        sessionInfo() {
           const m = /\/chat\/([a-zA-Z0-9_-]+)/.exec(location.pathname);
-          if (m) return safeId('claude_' + m[1]);
-          if (turns && turns.length >= 2) return safeId('claude_tmp_' + hashText(turns[0].text.slice(0, 240)));
-          return '';
+          if (m) return { id: safeId('claude_' + m[1]), stable: true, url: location.origin + location.pathname };
+          return { id: '', stable: false, url: location.origin + location.pathname };
         },
         extractTurns() {
           const turns = [];
@@ -168,12 +284,13 @@
     if (match('deepseek.com')) {
       return {
         source: 'DeepSeek',
+        turnSelectors: '.fbb737a4, .ds-markdown',
+        scrollSelectors: ['main'],
         inputSelectors: ['textarea#chat-input', 'textarea'],
-        sessionId(turns) {
+        sessionInfo() {
           const m = /\/s\/([a-zA-Z0-9_-]+)/.exec(location.pathname);
-          if (m) return safeId('deepseek_' + m[1]);
-          if (turns && turns.length >= 2) return safeId('deepseek_tmp_' + hashText(turns[0].text.slice(0, 240)));
-          return '';
+          if (m) return { id: safeId('deepseek_' + m[1]), stable: true, url: location.origin + location.pathname };
+          return { id: '', stable: false, url: location.origin + location.pathname };
         },
         extractTurns() {
           const turns = [];
@@ -214,6 +331,12 @@
   let lastErrorKey = '';
   let syncInFlight = false;
   let syncTickScheduled = false;
+  let fullCaptureInFlight = false;
+  let scrollHarvestTimer = null;
+  let activeProvisionalId = '';
+  let syncedProvisionalId = '';
+  let pendingReplaceId = '';
+  const sessionTurnCache = new Map();
 
   function loadPrefs() {
     chrome.storage.local.get(['autoRecall', 'autoSync', 'defaultProject']).then((x) => {
@@ -894,41 +1017,201 @@
   );
 
   window.addEventListener('resize', positionPanel, { passive: true });
-  window.addEventListener('scroll', positionPanel, { passive: true, capture: true });
+  window.addEventListener(
+    'scroll',
+    () => {
+      positionPanel();
+      scheduleScrollHarvest();
+    },
+    { passive: true, capture: true }
+  );
 
-  // Automatic silent conversation sync ("自动静默同步")
-  function snapshotConversation() {
-    const turns = adapter.extractTurns();
-    if (turns.length < 2) return null;
-    const hasUser = turns.some((t) => t.role === 'user');
-    const hasAssistant = turns.some((t) => t.role === 'assistant');
-    if (!hasUser || !hasAssistant) return null;
-    const sessionId = adapter.sessionId(turns);
-    if (!sessionId) return null;
-    const url = location.origin + location.pathname;
+  // Sliding-window turn merger so lazy-loaded / virtualized chats accumulate cleanly in memory.
+  function normTurnText(text) {
+    return (text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function turnEqual(a, b) {
+    return a && b && a.role === b.role && normTurnText(a.text) === normTurnText(b.text);
+  }
+
+  function findTurnSubslice(haystack, needle) {
+    if (!needle.length || needle.length > haystack.length) return -1;
+    for (let i = 0; i <= haystack.length - needle.length; i++) {
+      let ok = true;
+      for (let j = 0; j < needle.length; j++) {
+        if (!turnEqual(haystack[i + j], needle[j])) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return i;
+    }
+    return -1;
+  }
+
+  function strongTurnOverlap(slice) {
+    if (slice.length >= 2) return true;
+    if (slice.length === 1) {
+      return slice[0].role === 'assistant' || normTurnText(slice[0].text).length >= 12;
+    }
+    return false;
+  }
+
+  function tailHeadTurnOverlap(left, right) {
+    const maxK = Math.min(left.length, right.length);
+    for (let k = maxK; k >= 1; k--) {
+      let ok = true;
+      for (let i = 0; i < k; i++) {
+        if (!turnEqual(left[left.length - k + i], right[i])) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && strongTurnOverlap(right.slice(0, k))) return k;
+    }
+    return 0;
+  }
+
+  function turnCommonPrefix(a, b) {
+    const n = Math.min(a.length, b.length);
+    let i = 0;
+    while (i < n && turnEqual(a[i], b[i])) i++;
+    return i;
+  }
+
+  function mergeTurns(cached, current) {
+    if (!cached || !cached.length) return current.slice();
+    if (!current || !current.length) return cached.slice();
+    if (findTurnSubslice(cached, current) >= 0) return cached.slice();
+    if (findTurnSubslice(current, cached) >= 0) return current.slice();
+    // Scrolled UP in virtualized DOM: suffix of current overlaps prefix of cached.
+    const upK = tailHeadTurnOverlap(current, cached);
+    if (upK > 0) return current.slice(0, current.length - upK).concat(cached);
+    // Scrolled DOWN or continued chatting: suffix of cached overlaps prefix of current.
+    const downK = tailHeadTurnOverlap(cached, current);
+    if (downK > 0) return cached.slice(0, cached.length - downK).concat(current);
+    // Shared prefix with regenerated/edited tail.
+    const prefix = turnCommonPrefix(cached, current);
+    if (prefix >= 2 || (prefix === 1 && current.length >= cached.length)) {
+      return current.slice();
+    }
+    // Disjoint partial slice: keep the longer accumulated window rather than truncating.
+    return current.length >= cached.length ? current.slice() : cached.slice();
+  }
+
+  function turnsOverlap(a, b) {
+    if (!a || !a.length || !b || !b.length) return false;
+    return (
+      findTurnSubslice(a, b) >= 0 ||
+      findTurnSubslice(b, a) >= 0 ||
+      tailHeadTurnOverlap(a, b) > 0 ||
+      tailHeadTurnOverlap(b, a) > 0 ||
+      turnCommonPrefix(a, b) >= 2
+    );
+  }
+
+  function setCachedTurns(key, turns) {
+    if (!key) return;
+    if (!sessionTurnCache.has(key) && sessionTurnCache.size >= 12) {
+      const oldest = sessionTurnCache.keys().next().value;
+      if (oldest) sessionTurnCache.delete(oldest);
+    }
+    sessionTurnCache.set(key, turns);
+  }
+
+  function resolveSession(turns) {
+    const info = adapter.sessionInfo();
+    if (info.id && info.stable) {
+      if (activeProvisionalId) {
+        const provTurns = sessionTurnCache.get(activeProvisionalId);
+        if (provTurns && turnsOverlap(provTurns, turns)) {
+          const mergedFromProv = mergeTurns(provTurns, turns);
+          setCachedTurns(info.id, mergeTurns(sessionTurnCache.get(info.id), mergedFromProv));
+          if (syncedProvisionalId === activeProvisionalId) {
+            pendingReplaceId = activeProvisionalId;
+          }
+        }
+        sessionTurnCache.delete(activeProvisionalId);
+        activeProvisionalId = '';
+        syncedProvisionalId = '';
+      }
+      return { id: info.id, stable: true, url: info.url || location.origin + location.pathname };
+    }
+    if (!turns || turns.length < 2) {
+      return { id: '', stable: false, url: location.origin + location.pathname };
+    }
+    if (!activeProvisionalId) {
+      const prefix = adapter.source.toLowerCase();
+      activeProvisionalId = safeId(prefix + '_tmp_' + hashText(turns[0].text.slice(0, 240)));
+    }
+    return { id: activeProvisionalId, stable: false, url: location.origin + location.pathname };
+  }
+
+  function harvestCurrentTurns() {
+    const domTurns = adapter.extractTurns();
+    if (!domTurns.length) {
+      activeProvisionalId = '';
+      return null;
+    }
+    const sess = resolveSession(domTurns);
+    if (!sess.id) return null;
+    const merged = mergeTurns(sessionTurnCache.get(sess.id), domTurns);
+    setCachedTurns(sess.id, merged);
+    return { sess, turns: merged, domCount: domTurns.length };
+  }
+
+  function scheduleScrollHarvest() {
+    if (fullCaptureInFlight || scrollHarvestTimer) return;
+    scrollHarvestTimer = setTimeout(() => {
+      scrollHarvestTimer = null;
+      harvestCurrentTurns();
+    }, 350);
+  }
+
+  function detectConversationTitle(turns) {
     const rawTitle = (document.title || '')
       .replace(/\s*[-–—|·]\s*(Google\s+)?(Gemini|ChatGPT|Claude|DeepSeek).*$/i, '')
       .replace(/^(?:Google\s+)?(?:Gemini|ChatGPT|Claude|DeepSeek)$/i, '')
       .trim();
-    const title = (rawTitle || turns.find((t) => t.role === 'user')?.text.split('\n')[0] || '网页对话').slice(0, 120);
-    const sig = sessionId + '|' + turns.length + '|' + hashText(turns.map((t) => t.role + ':' + t.text).join('\n'));
-    return {
-      sig,
-      payload: {
-        source: adapter.source,
-        session_id: sessionId,
-        project: prefs.defaultProject,
-        kind: '研究',
-        title,
-        url,
-        messages: turns,
-      },
+    if (rawTitle) return rawTitle.slice(0, 120);
+    if (adapter.source === 'Gemini') {
+      const titleEl = document.querySelector('[data-test-id="conversation-title"], .conversation-title, a[aria-current="page"] .conversation-title');
+      const domTitle = cleanText(titleEl?.innerText || '');
+      if (domTitle) return domTitle.slice(0, 120);
+    }
+    return (turns.find((t) => t.role === 'user')?.text.split('\n')[0] || '网页对话').slice(0, 120);
+  }
+
+  // Automatic silent conversation sync ("自动静默同步")
+  function snapshotConversation() {
+    const harvested = harvestCurrentTurns();
+    if (!harvested) return null;
+    const { sess, turns } = harvested;
+    if (turns.length < 2) return null;
+    const hasUser = turns.some((t) => t.role === 'user');
+    const hasAssistant = turns.some((t) => t.role === 'assistant');
+    if (!hasUser || !hasAssistant) return null;
+    const title = detectConversationTitle(turns);
+    const sig = sess.id + '|' + turns.length + '|' + hashText(turns.map((t) => t.role + ':' + t.text).join('\n'));
+    const payload = {
+      source: adapter.source,
+      session_id: sess.id,
+      project: prefs.defaultProject,
+      kind: '研究',
+      title,
+      url: sess.url,
+      messages: turns,
     };
+    if (sess.stable && pendingReplaceId && pendingReplaceId !== sess.id) {
+      payload.replaces_session_id = pendingReplaceId;
+    }
+    return { sig, stable: sess.stable, payload };
   }
 
   async function checkAndSync(force = false) {
     checkRouteChange();
-    if (!prefs.autoSync || syncInFlight) return;
+    if (!prefs.autoSync || syncInFlight || fullCaptureInFlight) return;
     const snap = snapshotConversation();
     if (!snap) return;
     if (snap.sig === lastSyncedHash) return;
@@ -938,7 +1221,10 @@
       lastChangedAt = now;
       return;
     }
-    if (!force && (adapter.isGenerating() || now - lastChangedAt < 1800)) {
+    // Give newly created chats without a concrete URL ID a longer grace window
+    // so the SPA can finish updating location.pathname before we ever sync a tmp ID.
+    const settleMs = snap.stable ? 1800 : 6000;
+    if (!force && (adapter.isGenerating() || now - lastChangedAt < settleMs)) {
       return;
     }
     syncInFlight = true;
@@ -947,8 +1233,14 @@
       if (res && res.ok) {
         lastSyncedHash = snap.sig;
         lastErrorKey = '';
-        if (res.added > 0 || res.updated > 0) {
-          showToast(`Verblore 已自动同步（${snap.payload.messages.length} 段）`);
+        if (!snap.stable) {
+          syncedProvisionalId = snap.payload.session_id;
+        } else if (snap.payload.replaces_session_id) {
+          pendingReplaceId = '';
+        }
+        if (res.added > 0 || res.updated > 0 || res.merged > 0) {
+          const verb = res.merged > 0 ? '已合并同步' : '已自动同步';
+          showToast(`Verblore ${verb}（${snap.payload.messages.length} 段）`);
         }
       } else if (res && res.error) {
         const errKey = snap.sig + '|' + res.error;
@@ -965,7 +1257,7 @@
   }
 
   function nudgeSyncCheck() {
-    if (!prefs.autoSync || syncTickScheduled) return;
+    if (!prefs.autoSync || syncTickScheduled || fullCaptureInFlight) return;
     syncTickScheduled = true;
     setTimeout(() => {
       syncTickScheduled = false;
@@ -989,9 +1281,98 @@
     }
   }
 
+  function findScrollContainer() {
+    const isScrollable = (el) => {
+      if (!el || !(el instanceof Element)) return false;
+      if (el.scrollHeight <= el.clientHeight + 24) return false;
+      const st = window.getComputedStyle(el);
+      return st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay';
+    };
+    const firstTurn = adapter.turnSelectors ? document.querySelector(adapter.turnSelectors) : null;
+    for (let cur = firstTurn?.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+      if (isScrollable(cur)) return cur;
+    }
+    for (const sel of adapter.scrollSelectors || []) {
+      const el = document.querySelector(sel);
+      if (isScrollable(el)) return el;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function captureFullHistory() {
+    if (fullCaptureInFlight) {
+      return { error: '正在拉取历史对话，请稍候…' };
+    }
+    fullCaptureInFlight = true;
+    try {
+      const initial = harvestCurrentTurns();
+      if (!initial || initial.turns.length < 2) {
+        return { error: '当前页面未识别到完整对话' };
+      }
+      const container = findScrollContainer();
+      const origTop = container ? container.scrollTop : 0;
+      const origHeight = container ? container.scrollHeight : 0;
+      let steps = 0;
+      let topStagnant = 0;
+      let reachedTop = false;
+      const deadline = Date.now() + 22000;
+
+      if (container && container.scrollHeight > container.clientHeight + 24) {
+        while (steps < 45 && Date.now() < deadline) {
+          const beforeCount = (harvestCurrentTurns()?.turns.length) || 0;
+          const beforeHeight = container.scrollHeight;
+          const beforeTop = container.scrollTop;
+
+          if (beforeTop <= 2) {
+            // Trigger lazy-load sentinel at top and wait for older turns to prepend.
+            container.scrollTop = 0;
+            container.dispatchEvent(new Event('scroll', { bubbles: true }));
+            await sleep(700);
+            const after = harvestCurrentTurns();
+            const afterCount = after?.turns.length || 0;
+            const afterHeight = container.scrollHeight;
+            if (afterCount > beforeCount || afterHeight > beforeHeight + 24 || container.scrollTop > 16) {
+              steps++;
+              topStagnant = 0;
+              continue;
+            }
+            topStagnant++;
+            if (topStagnant >= 2) {
+              reachedTop = true;
+              break;
+            }
+            continue;
+          }
+
+          const jump = Math.max(240, Math.floor(container.clientHeight * 0.72));
+          container.scrollTop = Math.max(0, beforeTop - jump);
+          container.dispatchEvent(new Event('scroll', { bubbles: true }));
+          steps++;
+          await sleep(340);
+          harvestCurrentTurns();
+        }
+        // Restore approximate reading position after harvesting.
+        const delta = Math.max(0, container.scrollHeight - origHeight);
+        container.scrollTop = origTop + delta;
+      } else {
+        reachedTop = true;
+      }
+
+      const snap = snapshotConversation();
+      if (!snap) return { error: '未能汇总对话内容' };
+      lastSeenSig = snap.sig;
+      lastChangedAt = Date.now();
+      return { snap, steps, reachedTop };
+    } finally {
+      fullCaptureInFlight = false;
+    }
+  }
+
   const observer = new MutationObserver(() => {
     checkRouteChange();
-    if (!prefs.autoSync) return;
+    if (!prefs.autoSync || fullCaptureInFlight) return;
     nudgeSyncCheck();
   });
 
@@ -1003,7 +1384,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && prefs.autoSync) {
+    if (document.hidden && prefs.autoSync && !fullCaptureInFlight) {
       checkAndSync(true);
     }
   });
@@ -1013,6 +1394,12 @@
     if (msg.type === 'extract_session') {
       const snap = snapshotConversation();
       reply({ snap });
+      return true;
+    }
+    if (msg.type === 'capture_full_history') {
+      captureFullHistory()
+        .then((res) => reply(res))
+        .catch((e) => reply({ error: e?.message || '拉取历史失败' }));
       return true;
     }
     if (msg.type === 'inject_direct') {
