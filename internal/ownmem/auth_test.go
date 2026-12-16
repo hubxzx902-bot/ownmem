@@ -66,7 +66,7 @@ func authDo(h http.Handler, method, path, key, body string, cookie *http.Cookie)
 func TestAuthBoundaries(t *testing.T) {
 	s, a, key := authFixture(t)
 	h := s.serverHandler(localBase, a)
-	for _, path := range []string{"/api/status", "/api/memories", "/api/attachments/id", "/api/settings", "/api/automation", "/api/insights", "/api/handoffs/recent", "/api/hooks/context", "/api/clip", "/api/clip/handoffs", "/extension.zip", "/mcp", "/mcp/chatgpt", "/shell.tmpl", "/api/memories?access_token=" + key} {
+	for _, path := range []string{"/api/status", "/api/memories", "/api/attachments/id", "/api/files/id", "/api/settings", "/api/automation", "/api/insights", "/api/handoffs/recent", "/api/hooks/context", "/api/clip", "/api/clip/handoffs", "/extension.zip", "/mcp", "/mcp/chatgpt", "/shell.tmpl", "/api/memories?access_token=" + key} {
 		for _, method := range []string{"GET", "POST", "DELETE"} {
 			if w := authDo(h, method, path, "", "", nil); w.Code != 401 || strings.Contains(w.Body.String(), key) {
 				t.Fatalf("%s %s not protected (%d)", method, strings.Split(path, "?")[0], w.Code)

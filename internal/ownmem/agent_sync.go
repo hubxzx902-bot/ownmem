@@ -20,17 +20,18 @@ import (
 )
 
 type SyncSessionRequest struct {
-	Device    string    `json:"device"`
-	BatchKey  string    `json:"batch_key"`
-	Client    string    `json:"client"`
-	SessionID string    `json:"session_id"`
-	Workspace string    `json:"workspace,omitempty"`
-	Project   string    `json:"project,omitempty"`
-	Title     string    `json:"title,omitempty"`
-	Kind      string    `json:"kind,omitempty"`
-	At        string    `json:"at,omitempty"`
-	Revision  float64   `json:"revision,omitempty"`
-	Messages  []Message `json:"messages"`
+	Device    string     `json:"device"`
+	BatchKey  string     `json:"batch_key"`
+	Client    string     `json:"client"`
+	SessionID string     `json:"session_id"`
+	Workspace string     `json:"workspace,omitempty"`
+	Project   string     `json:"project,omitempty"`
+	Title     string     `json:"title,omitempty"`
+	Kind      string     `json:"kind,omitempty"`
+	At        string     `json:"at,omitempty"`
+	Revision  float64    `json:"revision,omitempty"`
+	Messages  []Message  `json:"messages"`
+	Files     []SyncFile `json:"files,omitempty"`
 }
 
 type SyncReceipt struct {
@@ -40,6 +41,7 @@ type SyncReceipt struct {
 	Turns     int     `json:"turns"`
 	Added     int     `json:"added,omitempty"`
 	Updated   int     `json:"updated,omitempty"`
+	Files     int     `json:"files,omitempty"`
 	Skipped   bool    `json:"skipped,omitempty"`
 	Duplicate bool    `json:"duplicate,omitempty"`
 	Removed   bool    `json:"removed,omitempty"`
@@ -195,7 +197,18 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 		}
 		if err == nil {
 			if oldRev >= m.revision {
-				receipt = SyncReceipt{ID: id, Project: oldProject, Revision: oldRev, Turns: len(m.Messages), Skipped: true}
+				fc, ferr := saveMemoryFilesTx(tx, id, req.Files)
+				if ferr != nil {
+					return ferr
+				}
+				if fc > 0 {
+					if _, ferr = tx.ExecContext(ctx, "UPDATE memories SET saved=? WHERE id=?", stamp(), id); ferr != nil {
+						return ferr
+					}
+					receipt = SyncReceipt{ID: id, Project: oldProject, Revision: oldRev, Turns: len(m.Messages), Updated: 1, Files: fc}
+				} else {
+					receipt = SyncReceipt{ID: id, Project: oldProject, Revision: oldRev, Turns: len(m.Messages), Skipped: true}
+				}
 				_, _ = tx.ExecContext(ctx, "INSERT OR IGNORE INTO sync_receipts VALUES(?,?,?,?,?,?)", req.Device, req.BatchKey, id, oldRev, len(m.Messages), stamp())
 				return nil
 			}
@@ -217,7 +230,18 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 				fresh = m.Messages[len(old):]
 			}
 			if len(fresh) == 0 {
-				receipt = SyncReceipt{ID: id, Project: oldProject, Revision: oldRev, Turns: len(old), Skipped: true}
+				fc, ferr := saveMemoryFilesTx(tx, id, req.Files)
+				if ferr != nil {
+					return ferr
+				}
+				if fc > 0 {
+					if _, ferr = tx.ExecContext(ctx, "UPDATE memories SET saved=? WHERE id=?", stamp(), id); ferr != nil {
+						return ferr
+					}
+					receipt = SyncReceipt{ID: id, Project: oldProject, Revision: oldRev, Turns: len(old), Updated: 1, Files: fc}
+				} else {
+					receipt = SyncReceipt{ID: id, Project: oldProject, Revision: oldRev, Turns: len(old), Skipped: true}
+				}
 				_, _ = tx.ExecContext(ctx, "INSERT OR IGNORE INTO sync_receipts VALUES(?,?,?,?,?,?)", req.Device, req.BatchKey, id, oldRev, len(old), stamp())
 				return nil
 			}
@@ -227,6 +251,16 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 		var changes Change
 		if err = saveMemory(tx, &m, &changes); err != nil {
 			return err
+		}
+		filesChanged, err := saveMemoryFilesTx(tx, m.ID, req.Files)
+		if err != nil {
+			return err
+		}
+		if filesChanged > 0 && changes.Added == 0 && changes.Updated == 0 {
+			if _, err = tx.ExecContext(ctx, "UPDATE memories SET saved=? WHERE id=?", stamp(), m.ID); err != nil {
+				return err
+			}
+			changes.Updated++
 		}
 		if !existingBound && boundRoot != "" && m.Project != "" && m.Project != defaultProject {
 			if err = ensureAutoBindingTx(ctx, tx, boundRoot, m.Project); err != nil {
@@ -251,7 +285,7 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 		}
 		receipt = SyncReceipt{
 			ID: m.ID, Project: m.Project, Revision: m.revision, Turns: len(m.Messages),
-			Added: changes.Added, Updated: changes.Updated,
+			Added: changes.Added, Updated: changes.Updated, Files: filesChanged,
 		}
 		return nil
 	})
@@ -356,9 +390,21 @@ func extractClaudeContent(raw json.RawMessage) string {
 }
 
 type syncCursor struct {
-	Size    int64 `json:"size"`
-	ModNano int64 `json:"mod_nano"`
-	Turns   int   `json:"turns"`
+	Size         int64            `json:"size"`
+	ModNano      int64            `json:"mod_nano"`
+	Turns        int              `json:"turns"`
+	FilesVersion int              `json:"files_version,omitempty"`
+	RefFiles     map[string]int64 `json:"ref_files,omitempty"`
+}
+
+func refFilesUnchanged(refFiles map[string]int64) bool {
+	for p, modNano := range refFiles {
+		info, err := os.Stat(p)
+		if err != nil || info.ModTime().UnixNano() != modNano {
+			return false
+		}
+	}
+	return true
 }
 
 type syncState struct {
@@ -564,7 +610,7 @@ func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath 
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	httpClient := loopbackClient(20 * time.Second)
+	httpClient := loopbackClient(30 * time.Second)
 	defer httpClient.CloseIdleConnections()
 
 	changed := false
@@ -576,7 +622,7 @@ func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath 
 			skipped++
 			continue
 		}
-		if cur, ok := st.Cursors[item.path]; ok && cur.Size == item.size && cur.ModNano == item.modNano {
+		if cur, ok := st.Cursors[item.path]; ok && cur.Size == item.size && cur.ModNano == item.modNano && cur.FilesVersion >= 1 && refFilesUnchanged(cur.RefFiles) {
 			skipped++
 			continue
 		}
@@ -609,7 +655,9 @@ func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath 
 				syncWorkspace = resolved
 			}
 		}
-		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d", item.client, sid, item.size, item.modNano))[:32]
+		refFiles, refMtimes := collectReferencedFiles(msgs, item.client, sid, item.path, syncWorkspace, home)
+		filesFP := syncFilesFingerprint(refFiles)
+		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", item.client, sid, item.size, item.modNano, filesFP))[:32]
 		payload := SyncSessionRequest{
 			Device:    st.Device,
 			BatchKey:  batchKey,
@@ -620,15 +668,16 @@ func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath 
 			At:        started,
 			Revision:  float64(item.modNano) / 1e9,
 			Messages:  msgs,
+			Files:     refFiles,
 		}
 		rec, e := postSyncSession(ctx, httpClient, origin, token, payload)
 		if e != nil {
 			failed++
 			continue
 		}
-		st.Cursors[item.path] = syncCursor{Size: item.size, ModNano: item.modNano, Turns: rec.Turns}
+		st.Cursors[item.path] = syncCursor{Size: item.size, ModNano: item.modNano, Turns: rec.Turns, FilesVersion: 1, RefFiles: refMtimes}
 		changed = true
-		if rec.Added > 0 || rec.Updated > 0 {
+		if rec.Added > 0 || rec.Updated > 0 || rec.Files > 0 {
 			pushed++
 		} else {
 			skipped++
@@ -770,7 +819,7 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 		host = "local-device"
 	}
 	device := excerpt(host, 48)
-	httpClient := loopbackClient(20 * time.Second)
+	httpClient := loopbackClient(30 * time.Second)
 	defer httpClient.CloseIdleConnections()
 
 	var cachedToken string
@@ -852,7 +901,9 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 			}
 			cachedToken = tok
 		}
-		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d", ev.Client, ev.Session, stat.Size(), stat.ModTime().UnixNano()))[:32]
+		refFiles, _ := collectReferencedFiles(msgs, ev.Client, ev.Session, path, workspace, home)
+		filesFP := syncFilesFingerprint(refFiles)
+		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", ev.Client, ev.Session, stat.Size(), stat.ModTime().UnixNano(), filesFP))[:32]
 		payload := SyncSessionRequest{
 			Device:    device,
 			BatchKey:  batchKey,
@@ -862,6 +913,7 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 			At:        started,
 			Revision:  float64(stat.ModTime().UnixNano()) / 1e9,
 			Messages:  msgs,
+			Files:     refFiles,
 		}
 		rec, e := postSyncSession(ctx, httpClient, origin, cachedToken, payload)
 		if e != nil {
@@ -871,7 +923,7 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 		if current, ce := os.Lstat(p); ce == nil && os.SameFile(info, current) {
 			_ = os.Remove(p)
 		}
-		if rec.Added > 0 || rec.Updated > 0 {
+		if rec.Added > 0 || rec.Updated > 0 || rec.Files > 0 {
 			pushed++
 		} else {
 			skipped++

@@ -74,7 +74,7 @@ ownmem/
 | [store_core.go](../internal/ownmem/store_core.go) | SQLite 初始化与 `PRAGMA user_version` 迁移入口、基础模型、`saveMemory`、`readMemory`、`edit`、`remove`、`VACUUM INTO` 快照备份 |
 | [store_backup.go](../internal/ownmem/store_backup.go) | 内置定时明文 SQLite 滚动备份协程（`backupLoop`）：临时文件 `VACUUM INTO` + 原子重命名、启动补备、保留份数裁剪与健康度状态汇总（`-container` 模式默认 `24h` / 保留 7 份） |
 | [store_versions.go](../internal/ownmem/store_versions.go) | 同源多版本历史（`versions` 表）、版本查看/切换与跨来源同文合并（`Origins`） |
-| [store_attachments.go](../internal/ownmem/store_attachments.go) | 二进制附件内容寻址去重（`blobs` / `asset_links`）、安全下载与孤立回收 |
+| [store_attachments.go](../internal/ownmem/store_attachments.go) | Schema v8 迁移（`initV8`）、二进制附件与会话引用文件（`blobs` / `asset_links` / `memory_files`）内容寻址去重、安全预览/下载与孤立回收触发器 |
 | [store_timeline.go](../internal/ownmem/store_timeline.go) | 原始时间解析、`time_source` 追踪、`-repair-times` 历史时间补齐（`restored_times` 表） |
 | [store_index.go](../internal/ownmem/store_index.go) | 片段切分与 `vectors` 复用键计算 |
 | [ingest_batch.go](../internal/ownmem/ingest_batch.go)、[ingest_chatgpt.go](../internal/ownmem/ingest_chatgpt.go)、[ingest_providers.go](../internal/ownmem/ingest_providers.go)、[ingest_gemini.go](../internal/ownmem/ingest_gemini.go)、[ingest_notebook.go](../internal/ownmem/ingest_notebook.go)、[ingest_mobile.go](../internal/ownmem/ingest_mobile.go)、[ingest_markdown.go](../internal/ownmem/ingest_markdown.go)、[ingest_inbox.go](../internal/ownmem/ingest_inbox.go)、[ingest_extract.go](../internal/ownmem/ingest_extract.go) | ChatGPT / Codex / Gemini / DeepSeek / Antigravity / NotebookLM / Markdown / 手机采集包 / 附件批量导入、自动收件箱扫描（`inboxLoop`）、`/extension.zip` 动态打包与跨平台 PDF/图片文字提取 |
@@ -100,14 +100,14 @@ ownmem/
 | [knowledge_discussions.go](../internal/ownmem/knowledge_discussions.go)、[knowledge_library.go](../internal/ownmem/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
 | [agent_mcp.go](../internal/ownmem/agent_mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_save` |
 | [agent_hooks.go](../internal/ownmem/agent_hooks.go)、[agent_client.go](../internal/ownmem/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS，含项目级与全局远程召回/Stop 异步队列直推）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回（远程超时 1800ms，fail-open）、Stop 指针落盘与脱离父进程的短命 `-flush-spool` 推送 |
-| [agent_collector.go](../internal/ownmem/agent_collector.go) | 本机后台队列消费协程（`automationLoop`），读取并清洗 Codex / Antigravity 会话与计划文档 |
-| [agent_sync.go](../internal/ownmem/agent_sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`，首次写入自动创建项目并持久化工作区绑定且默认开启召回，保留已有手动配置）、远程 Stop 队列短命推送器（`-flush-spool`）与按工作区/项目过滤或仅同步新对话的本机扫描器（`-sync`） |
+| [agent_collector.go](../internal/ownmem/agent_collector.go) | 本机后台队列消费协程（`automationLoop`），读取并清洗 Codex / Antigravity 会话、计划文档与消息中引用的本地文件（白名单校验 + 密钥过滤） |
+| [agent_sync.go](../internal/ownmem/agent_sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`，含随会话上传的本地引用文件附件；首次写入自动创建项目并持久化工作区绑定且默认开启召回，保留已有手动配置）、远程 Stop 队列短命推送器（`-flush-spool`）与按工作区/项目过滤或仅同步新对话的本机扫描器（`-sync`） |
 | [agent_setup.go](../internal/ownmem/agent_setup.go) | 新设备一键初始化（`-setup`，自动完成 OAuth 授权并安全增量合并 Codex / Antigravity 全局或项目级 MCP 与 Hook 配置）与 `GET /install.sh` 安装脚本渲染 |
 | [agent_automation_api.go](../internal/ownmem/agent_automation_api.go) | 概览、讨论、召回、Hook、工作区绑定、结构化结论、自动变更审计与回滚、健康度与压缩维护 HTTP API |
 
 ---
 
-## 4. 数据库模型（`PRAGMA user_version = 7`）
+## 4. 数据库模型（`PRAGMA user_version = 8`）
 
 所有升级均为幂等向前迁移，打开更高版本数据库时拒绝降级运行。
 
@@ -117,7 +117,7 @@ ownmem/
 | `parts` + `terms` (FTS5) | 消息切分片段、向量键与 `unicode61` 全文索引；删除 `parts` 时由 `drop_terms` 触发器同步清理 FTS |
 | `vectors` | 按 `(key, model)` 缓存的片段与结构化结论向量复用表，查询时加载进 Int8 量化内存缓存 |
 | `versions` | 同一稳定 ID 历史版本与冲突副本 |
-| `blobs` + `asset_links` | 二进制附件内容寻址存储与引用计数回收（`clear_blob` 触发器） |
+| `blobs` + `asset_links` + `memory_files` | 二进制附件与会话本地引用文件内容寻址存储及引用计数回收（`clear_blob` / `clear_memory_file_blob` / `clear_memory_file_blob_update` 触发器） |
 | `insights` + `knowledge_jobs` + `insight_events` | 结构化结论（`confirmed`/`inferred`/`candidate`/`superseded`/`rejected`）、`locked`、`supersedes` 链、置信度/印证次数/过时标志/向量键、异步整理队列与可一键回滚的自动变更审计日志 |
 | `handoffs` | 跨端热交接层（外键级联删除）：记录近期对话的目标、已敲定要点、下一步与主题关键词；规则基线复用 `parts` 向量键（零额外向量成本），模型精炼后独立向量化供 Int8 语义接续 |
 | `project_briefs` | 按项目缓存的 L0 工作记忆简报 |
@@ -174,7 +174,7 @@ Web /api/memories 或 MCP memory_search(mode=manual)
 
 ### 接口分组
 - **认证与授权**：`GET /api/auth/status`、`POST /api/auth/{register,login,logout}`、`GET /.well-known/oauth-{protected-resource,authorization-server}`、`POST /oauth/{register,token}`、`GET/POST /api/auth/authorize`、`GET /api/auth/grants`、`DELETE /api/auth/grants/{id}`；另有仅限本机直连回环的容器健康检查端点 `GET /healthz`
-- **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`POST /api/clip/handoffs`、`GET /api/attachments/{id}`、`GET /api/status`
+- **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`POST /api/clip/handoffs`、`GET /api/attachments/{id}`、`GET /api/files/{id}`、`GET /api/status`
 - **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/alias-suggestions/accept`、`POST /api/projects/{preview,delete}`、`GET /api/handoffs/recent`、`POST /api/handoffs/{id}/dismiss`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
 - **自动化、同步与设置**：`GET /api/overview`、`POST /api/recall`、`POST /api/hooks/context`、`POST /api/sync/session`、`GET/PUT /api/automation`、`POST /api/bindings`、`GET/PUT /api/settings`、`POST /api/settings/test`、`POST/DELETE /api/memories/{id}/summary`
 - **MCP 端点**：`POST /mcp` 及 `/mcp/{codex,claude,gemini,antigravity,deepseek,chatgpt,notebooklm,other}`

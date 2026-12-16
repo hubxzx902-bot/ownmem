@@ -116,7 +116,7 @@ Markdown 对话可在首个角色标题之前写 `created_at: 2025-03-06T16:20:0
 curl -fsSL https://<域名>/install.sh | sh -s -- --client all
 ```
 
-脚本自动下载并校验对应架构的 `ownmem` 单文件二进制，随后执行 `ownmem -setup -server https://<域名> -mcp-client all` 完成浏览器 OAuth 授权并安全合并全局 MCP 与 Hook（保留原有配置并写 `.ownmem.bak` 备份）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。
+脚本自动下载并校验对应架构的 `ownmem` 单文件二进制，随后执行 `ownmem -setup -server https://<域名> -mcp-client all` 完成浏览器 OAuth 授权并安全合并全局 MCP 与 Hook（保留原有配置并写 `.ownmem.bak` 备份）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。同步与本机自动采集均会自动识别对话中通过 `file://` 或 Markdown 图片引用的本地文档/媒体（以及 Antigravity 会话的 `.user_uploaded/` 附件），在安全路径与密钥校验通过后随会话一并去重上传（单文件文本上限 2 MB、媒体/PDF/DOCX 上限 6 MB，单会话最多 12 个 / 总计 12 MB），并在网页端转为可点击预览与下载的引用文件。
 
 **按需补传历史会话（`-sync`）**　仅当需要把某个旧项目的历史对话补传到云端时，可手动按目录或项目过滤执行：
 

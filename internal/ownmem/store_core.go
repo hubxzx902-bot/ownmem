@@ -54,9 +54,10 @@ type Memory struct {
 	Origins  []Origin  `json:"origins,omitempty"`
 	Versions []Version `json:"versions,omitempty"`
 	Meta
-	Messages   []Message   `json:"messages"`
-	Summary    string      `json:"summary,omitempty"`
-	Attachment *Attachment `json:"attachment,omitempty"`
+	Messages   []Message    `json:"messages"`
+	Summary    string       `json:"summary,omitempty"`
+	Attachment *Attachment  `json:"attachment,omitempty"`
+	Files      []MemoryFile `json:"files,omitempty"`
 	assetKey   string
 	revision   float64
 }
@@ -137,7 +138,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	// A single connection keeps sqlite pragmas and write order deterministic.
 	db.SetMaxOpenConns(1)
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 7 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 8 {
 		err = errors.New("数据库版本较新，请升级应用后再打开")
 	}
 	if err == nil {
@@ -160,6 +161,9 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	}
 	if err == nil && v < 7 {
 		err = initV7(db)
+	}
+	if err == nil && v < 8 {
+		err = initV8(db)
 	}
 	if err != nil {
 		db.Close()

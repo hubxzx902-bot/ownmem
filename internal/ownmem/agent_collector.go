@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -241,6 +243,11 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 		}
 	}
 	plans := sessionPlans(ev, path, w.Project)
+	refRoot := w.Root
+	if refRoot == "" {
+		refRoot = sessionRoot
+	}
+	refFiles, _ := collectReferencedFiles(msgs, ev.Client, ev.Session, path, refRoot, home)
 	id := "x_" + digest(ev.Client + "\x00" + ev.Session)[:32]
 	m := Memory{Meta: Meta{ID: id, Title: title, Source: ev.Client, Channel: "hook", Writer: ev.Client, Project: w.Project, Kind: "开发", At: started, File: filepath.Base(path)}, Messages: msgs}
 	m.selectTurns()
@@ -302,6 +309,18 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 				return errors.New("已有会话的项目或场景不同，跳过覆盖")
 			}
 			if oldRev >= m.revision {
+				fc, ferr := saveMemoryFilesTx(tx, id, refFiles)
+				if ferr != nil {
+					return ferr
+				}
+				if fc > 0 {
+					if _, ferr = tx.ExecContext(ctx, "UPDATE memories SET saved=? WHERE id=?", stamp(), id); ferr != nil {
+						return ferr
+					}
+					changes.Updated++
+					changes.ID = id
+					return nil
+				}
 				changes.Skipped++
 				return nil
 			}
@@ -326,6 +345,18 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 				fresh = m.Messages[len(old):]
 			}
 			if len(fresh) == 0 {
+				fc, ferr := saveMemoryFilesTx(tx, id, refFiles)
+				if ferr != nil {
+					return ferr
+				}
+				if fc > 0 {
+					if _, ferr = tx.ExecContext(ctx, "UPDATE memories SET saved=? WHERE id=?", stamp(), id); ferr != nil {
+						return ferr
+					}
+					changes.Updated++
+					changes.ID = id
+					return nil
+				}
 				changes.Skipped++
 				return nil
 			}
@@ -333,6 +364,14 @@ func (s *Store) collectEvent(ctx context.Context, w Binding, ev SpoolEvent, home
 		}
 		if err = saveMemory(tx, &m, &changes); err != nil {
 			return err
+		}
+		if fc, ferr := saveMemoryFilesTx(tx, m.ID, refFiles); ferr != nil {
+			return ferr
+		} else if fc > 0 && changes.Added+changes.Updated == planChanges {
+			if _, ferr = tx.ExecContext(ctx, "UPDATE memories SET saved=? WHERE id=?", stamp(), m.ID); ferr != nil {
+				return ferr
+			}
+			changes.Updated++
 		}
 		if changes.Added+changes.Updated == planChanges {
 			return nil
@@ -484,4 +523,260 @@ func sessionPlans(event SpoolEvent, transcript, project string) []Memory {
 			Messages: []Message{{Role: "excerpt", Text: text}}, revision: float64(info.ModTime().UnixMicro()) / 1e6})
 	}
 	return plans
+}
+
+var (
+	mdLocalLinkPattern  = regexp.MustCompile(`(!?)\[[^\]]*\]\((<?)([^)\r\n]+?)(>?)\)`)
+	bareFileURIPattern  = regexp.MustCompile(`file:///[^\s<>)"'\]，。、；：！？]+`)
+	blockedDirSegments  = map[string]bool{".ssh": true, ".aws": true, ".gnupg": true, ".kube": true, ".docker": true, ".git": true, "keychains": true, ".local": true, "node_modules": true, ".venv": true, "venv": true, ".system_generated": true, "browser_sandbox": true}
+	blockedFileNames    = map[string]bool{".env": true, "settings.json": true, "auth.json": true, "tokens.json": true, "credentials": true, "credentials.json": true, "secrets.json": true, "secrets.yaml": true, "secrets.yml": true, ".netrc": true, ".npmrc": true, ".pypirc": true}
+	blockedFileExts     = map[string]bool{".pem": true, ".key": true, ".p12": true, ".pfx": true, ".jks": true, ".kdbx": true, ".db": true, ".sqlite": true, ".sqlite3": true, ".wal": true, ".shm": true, ".env": true}
+	antigravityAppNames = []string{"antigravity", "antigravity-ide", "antigravity-cli"}
+)
+
+func decodeLocalFileTarget(raw string, allowBareAbs bool) string {
+	s := strings.TrimSpace(raw)
+	s = strings.Trim(s, "<>\"'")
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(s), "file://") {
+		if idx := strings.IndexAny(s, "#?"); idx >= 0 {
+			s = s[:idx]
+		}
+		u, err := url.Parse(s)
+		if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || u.Path == "" {
+			return ""
+		}
+		return filepath.Clean(u.Path)
+	}
+	if allowBareAbs && strings.HasPrefix(s, "/") {
+		if idx := strings.IndexAny(s, "#?"); idx >= 0 {
+			s = s[:idx]
+		}
+		if decoded, err := url.PathUnescape(s); err == nil {
+			s = decoded
+		}
+		return filepath.Clean(s)
+	}
+	return ""
+}
+
+func extractLocalFilePaths(msgs []Message) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" || !filepath.IsAbs(p) || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, msg := range msgs {
+		for _, m := range mdLocalLinkPattern.FindAllStringSubmatch(msg.Text, -1) {
+			isImage := m[1] == "!"
+			target := strings.TrimSpace(m[3])
+			if fields := strings.Fields(target); len(fields) > 0 && m[2] == "" {
+				target = fields[0]
+			}
+			add(decodeLocalFileTarget(target, isImage))
+		}
+		for _, raw := range bareFileURIPattern.FindAllString(msg.Text, -1) {
+			raw = strings.TrimRight(raw, ".,;:)>]}。，、；：）】」》")
+			add(decodeLocalFileTarget(raw, false))
+		}
+	}
+	return out
+}
+
+func isSensitiveLocalPath(p string) bool {
+	cleaned := filepath.ToSlash(filepath.Clean(p))
+	parts := strings.Split(cleaned, "/")
+	for i, seg := range parts {
+		low := strings.ToLower(seg)
+		if low == "" {
+			continue
+		}
+		if i < len(parts)-1 && blockedDirSegments[low] {
+			return true
+		}
+		if i == len(parts)-1 {
+			if blockedFileNames[low] || strings.HasPrefix(low, ".env.") || strings.HasPrefix(low, "id_rsa") || strings.HasPrefix(low, "id_ed25519") || strings.HasPrefix(low, "id_ecdsa") || strings.HasPrefix(low, "id_dsa") {
+				return true
+			}
+			if blockedFileExts[strings.ToLower(path.Ext(low))] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isAntigravityBrainPath(real, realHome string) bool {
+	if realHome == "" {
+		return false
+	}
+	for _, app := range antigravityAppNames {
+		brainRoot := filepath.Join(realHome, ".gemini", app, "brain")
+		if under(brainRoot, real) {
+			rel, err := filepath.Rel(brainRoot, real)
+			if err != nil {
+				continue
+			}
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			if len(parts) >= 2 && safeSession.MatchString(parts[0]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSafeLocalRefPath(candidate, real, realWorkspace, realBrainDir, realHome string) bool {
+	if isSensitiveLocalPath(candidate) || isSensitiveLocalPath(real) {
+		return false
+	}
+	if realWorkspace != "" && realWorkspace != "/" && realWorkspace != realHome && under(realWorkspace, real) {
+		return true
+	}
+	if realBrainDir != "" && under(realBrainDir, real) {
+		return true
+	}
+	if isAntigravityBrainPath(real, realHome) {
+		return true
+	}
+	if realHome != "" && under(realHome, real) {
+		rel, err := filepath.Rel(realHome, real)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return false
+		}
+		firstSeg := strings.Split(filepath.ToSlash(rel), "/")[0]
+		if firstSeg == "" || strings.HasPrefix(firstSeg, ".") || strings.EqualFold(firstSeg, "Library") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func allowedSyncFileExt(ext string) (int64, bool) {
+	if _, ok := textFileExt[ext]; ok {
+		return maxSyncFileText, true
+	}
+	if ext == ".pdf" || ext == ".docx" || isMedia(ext) {
+		return maxSyncFileBinary, true
+	}
+	return 0, false
+}
+
+// collectReferencedFiles inspects local file references mentioned in conversation
+// messages (and Antigravity user-uploaded files in the session brain directory),
+// reading safe, bounded files for attachment to the synced memory.
+func collectReferencedFiles(msgs []Message, client, session, transcriptPath, workspace, home string) ([]SyncFile, map[string]int64) {
+	candidates := extractLocalFilePaths(msgs)
+	brainDir := ""
+	if client == "Antigravity" && transcriptPath != "" {
+		dir := filepath.Dir(filepath.Dir(filepath.Dir(transcriptPath)))
+		if filepath.Base(dir) == session {
+			brainDir = dir
+			uploadDir := filepath.Join(dir, ".user_uploaded")
+			if entries, err := os.ReadDir(uploadDir); err == nil {
+				sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+				for _, entry := range entries {
+					if entry.Type().IsRegular() {
+						candidates = append(candidates, filepath.Join(uploadDir, entry.Name()))
+					}
+				}
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	realHome := ""
+	if home != "" {
+		if r, err := filepath.EvalSymlinks(home); err == nil {
+			realHome = r
+		} else {
+			realHome = filepath.Clean(home)
+		}
+	}
+	realWorkspace := ""
+	if workspace != "" {
+		if r, err := filepath.EvalSymlinks(workspace); err == nil {
+			realWorkspace = r
+		}
+	}
+	realBrainDir := ""
+	if brainDir != "" {
+		if r, err := filepath.EvalSymlinks(brainDir); err == nil {
+			realBrainDir = r
+		}
+	}
+	var out []SyncFile
+	mtimes := map[string]int64{}
+	seenReal := map[string]bool{}
+	var total int64
+	for _, cand := range candidates {
+		if len(out) >= maxSyncFilesCount {
+			break
+		}
+		ext := strings.ToLower(filepath.Ext(cand))
+		maxSize, ok := allowedSyncFileExt(ext)
+		if !ok {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(cand)
+		if err != nil || seenReal[real] {
+			continue
+		}
+		if !isSafeLocalRefPath(cand, real, realWorkspace, realBrainDir, realHome) {
+			continue
+		}
+		info, err := os.Stat(real)
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSize {
+			continue
+		}
+		if total+info.Size() > maxSyncFilesTotal {
+			continue
+		}
+		f, err := os.Open(real)
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+		f.Close()
+		if err != nil || int64(len(data)) != info.Size() {
+			continue
+		}
+		sf := SyncFile{
+			Path: filepath.ToSlash(filepath.Clean(cand)),
+			Name: filepath.Base(cand),
+			Data: data,
+		}
+		name, sourcePath, typ, cleanData, valid := validateSyncFile(sf)
+		if !valid {
+			continue
+		}
+		seenReal[real] = true
+		total += int64(len(cleanData))
+		sf.Name, sf.Path, sf.Mime, sf.Data = name, sourcePath, typ, cleanData
+		out = append(out, sf)
+		mtimes[real] = info.ModTime().UnixNano()
+	}
+	return out, mtimes
+}
+
+func syncFilesFingerprint(files []SyncFile) string {
+	if len(files) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, f := range files {
+		b.WriteString(f.Path)
+		b.WriteByte(0)
+		b.WriteString(digest(string(f.Data)))
+		b.WriteByte('\n')
+	}
+	return digest(b.String())[:16]
 }

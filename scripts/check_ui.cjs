@@ -818,9 +818,60 @@ async function test(url,keyFile) {
       assert.equal(await p.locator('#modal input[name=project]').inputValue(), target);
       await p.keyboard.press('Escape');
     }
+
+    // Verify manual refresh button + synced local referenced file links & preview modal.
+    const accessKey = JSON.parse(fs.readFileSync(keyFile, 'utf8')).access_token;
+    const localDocPath = '/Users/demo/.gemini/antigravity/brain/ref-session-01/ownmem_arch.md';
+    const syncRes = await p.request.post(url + '/api/sync/session', {
+      headers: { Authorization: 'Bearer ' + accessKey, 'Content-Type': 'application/json' },
+      data: {
+        device: 'ui-test-mac',
+        batch_key: 'ui-ref-file-1',
+        client: 'Antigravity',
+        session_id: 'ref-session-01',
+        project: 'Ownmem',
+        title: '架构图与引用文件验证',
+        messages: [
+          { role: 'user', text: '请生成架构文档', at: '2026-12-16T15:30:00Z' },
+          {
+            role: 'assistant',
+            text: '请查看完整文档：[ownmem_arch.md](file://' + localDocPath + ')。',
+            at: '2026-12-16T15:31:00Z',
+          },
+        ],
+        files: [
+          {
+            path: localDocPath,
+            name: 'ownmem_arch.md',
+            mime: 'text/markdown; charset=utf-8',
+            data: Buffer.from('# Ownmem 架构说明\n\n这是随会话上传的本地引用文档。').toString('base64'),
+          },
+        ],
+      },
+    });
+    assert(syncRes.ok(), await syncRes.text());
+    await p.locator('[data-action=refresh]').click();
+    await p.locator('#notice').filter({ hasText: '已刷新' }).waitFor();
+    await p.locator('.entry').filter({ hasText: '架构图与引用文件验证' }).first().click();
+    await p.locator('.ref-files').filter({ hasText: '引用文件 · 1' }).waitFor();
+    const inlineLink = p.locator('#reader .file-ref-link').filter({ hasText: 'ownmem_arch.md' });
+    await inlineLink.waitFor();
+    await inlineLink.click();
+    await p.locator('#modal.file-viewer').waitFor();
+    await p.locator('#file-modal-content').filter({ hasText: '这是随会话上传的本地引用文档。' }).waitFor();
+    await p.locator('#file-toggle-raw').click();
+    await p.locator('#file-modal-content pre code').filter({ hasText: '# Ownmem 架构说明' }).waitFor();
+    const dlHref = await p.locator('#modal a[download]').getAttribute('href');
+    assert(dlHref && dlHref.startsWith('/api/files/'));
+    const dlRes = await p.request.get(url + dlHref);
+    assert.equal(dlRes.status(), 200);
+    assert((await dlRes.text()).includes('这是随会话上传的本地引用文档。'));
+    await p.keyboard.press('Escape');
+    await p.locator('#modal').waitFor({ state: 'hidden' });
+
     assert.deepEqual(errors, []);
     console.log(
-      'Verified browser import, search, copy, links, archive/delete, filters, Markdown, escaping and responsive layout.',
+      'Verified browser import, search, copy, links, archive/delete, filters, Markdown, escaping, refresh button, referenced files and responsive layout.',
     );
   } finally {
     await browser.close();

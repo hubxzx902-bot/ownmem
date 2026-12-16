@@ -22,6 +22,229 @@ type Attachment struct {
 	Bytes int64  `json:"bytes"`
 }
 
+type MemoryFile struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Path  string `json:"path,omitempty"`
+	Mime  string `json:"mime"`
+	Bytes int64  `json:"bytes"`
+	Saved string `json:"saved,omitempty"`
+}
+
+type SyncFile struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Mime string `json:"mime,omitempty"`
+	Data []byte `json:"data"`
+}
+
+const (
+	maxSyncFileText   = 2 << 20
+	maxSyncFileBinary = 6 << 20
+	maxSyncFilesCount = 12
+	maxSyncFilesTotal = 12 << 20
+)
+
+var textFileExt = map[string]string{
+	".md":       "text/markdown; charset=utf-8",
+	".markdown": "text/markdown; charset=utf-8",
+	".txt":      "text/plain; charset=utf-8",
+	".csv":      "text/plain; charset=utf-8",
+	".tsv":      "text/plain; charset=utf-8",
+	".json":     "text/plain; charset=utf-8",
+	".yaml":     "text/plain; charset=utf-8",
+	".yml":      "text/plain; charset=utf-8",
+	".toml":     "text/plain; charset=utf-8",
+	".xml":      "text/plain; charset=utf-8",
+	".html":     "text/plain; charset=utf-8",
+	".htm":      "text/plain; charset=utf-8",
+	".css":      "text/plain; charset=utf-8",
+	".js":       "text/plain; charset=utf-8",
+	".mjs":      "text/plain; charset=utf-8",
+	".cjs":      "text/plain; charset=utf-8",
+	".ts":       "text/plain; charset=utf-8",
+	".tsx":      "text/plain; charset=utf-8",
+	".jsx":      "text/plain; charset=utf-8",
+	".go":       "text/plain; charset=utf-8",
+	".py":       "text/plain; charset=utf-8",
+	".rs":       "text/plain; charset=utf-8",
+	".java":     "text/plain; charset=utf-8",
+	".kt":       "text/plain; charset=utf-8",
+	".swift":    "text/plain; charset=utf-8",
+	".c":        "text/plain; charset=utf-8",
+	".cc":       "text/plain; charset=utf-8",
+	".cpp":      "text/plain; charset=utf-8",
+	".h":        "text/plain; charset=utf-8",
+	".hpp":      "text/plain; charset=utf-8",
+	".sh":       "text/plain; charset=utf-8",
+	".zsh":      "text/plain; charset=utf-8",
+	".bash":     "text/plain; charset=utf-8",
+	".sql":      "text/plain; charset=utf-8",
+	".log":      "text/plain; charset=utf-8",
+	".svg":      "text/plain; charset=utf-8",
+}
+
+func initV8(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS memory_files (
+			id TEXT PRIMARY KEY,
+			memory TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+			source_path TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			mime TEXT NOT NULL,
+			bytes INTEGER NOT NULL,
+			blob TEXT NOT NULL REFERENCES blobs(hash),
+			saved TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS memory_files_memory ON memory_files(memory)`,
+		`CREATE INDEX IF NOT EXISTS memory_files_blob ON memory_files(blob)`,
+		`DROP TRIGGER IF EXISTS clear_blob`,
+		`CREATE TRIGGER clear_blob AFTER DELETE ON asset_links BEGIN
+			DELETE FROM blobs WHERE hash=old.blob
+				AND NOT EXISTS(SELECT 1 FROM asset_links WHERE blob=old.blob)
+				AND NOT EXISTS(SELECT 1 FROM memory_files WHERE blob=old.blob);
+		END`,
+		`DROP TRIGGER IF EXISTS clear_memory_file_blob`,
+		`CREATE TRIGGER clear_memory_file_blob AFTER DELETE ON memory_files BEGIN
+			DELETE FROM blobs WHERE hash=old.blob
+				AND NOT EXISTS(SELECT 1 FROM asset_links WHERE blob=old.blob)
+				AND NOT EXISTS(SELECT 1 FROM memory_files WHERE blob=old.blob);
+		END`,
+		`DROP TRIGGER IF EXISTS clear_memory_file_blob_update`,
+		`CREATE TRIGGER clear_memory_file_blob_update AFTER UPDATE OF blob ON memory_files WHEN old.blob<>new.blob BEGIN
+			DELETE FROM blobs WHERE hash=old.blob
+				AND NOT EXISTS(SELECT 1 FROM asset_links WHERE blob=old.blob)
+				AND NOT EXISTS(SELECT 1 FROM memory_files WHERE blob=old.blob);
+		END`,
+		`PRAGMA user_version=8`,
+	}
+	for _, stmt := range stmts {
+		if _, err = tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func validateSyncFile(f SyncFile) (name, sourcePath, typ string, data []byte, ok bool) {
+	sourcePath = strings.TrimSpace(strings.ReplaceAll(f.Path, "\\", "/"))
+	name = strings.TrimSpace(f.Name)
+	if name == "" && sourcePath != "" {
+		name = path.Base(sourcePath)
+	}
+	name = path.Base(strings.ReplaceAll(name, "\\", "/"))
+	if name == "" || name == "." || name == "/" || len(name) > 200 || len(f.Data) == 0 {
+		return "", "", "", nil, false
+	}
+	if len(sourcePath) > 1024 {
+		sourcePath = excerpt(sourcePath, 1024)
+	}
+	ext := strings.ToLower(path.Ext(name))
+	if t, isText := textFileExt[ext]; isText {
+		if len(f.Data) > maxSyncFileText {
+			return "", "", "", nil, false
+		}
+		text := string(f.Data)
+		if !validateText(text) || privateText(text) {
+			return "", "", "", nil, false
+		}
+		return name, sourcePath, t, f.Data, true
+	}
+	if len(f.Data) > maxSyncFileBinary {
+		return "", "", "", nil, false
+	}
+	switch {
+	case ext == ".pdf":
+		if !bytes.HasPrefix(f.Data, []byte("%PDF-")) {
+			return "", "", "", nil, false
+		}
+		return name, sourcePath, "application/pdf", f.Data, true
+	case ext == ".docx":
+		if _, err := docxText(f.Data); err != nil {
+			return "", "", "", nil, false
+		}
+		return name, sourcePath, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", f.Data, true
+	case strings.HasPrefix(media[ext], "image/"):
+		if http.DetectContentType(f.Data) != media[ext] {
+			return "", "", "", nil, false
+		}
+		return name, sourcePath, media[ext], f.Data, true
+	case strings.HasPrefix(media[ext], "audio/"):
+		if !isAudio(f.Data, ext) {
+			return "", "", "", nil, false
+		}
+		return name, sourcePath, media[ext], f.Data, true
+	default:
+		return "", "", "", nil, false
+	}
+}
+
+func saveMemoryFilesTx(tx *sql.Tx, memoryID string, files []SyncFile) (int, error) {
+	if memoryID == "" || len(files) == 0 {
+		return 0, nil
+	}
+	changed := 0
+	var total int64
+	seen := map[string]bool{}
+	now := stamp()
+	for _, raw := range files {
+		if len(seen) >= maxSyncFilesCount {
+			break
+		}
+		name, sourcePath, typ, data, ok := validateSyncFile(raw)
+		if !ok {
+			continue
+		}
+		if total+int64(len(data)) > maxSyncFilesTotal {
+			continue
+		}
+		key := sourcePath
+		if key == "" {
+			key = name
+		}
+		fileID := "f_" + digest(memoryID+"\x00"+key)[:24]
+		if seen[fileID] {
+			continue
+		}
+		seen[fileID] = true
+		total += int64(len(data))
+
+		sum := sha256.Sum256(data)
+		blobKey := "asset:" + hex.EncodeToString(sum[:])
+
+		var existingBlob, existingName, existingMime string
+		err := tx.QueryRow("SELECT blob,name,mime FROM memory_files WHERE id=?", fileID).Scan(&existingBlob, &existingName, &existingMime)
+		if err == nil && existingBlob == blobKey && existingName == name && existingMime == typ {
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return changed, err
+		}
+		if _, err = tx.Exec("INSERT OR IGNORE INTO blobs(hash,bytes) VALUES(?,?)", blobKey, data); err != nil {
+			return changed, err
+		}
+		if _, err = tx.Exec(`INSERT INTO memory_files(id,memory,source_path,name,mime,bytes,blob,saved)
+			VALUES(?,?,?,?,?,?,?,?)
+			ON CONFLICT(id) DO UPDATE SET
+				source_path=excluded.source_path,
+				name=excluded.name,
+				mime=excluded.mime,
+				bytes=excluded.bytes,
+				blob=excluded.blob,
+				saved=excluded.saved`,
+			fileID, memoryID, sourcePath, name, typ, int64(len(data)), blobKey, now); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
 var media = map[string]string{
 	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".png": "image/png",
 	".mp3": "audio/mpeg", ".wav": "audio/wav", ".flac": "audio/flac", ".m4a": "audio/mp4", ".aac": "audio/aac", ".oga": "audio/ogg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".webm": "audio/webm",
@@ -190,11 +413,27 @@ func (s *Store) enrich(m *Memory) error {
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
+	fileRows, err := s.db.Query("SELECT id,name,source_path,mime,bytes,saved FROM memory_files WHERE memory=? ORDER BY saved ASC, id ASC", m.ID)
+	if err != nil {
+		return err
+	}
+	for fileRows.Next() {
+		var mf MemoryFile
+		if err = fileRows.Scan(&mf.ID, &mf.Name, &mf.Path, &mf.Mime, &mf.Bytes, &mf.Saved); err != nil {
+			fileRows.Close()
+			return err
+		}
+		m.Files = append(m.Files, mf)
+	}
+	fileRows.Close()
+	if err = fileRows.Err(); err != nil {
+		return err
+	}
 	if !strings.HasPrefix(m.key, "asset:") && !strings.HasPrefix(m.ID, "a_") {
 		return nil
 	}
 	var f Attachment
-	err := s.db.QueryRow(`SELECT l.name,l.mime,length(b.bytes) FROM memories m JOIN asset_links l ON l.memory=m.id AND l.digest=m.digest JOIN blobs b ON b.hash=l.blob WHERE m.id=?`, m.ID).Scan(&f.Name, &f.Mime, &f.Bytes)
+	err = s.db.QueryRow(`SELECT l.name,l.mime,length(b.bytes) FROM memories m JOIN asset_links l ON l.memory=m.id AND l.digest=m.digest JOIN blobs b ON b.hash=l.blob WHERE m.id=?`, m.ID).Scan(&f.Name, &f.Mime, &f.Bytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = s.db.QueryRow("SELECT name,mime,length(data) FROM attachments WHERE memory=?", m.ID).Scan(&f.Name, &f.Mime, &f.Bytes)
 	}
@@ -222,6 +461,26 @@ func (s *Store) serveAttachment(w http.ResponseWriter, r *http.Request) {
 	if isMedia(strings.ToLower(path.Ext(name))) && r.URL.Query().Get("download") != "1" {
 		disposition = "inline"
 	}
+	w.Header().Set("Content-Type", typ)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(blob))
+}
+func (s *Store) serveMemoryFile(w http.ResponseWriter, r *http.Request) {
+	var name, typ string
+	var blob []byte
+	id := r.PathValue("id")
+	err := s.db.QueryRowContext(r.Context(), `SELECT f.name,f.mime,b.bytes FROM memory_files f JOIN blobs b ON b.hash=f.blob WHERE f.id=?`, id).Scan(&name, &typ, &blob)
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	disposition := "attachment"
+	ext := strings.ToLower(path.Ext(name))
+	if r.URL.Query().Get("download") != "1" && (isMedia(ext) || (strings.HasPrefix(typ, "text/") && ext != ".svg" && ext != ".html" && ext != ".htm")) {
+		disposition = "inline"
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", typ)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")

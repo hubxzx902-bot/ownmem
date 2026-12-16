@@ -471,6 +471,28 @@ function provenance(m) {
  ${sources.map((o) => `<button data-action="origin" data-id="${esc(o.id)}">${sourceIcon(o.source)}${esc(o.source)} · ${esc(writtenBy(o))}<span class="clip">${esc(o.project)} / ${esc(o.file || o.title)}</span><small>${m.id === o.id ? '当前来源' : '查看原文'}</small></button>`).join('')}
  ${versions.map((v, i) => `<button data-action="version" data-index="${i}">${ico('Clock', 16)}${v.conflict ? '待核对' : '历史版本'}<span class="clip">${esc(v.title)}</span><small>${shortDate(v.revised || v.saved, 'long')}</small></button>`).join('')}</details>`;
 }
+function formatBytes(n) {
+  if (!n || n < 1024) return (n || 0) + ' B';
+  if (n < 1024 * 1024) return Math.ceil(n / 1024) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function referencedFiles(m) {
+  const files = m.files || [];
+  if (!files.length) return '';
+  return `<details class="source-details ref-files" open><summary>${ico('Files', 16)}引用文件 · ${files.length} ${ico('ChevronDown', 14)}</summary>
+ <div class="ref-file-list">${files
+   .map(
+     (f) => `<div class="ref-file-row">
+   <button type="button" class="ref-file-open" data-action="preview-file" data-file-id="${esc(f.id)}" title="${esc(f.path || f.name)}">
+     ${ico('FileText', 15)}
+     <span class="clip">${esc(f.name)}</span>
+     <small>${esc(formatBytes(f.bytes))}</small>
+   </button>
+   <a class="icon small ref-file-dl" download href="/api/files/${encodeURIComponent(f.id)}?download=1" title="下载 ${esc(f.name)}" aria-label="下载 ${esc(f.name)}">${ico('Download', 15)}</a>
+ </div>`,
+   )
+   .join('')}</div></details>`;
+}
 function attachment(m) {
   const file = m.attachment;
   if (!file) return '';
@@ -507,6 +529,7 @@ export function drawDoc(focus = false) {
   <div class="labels">${m.tags.map((t) => `<button class="tag" data-action="tag" data-key="${esc(t)}"><span>#</span>${esc(t)}</button>`).join('')}<button data-action="edit" class="tag edit-tag" aria-label="编辑标题、项目与标签" title="编辑标题、项目与标签">${ico('Plus', 14)}${m.tags.length ? '' : '添加标签'}</button></div>
   ${provenance(m)}
   ${attachment(m)}
+  ${referencedFiles(m)}
   ${m.insights?.length ? `<details class="insight-stack" open><summary>${ico('BookMarked', 16)}结构化记忆 · ${m.insights.length}</summary>${cards(m.insights, true)}</details>` : ''}
   ${m.summary ? `<details class="digest" open><summary>${ico('Sparkles', 16)} 提炼要点 · 模型生成</summary><div class="rich">${renderProse(m.summary, esc, 0, false)}</div></details>` : ''}
   <div class="thread">${m.messages
@@ -519,7 +542,7 @@ export function drawDoc(focus = false) {
        ${m.archived ? '' : action('remember', 'Bookmark', '从原文记录记忆', `data-index="${i}"`)}
        ${action('message', 'Copy', '复制这条原文', `data-index="${i}"`)}
        ${action('anchor', 'Link2', '复制定位链接', `data-index="${i}"`)}</div>
-      <div class="prose ${st.raw ? 'plain' : 'rich'}">${renderProse(msg.text, highlight, st.seq === i && focus ? st.offset : 0, st.raw)}</div>
+      <div class="prose ${st.raw ? 'plain' : 'rich'}">${renderProse(msg.text, highlight, st.seq === i && focus ? st.offset : 0, st.raw, m.files)}</div>
      </section>`;
     })
     .join('')}</div>

@@ -394,3 +394,170 @@ func TestRunSetupAndInstallScript(t *testing.T) {
 		}
 	}
 }
+
+func TestReferencedLocalFilesSyncAndServe(t *testing.T) {
+	s := testStore(t, nil)
+	auth, err := openAccess(s.cfg.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s.serverHandler("http://127.0.0.1", auth))
+	defer srv.Close()
+
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID := "476248c6-73c5-4e2f-b0ee-8fb7f68163d5"
+	brainDir := filepath.Join(home, ".gemini", "antigravity", "brain", sessionID)
+	logDir := filepath.Join(brainDir, ".system_generated", "logs")
+	uploadDir := filepath.Join(brainDir, ".user_uploaded")
+	ws := filepath.Join(home, "workspace", "ownmem")
+	docsDir := filepath.Join(ws, "docs")
+	for _, d := range []string{logDir, uploadDir, docsDir, filepath.Join(ws, ".git")} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Safe referenced files: brain markdown artifact, workspace doc, and .user_uploaded PNG.
+	brainDoc := filepath.Join(brainDir, "ownmem_memory_architecture.md")
+	if err := os.WriteFile(brainDoc, []byte("# Ownmem 架构\n\n完整架构说明。"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wsDoc := filepath.Join(docsDir, "architecture.md")
+	if err := os.WriteFile(wsDoc, []byte("# 系统架构\n\n支持本地引用文件上传。"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal valid 1x1 PNG
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+	uploadedImg := filepath.Join(uploadDir, "shot.png")
+	if err := os.WriteFile(uploadedImg, pngBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Sensitive files that MUST be skipped.
+	envFile := filepath.Join(ws, ".env")
+	if err := os.WriteFile(envFile, []byte("FOO=bar\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	secretDoc := filepath.Join(ws, "leaked.md")
+	if err := os.WriteFile(secretDoc, []byte("api_key=sk-1234567890abcdef123456"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write Antigravity transcript referencing all of these local files.
+	transcript := filepath.Join(logDir, "transcript.jsonl")
+	replyText := "请查看完整文档：\n" +
+		"[ownmem_memory_architecture.md](file://" + filepath.ToSlash(brainDoc) + ")\n" +
+		"[docs/architecture.md](file://" + filepath.ToSlash(wsDoc) + "#L1-L2)\n" +
+		"[.env](file://" + filepath.ToSlash(envFile) + ")\n" +
+		"[leaked.md](file://" + filepath.ToSlash(secretDoc) + ")"
+	rows := []map[string]any{
+		{"conversationId": sessionID, "type": "USER_INPUT", "timestamp": "2026-12-16T15:30:00Z", "content": "<USER_REQUEST>画一个当前的记忆架构图</USER_REQUEST>"},
+		{"conversationId": sessionID, "type": "PLANNER_RESPONSE", "timestamp": "2026-12-16T15:33:00Z", "content": replyText},
+	}
+	var lines []string
+	for _, r := range rows {
+		b, _ := json.Marshal(r)
+		lines = append(lines, string(b))
+	}
+	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	spoolDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OWNMEM_REMOTE_SPOOL_DIR", spoolDir)
+	t.Setenv("OWNMEM_DISABLE_AUTO_FLUSH", "1")
+	t.Setenv("OWNMEM_ACCESS_FILE", filepath.Join(s.cfg.dir, "auth", "settings.json"))
+
+	spoolRemoteStop(SpoolEvent{Root: ws, Client: "Antigravity", Session: sessionID, File: transcript}, "antigravity", srv.URL, 0)
+	pushed, skipped, failed, err := flushRemoteSpool(t.Context(), home, srv.URL, "antigravity", spoolDir, 0, 0)
+	if err != nil || pushed != 1 || failed != 0 {
+		t.Fatalf("flushRemoteSpool pushed=%d skipped=%d failed=%d err=%v", pushed, skipped, failed, err)
+	}
+
+	memID := "x_" + digest("Antigravity\x00"+sessionID)[:32]
+	m, err := readMemory(s.db, memID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.enrich(&m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Files) != 3 {
+		t.Fatalf("expected 3 uploaded safe files (brain md, ws md, uploaded png), got %d: %+v", len(m.Files), m.Files)
+	}
+	byName := map[string]MemoryFile{}
+	for _, f := range m.Files {
+		byName[f.Name] = f
+	}
+	if byName["ownmem_memory_architecture.md"].ID == "" || byName["architecture.md"].ID == "" || byName["shot.png"].ID == "" {
+		t.Fatalf("missing expected files: %+v", byName)
+	}
+	if _, leaked := byName[".env"]; leaked {
+		t.Fatal(".env should not be uploaded")
+	}
+	if _, leaked := byName["leaked.md"]; leaked {
+		t.Fatal("leaked.md with secret should not be uploaded")
+	}
+
+	// Verify GET /api/files/{id} serves the file with sandbox CSP & nosniff.
+	var keyDoc struct {
+		Token string `json:"access_token"`
+	}
+	keyRaw, err := os.ReadFile(filepath.Join(s.cfg.dir, "auth", "settings.json"))
+	if err != nil || json.Unmarshal(keyRaw, &keyDoc) != nil || keyDoc.Token == "" {
+		t.Fatalf("read access_token failed: err=%v", err)
+	}
+	req, _ := http.NewRequest("GET", srv.URL+"/api/files/"+byName["ownmem_memory_architecture.md"].ID, nil)
+	req.Header.Set("Authorization", "Bearer "+keyDoc.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox") || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected /api/files response: status=%d csp=%q nosniff=%q", resp.StatusCode, resp.Header.Get("Content-Security-Policy"), resp.Header.Get("X-Content-Type-Options"))
+	}
+	var bodyBuf bytes.Buffer
+	_, _ = bodyBuf.ReadFrom(resp.Body)
+	if !strings.Contains(bodyBuf.String(), "完整架构说明") {
+		t.Fatalf("unexpected file content: %q", bodyBuf.String())
+	}
+
+	// Update referenced doc on disk without changing transcript messages, then re-sync:
+	// verify file content updates AND old orphaned blob is cleaned up.
+	if err := os.WriteFile(brainDoc, []byte("# Ownmem 架构 v2\n\n更新后的架构文档。"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spoolRemoteStop(SpoolEvent{Root: ws, Client: "Antigravity", Session: sessionID, File: transcript}, "antigravity", srv.URL, 0)
+	pushed, skipped, failed, err = flushRemoteSpool(t.Context(), home, srv.URL, "antigravity", spoolDir, 0, 0)
+	if err != nil || pushed != 1 || failed != 0 {
+		t.Fatalf("second flushRemoteSpool after doc edit pushed=%d skipped=%d failed=%d err=%v", pushed, skipped, failed, err)
+	}
+	var blobCount int
+	if err := s.db.QueryRow("SELECT count(*) FROM blobs").Scan(&blobCount); err != nil || blobCount != 3 {
+		t.Fatalf("expected 3 blobs (old replaced blob cleaned), got %d err=%v", blobCount, err)
+	}
+
+	// Deleting the memory cascades memory_files and cleans up all blobs.
+	if err := s.remove(memID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("SELECT count(*) FROM blobs").Scan(&blobCount); err != nil || blobCount != 0 {
+		t.Fatalf("expected 0 blobs after memory delete, got %d err=%v", blobCount, err)
+	}
+}

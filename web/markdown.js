@@ -3,6 +3,8 @@ import MarkdownIt from './vendor/markdown-it.js';
 // Do not turn untrusted archives into executable HTML or automatic network requests.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
+const baseValidateLink = md.validateLink;
+md.validateLink = (url) => /^ownmem-file:\/\/[a-zA-Z0-9_-]+(?:#[^\s]*)?$/.test(url) || baseValidateLink(url);
 const escape = md.utils.escapeHtml;
 function webLink(href) {
   if (!/^https?:\/\//i.test(href)) return '';
@@ -14,16 +16,125 @@ function webLink(href) {
   }
 }
 
+function normalizeLocalPath(raw, allowBareAbs = false) {
+  let s = String(raw || '').trim().replace(/^<|>$/g, '');
+  if (!s) return null;
+  let fragment = '';
+  const hashIdx = s.indexOf('#');
+  if (hashIdx >= 0) {
+    fragment = s.slice(hashIdx);
+    s = s.slice(0, hashIdx);
+  }
+  const qIdx = s.indexOf('?');
+  if (qIdx >= 0) s = s.slice(0, qIdx);
+  if (/^file:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if (u.hostname && u.hostname.toLowerCase() !== 'localhost') return null;
+      s = decodeURIComponent(u.pathname);
+    } catch {
+      return null;
+    }
+  } else if (allowBareAbs && s.startsWith('/')) {
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      /* keep raw */
+    }
+  } else {
+    return null;
+  }
+  s = s.replace(/\\/g, '/').replace(/\/+/g, '/');
+  return { path: s, fragment };
+}
+
+function rewriteLocalFileLinks(text, files) {
+  if (!files?.length || (!text.includes('file://') && !text.includes('!['))) return text;
+  const byPath = new Map();
+  for (const f of files) {
+    if (!f?.id || !f?.path) continue;
+    const norm = String(f.path).replace(/\\/g, '/').replace(/\/+/g, '/');
+    byPath.set(norm, f);
+    byPath.set(norm.toLowerCase(), f);
+  }
+  if (!byPath.size) return text;
+  const lookup = (p) => byPath.get(p) || byPath.get(p.toLowerCase());
+  const lines = text.split('\n');
+  let fence = '';
+  return lines
+    .map((line) => {
+      const trimmed = line.trim();
+      if (fence) {
+        if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === '') fence = '';
+        return line;
+      }
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        const ch = trimmed[0];
+        let n = 0;
+        while (trimmed[n] === ch) n++;
+        fence = ch.repeat(n);
+        return line;
+      }
+      let out = line.replace(/(!?)\[([^\]]*)\]\((<?)([^)\r\n]+?)(>?)\)/g, (full, bang, label, lt, target, gt) => {
+        const isImg = bang === '!';
+        const cleaned = lt ? target.trim() : target.trim().split(/\s+/)[0];
+        const ref = normalizeLocalPath(cleaned, isImg);
+        if (!ref) return full;
+        const file = lookup(ref.path);
+        if (!file) return full;
+        const suffix = /^#L\d+(?:-L?\d+)?$/i.test(ref.fragment) ? ref.fragment : '';
+        return `${bang}[${label}](ownmem-file://${file.id}${suffix})`;
+      });
+      out = out.replace(/(^|[\s(（【「《>])(file:\/\/\/[^\s<>)"'\]，。、；：！？]+)/g, (full, lead, uri) => {
+        const trimmedUri = uri.replace(/[.,;:)>\]}。，、；：）】」》]+$/, '');
+        const tail = uri.slice(trimmedUri.length);
+        const ref = normalizeLocalPath(trimmedUri, false);
+        if (!ref) return full;
+        const file = lookup(ref.path);
+        if (!file) return full;
+        const suffix = /^#L\d+(?:-L?\d+)?$/i.test(ref.fragment) ? ref.fragment : '';
+        return `${lead}[${file.name}${suffix}](ownmem-file://${file.id}${suffix})${tail}`;
+      });
+      return out;
+    })
+    .join('\n');
+}
+
+function parseMemoryFileHref(href, env) {
+  const m = /^ownmem-file:\/\/([a-zA-Z0-9_-]+)(#L\d+(?:-L?\d+)?)?$/i.exec(href || '');
+  if (!m) return null;
+  const file = env?.filesById?.get(m[1]);
+  if (!file) return null;
+  return { file, fragment: m[2] || '' };
+}
+
 const rules = md.renderer.rules;
 rules.link_open = (tokens, i, opts, env) => {
-  const href = webLink(tokens[i].attrGet('href') || '');
+  const rawHref = tokens[i].attrGet('href') || '';
+  const local = parseMemoryFileHref(rawHref, env);
+  if (local) {
+    env.closeLink = '</a>';
+    const id = escape(local.file.id);
+    const title = escape((local.file.path || local.file.name) + local.fragment);
+    return `<a class="file-ref-link" href="/api/files/${id}" data-action="preview-file" data-file-id="${id}" data-fragment="${escape(local.fragment)}" title="${title}">`;
+  }
+  const href = webLink(rawHref);
   env.closeLink = href ? '</a>' : '</span>';
   return href ? `<a href="${escape(href)}" target="_blank" rel="noopener noreferrer">` : '<span>';
 };
 rules.link_close = (tokens, i, opts, env) => env.closeLink;
 rules.image = (tokens, i, opts, env) => {
   const label = env.highlight(tokens[i].content || '图片');
-  const href = webLink(tokens[i].attrGet('src') || '');
+  const rawSrc = tokens[i].attrGet('src') || '';
+  const local = parseMemoryFileHref(rawSrc, env);
+  if (local) {
+    const id = escape(local.file.id);
+    if (local.file.mime?.startsWith('image/')) {
+      return `<a class="inline-file-img-wrap" href="/api/files/${id}" data-action="preview-file" data-file-id="${id}" title="${escape(local.file.name)}"><img class="inline-file-img" loading="lazy" src="/api/files/${id}" alt="${escape(tokens[i].content || local.file.name)}"></a>`;
+    }
+    return `<a class="file-ref-link" href="/api/files/${id}" data-action="preview-file" data-file-id="${id}" title="${escape(local.file.path || local.file.name)}">${label}</a>`;
+  }
+  const href = webLink(rawSrc);
   return href ? `<a href="${escape(href)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>` : label;
 };
 rules.table_open = () => '<div class="table-scroll" role="region" tabindex="0" aria-label="表格"><table>';
@@ -128,7 +239,7 @@ export function cleanReferences(text, compact = false) {
 }
 rules.hr = () => '\n';
 
-export function renderProse(text, highlight, offset, raw) {
+export function renderProse(text, highlight, offset, raw, files = null) {
   const chars = offset ? Array.from(text) : null;
   const inside = chars && offset > 0 && offset < chars.length;
   const literal = () => {
@@ -142,8 +253,15 @@ export function renderProse(text, highlight, offset, raw) {
     );
   };
   if (raw) return literal();
-  const env = { highlight, closeLink: '' };
-  const tokens = md.parse(cleanReferences(text), env);
+  const filesById = new Map();
+  if (Array.isArray(files)) {
+    for (const f of files) {
+      if (f?.id) filesById.set(f.id, f);
+    }
+  }
+  const env = { highlight, closeLink: '', filesById };
+  const source = rewriteLocalFileLinks(cleanReferences(text), files);
+  const tokens = md.parse(source, env);
   if (
     tokens.length === 3 &&
     tokens[1].type === 'inline' &&

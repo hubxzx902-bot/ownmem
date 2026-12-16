@@ -1,5 +1,6 @@
 import { channels, selectedSources } from './library.js';
 import { bindPaste, parsePaste } from './connect.js';
+import { renderProse } from './markdown.js';
 import { settings } from './settings.js';
 import { $, st, esc, api, notify, copyText, ico } from './view.js';
 
@@ -313,6 +314,71 @@ export async function showDialog(type, actions) {
         true,
       );
       break;
+    case 'preview-file': {
+      const file = (m?.files || []).find((x) => x.id === actions.fileId);
+      if (!file) {
+        notify('未找到该引用文件');
+        return;
+      }
+      const url = '/api/files/' + encodeURIComponent(file.id);
+      const isText = file.mime.startsWith('text/');
+      const isMarkdown = file.mime.startsWith('text/markdown') || /\.(md|markdown)$/i.test(file.name);
+      const isImage = file.mime.startsWith('image/');
+      const isAudio = file.mime.startsWith('audio/');
+      const sizeText =
+        !file.bytes || file.bytes < 1024
+          ? (file.bytes || 0) + ' B'
+          : file.bytes < 1024 * 1024
+            ? Math.ceil(file.bytes / 1024) + ' KB'
+            : (file.bytes / (1024 * 1024)).toFixed(1) + ' MB';
+      let body = `<div class="file-modal-bar">
+        <span class="file-modal-meta clip" title="${esc(file.path || file.name)}">${esc(file.path || file.name)} · ${esc(sizeText)}${actions.fragment ? ' ' + esc(actions.fragment) : ''}</span>
+        <span class="flex"></span>
+        ${isMarkdown ? '<button type="button" class="btn small" id="file-toggle-raw">显示原文</button>' : ''}
+        ${isText ? '<button type="button" class="btn small" id="file-copy-text">复制全文</button>' : ''}
+        <a class="btn small primary" download href="${url}?download=1">${ico('Download', 14)}下载</a>
+      </div>`;
+      let rawText = '';
+      if (isImage) {
+        body += `<div class="file-modal-media"><img src="${url}" alt="${esc(file.name)}"></div>`;
+      } else if (isAudio) {
+        body += `<div class="file-modal-media"><audio controls src="${url}"></audio></div>`;
+      } else if (isText) {
+        const res = await fetch(url);
+        if (res.status === 401) {
+          location.reload();
+          return;
+        }
+        if (!res.ok) throw Error('无法加载文件内容');
+        rawText = await res.text();
+        body += `<div id="file-modal-content" class="file-modal-body">${
+          isMarkdown
+            ? `<div class="rich">${renderProse(rawText, esc, 0, false)}</div>`
+            : `<pre class="file-modal-code" tabindex="0"><code>${esc(rawText)}</code></pre>`
+        }</div>`;
+      } else {
+        body += `<p class="help">此文件类型（${esc(file.mime)}）暂不支持页内预览，可直接下载查看。</p>`;
+      }
+      frame(esc(file.name), body);
+      dialog.className = 'file-viewer';
+      if (isText) {
+        let showRaw = !isMarkdown;
+        const toggleBtn = $('#file-toggle-raw');
+        const contentBox = $('#file-modal-content');
+        if (toggleBtn && contentBox) {
+          toggleBtn.onclick = () => {
+            showRaw = !showRaw;
+            toggleBtn.textContent = showRaw ? '阅读模式' : '显示原文';
+            contentBox.innerHTML = showRaw
+              ? `<pre class="file-modal-code" tabindex="0"><code>${esc(rawText)}</code></pre>`
+              : `<div class="rich">${renderProse(rawText, esc, 0, false)}</div>`;
+          };
+        }
+        const copyBtn = $('#file-copy-text');
+        if (copyBtn) copyBtn.onclick = () => copyText(rawText);
+      }
+      break;
+    }
     case 'remove':
       frame(
         '删除这条记忆？',

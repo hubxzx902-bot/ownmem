@@ -277,10 +277,13 @@ func respond(w http.ResponseWriter, x any, err error) {
 	json.NewEncoder(w).Encode(x)
 }
 func decode(w http.ResponseWriter, r *http.Request, x any) error {
+	return decodeWithLimit(w, r, x, 2<<20)
+}
+func decodeWithLimit(w http.ResponseWriter, r *http.Request, x any, limit int64) error {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		return errors.New("请提交 JSON 格式")
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if dec.Decode(x) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		return errors.New("请求格式不正确或内容过长")
@@ -294,6 +297,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	s.libraryAPI(mux)
 	s.automationAPI(mux, base)
 	mux.HandleFunc("GET /api/attachments/{id}", s.serveAttachment)
+	mux.HandleFunc("GET /api/files/{id}", s.serveMemoryFile)
 	for path, client := range mcpResources {
 		mux.Handle("POST "+path, s.mcpHandler(base, client))
 	}
@@ -341,7 +345,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	})
 	mux.HandleFunc("POST /api/sync/session", func(w http.ResponseWriter, r *http.Request) {
 		var in SyncSessionRequest
-		if err := decode(w, r, &in); err != nil {
+		if err := decodeWithLimit(w, r, &in, 24<<20); err != nil {
 			respond(w, nil, err)
 			return
 		}

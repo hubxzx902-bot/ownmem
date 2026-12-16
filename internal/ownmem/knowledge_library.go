@@ -102,9 +102,13 @@ func previewProject(tx *sql.Tx, name string) (projectPreview, error) {
 	if err := tx.QueryRow(`SELECT count(*) FROM versions v JOIN memories m ON m.id=v.memory WHERE m.project=?`, name).Scan(&p.Versions); err != nil {
 		return p, err
 	}
-	if err := tx.QueryRow(`WITH links AS (SELECT DISTINCT a.blob FROM asset_links a JOIN memories m ON m.id=a.memory WHERE m.project=?)
+	if err := tx.QueryRow(`WITH links AS (
+		SELECT a.blob FROM asset_links a JOIN memories m ON m.id=a.memory WHERE m.project=?
+		UNION
+		SELECT f.blob FROM memory_files f JOIN memories m ON m.id=f.memory WHERE m.project=?
+	)
     SELECT (SELECT count(*) FROM attachments a JOIN memories m ON m.id=a.memory WHERE m.project=?)+count(*),
-    count(*) FILTER (WHERE EXISTS(SELECT 1 FROM asset_links l JOIN memories m ON m.id=l.memory WHERE l.blob=links.blob AND m.project<>?)) FROM links`, name, name, name).Scan(&p.Files, &p.Shared); err != nil {
+    count(*) FILTER (WHERE EXISTS(SELECT 1 FROM asset_links l JOIN memories m ON m.id=l.memory WHERE l.blob=links.blob AND m.project<>?) OR EXISTS(SELECT 1 FROM memory_files f JOIN memories m ON m.id=f.memory WHERE f.blob=links.blob AND m.project<>?)) FROM links`, name, name, name, name, name).Scan(&p.Files, &p.Shared); err != nil {
 		return p, err
 	}
 	// Hash the exact scope, including archived entries, user edits, versions

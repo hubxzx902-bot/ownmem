@@ -55,8 +55,12 @@ func TestSchemaV5ToV6Migration(t *testing.T) {
 	}
 	defer s.db.Close()
 	var ver int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 7 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 8 {
 		t.Fatalf("user_version=%d err=%v", ver, err)
+	}
+	var mfTable string
+	if err = s.db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='memory_files'").Scan(&mfTable); err != nil || mfTable != "memory_files" {
+		t.Fatalf("memory_files table missing: %q err=%v", mfTable, err)
 	}
 	var tier, vkey, verified string
 	if err = s.db.QueryRow("SELECT tier FROM memories WHERE id='m_old'").Scan(&tier); err != nil || tier != "hot" {

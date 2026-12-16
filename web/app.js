@@ -168,7 +168,8 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
     }
     const hit = st.hits.find((it) => it.id === prefer) || st.hits[0];
     const target = hashTarget();
-    const id = focusLink ? target.id : hit?.id;
+    const keepCurrent = prefer && prefer === st.active && !st.hits.some((it) => it.id === prefer);
+    const id = focusLink ? target.id : keepCurrent ? prefer : hit?.id;
     drawList();
     if (!more && reader === readNo) {
       $('#entries').scrollTop = 0;
@@ -199,6 +200,29 @@ async function refresh() {
   st.facets = await api('status');
   st.optionsScope = null;
   drawNav();
+}
+async function manualRefresh(btn) {
+  if (btn?.disabled) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('spinning');
+  }
+  const readerScroll = $('#reader').scrollTop;
+  const activeBefore = st.active;
+  const inOverview = st.topics !== null;
+  try {
+    await refresh();
+    await load(inOverview ? null : activeBefore || null, false, false, false);
+    if (!inOverview && activeBefore && st.active === activeBefore) {
+      $('#reader').scrollTop = readerScroll;
+    }
+    notify('已刷新');
+  } finally {
+    if (btn) {
+      btn.classList.remove('spinning');
+      btn.disabled = false;
+    }
+  }
 }
 function clearLocation() {
   history.replaceState({}, '', location.pathname);
@@ -247,6 +271,15 @@ async function perform(btn) {
   const { action: a, key, id, index } = btn.dataset,
     m = st.doc;
   switch (a) {
+    case 'refresh':
+      return manualRefresh(btn);
+    case 'preview-file':
+      return showDialog('preview-file', {
+        browse,
+        afterChange,
+        fileId: btn.dataset.fileId,
+        fragment: btn.dataset.fragment || '',
+      });
     case 'overview':
       if (btn.classList.contains('project-crumb') && (!projectScope() || m.project !== st.filter.project)) {
         return browse({ project: m.project });
@@ -416,7 +449,13 @@ document.addEventListener('click', (ev) => {
     return;
   }
   const btn = ev.target.closest('[data-action]');
-  if (btn) perform(btn).catch((e) => notify(e.message));
+  if (btn) {
+    if (btn.tagName === 'A' && btn.dataset.action === 'preview-file') {
+      if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+      ev.preventDefault();
+    }
+    perform(btn).catch((e) => notify(e.message));
+  }
 });
 $('#query').addEventListener('input', (ev) => {
   clearTimeout(timer);
@@ -457,8 +496,10 @@ async function start() {
       if (t.id) $('#shell').classList.add('reading');
       await load(t.id, false, Boolean(t.id));
     }
-    setInterval(async () => {
-      if (document.hidden || $('#modal').open) return;
+    let polling = false;
+    const pollStatus = async () => {
+      if (polling || document.hidden || $('#modal').open) return;
+      polling = true;
       try {
         const prior = st.facets,
           f = await api('status');
@@ -467,24 +508,32 @@ async function start() {
           prior.all !== f.all ||
           prior.archived !== f.archived ||
           prior.insights !== f.insights ||
-          (st.topics !== null && prior.library_revision !== f.library_revision) ||
+          prior.library_revision !== f.library_revision ||
           prior.last_change !== f.last_change
         ) {
           st.optionsScope = null;
           drawNav();
-          if (!st.filter.q && (st.topics !== null || !$('#entries').scrollTop)) await load(st.active);
+          if (!st.filter.q && (st.topics !== null || !$('#entries').scrollTop)) {
+            await load(st.topics !== null ? null : st.active);
+          }
         } else if (prior.ready !== f.ready || prior.online !== f.online || prior.model !== f.model) {
           drawStatus();
           if (
             (st.topics !== null && prior.model !== f.model) ||
             (prior.ready < f.ready && f.ready === f.parts && (st.filter.q || st.topics !== null))
           )
-            await load(st.active);
+            await load(st.topics !== null ? null : st.active);
         }
       } catch {
         /* No background alerts while the local service is restarting. */
+      } finally {
+        polling = false;
       }
-    }, 4500);
+    };
+    setInterval(pollStatus, 4500);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pollStatus();
+    });
   } catch (err) {
     notify('无法载入记忆库，请检查本地服务');
     placeholder();
