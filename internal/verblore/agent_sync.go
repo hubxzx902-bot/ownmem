@@ -857,6 +857,7 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 	defer httpClient.CloseIdleConnections()
 
 	var cachedToken string
+	pushedRoots := map[string]bool{}
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			break
@@ -960,8 +961,30 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 		}
 		if rec.Added > 0 || rec.Updated > 0 || rec.Files > 0 {
 			pushed++
+			if workspace != "" {
+				pushedRoots[workspace] = true
+			}
 		} else {
 			skipped++
+		}
+	}
+	if pushed > 0 {
+		invalidateHookStartupCache(bucket)
+		// In real background CLI runs (settleDelay > 0), pre-warm local SessionStart
+		// caches for both Codex and Antigravity so the next turn starts in ~10ms with fresh handoffs.
+		if settleDelay > 0 && ctx.Err() == nil && envFirst("VERBLORE_DISABLE_AUTO_REFRESH", "OWNMEM_DISABLE_AUTO_REFRESH") != "1" {
+			warmed := 0
+			for root := range pushedRoots {
+				if warmed >= 2 || ctx.Err() != nil {
+					break
+				}
+				warmed++
+				for _, targetClient := range []string{"codex", "antigravity"} {
+					wctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+					_ = refreshHookStartupCache(wctx, targetClient, root, server, port)
+					cancel()
+				}
+			}
 		}
 	}
 	return pushed, skipped, failed, nil

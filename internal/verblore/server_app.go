@@ -134,6 +134,7 @@ func Run() {
 	syncProject := flag.String("project", "", "可选，与 -sync 搭配指定目标项目名")
 	syncNewOnly := flag.Bool("sync-new-only", false, "可选，与 -sync 搭配仅同步启动基线之后的新对话")
 	flushSpool := flag.Bool("flush-spool", false, "将本机远程 Stop Hook 待发队列推送到 Verblore 后退出")
+	hookRefresh := flag.Bool("hook-refresh", false, "后台异步刷新本机远程 SessionStart Hook 缓存后退出")
 	setupMode := flag.Bool("setup", false, "一键完成浏览器授权并安全合并 Codex / Antigravity 的 MCP 与 Hook 配置")
 	resumeID := flag.String("resume", "", "按记忆 ID（或 latest）拉取跨端续聊上下文并一键拉起 Codex 或 Antigravity 新会话")
 	resumeTurns := flag.Int("resume-turns", defaultResumeTurns, "与 -resume 搭配，附带最近几轮原文（0 表示仅摘要与结论，最多 16）")
@@ -252,6 +253,12 @@ func Run() {
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
 		_ = runFlushSpoolCLI(ctx, *serverURL, *mcpClient, *port)
+		return
+	}
+	if *hookRefresh {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_ = refreshHookStartupCache(ctx, *mcpClient, *workspace, *serverURL, *port)
 		return
 	}
 	if *login {

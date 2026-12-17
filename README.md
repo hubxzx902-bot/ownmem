@@ -155,7 +155,7 @@ python3 scripts/configure_hooks.py --port 17836
 
 `configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
-- **启动与按需语义召回**：`SessionStart` 注入项目核心记忆；`UserPromptSubmit` / `PreInvocation` 先做字面匹配，未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入），超时（本机 360ms / 云端 1800ms）或离线自动 fail-open 返回 `{}`。
+- **启动与按需语义召回**：`SessionStart` 注入项目核心记忆与近期跨端交接；云端模式内置本地 SWR 热缓存（命中 ~10ms 零阻塞，超 60s 后台异步刷新，会话同步后自动失效预热）与同轮重复 Hook 去重。`UserPromptSubmit` / `PreInvocation` 在本机模式下先做字面匹配、未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入）；在云端模式下仅在显式历史/决策/设计/续聊意图时发起远端查询，普通对话本地 ~10ms 直接放行，超时（本机 360ms / 云端 1800ms）或离线自动 fail-open 返回 `{}`。
 - **异步采集、云端直推与零费本机 CLI 整理**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；云端 `Stop` Hook 落盘后以短命后台任务异步直推当次会话至 `POST /api/sync/session`（不扫历史、无常驻进程，首次写入自动建项目并持久化绑定），实时会话默认静默 5 分钟防抖后整理，避免多轮对话重复消耗模型。在「记忆库设置 → 内容整理」切换为 **本机 CLI Worker** 后，云端不消耗外部整理 API，由已接入电脑上的 `codex` 或 `agy`（Antigravity CLI）自动领单、双端容错切换并回写（新设备通过 `curl -fsSL https://<域名>/install.sh | sh` 一键生效）；如需按项目补传历史会话，可按需运行 `verblore -sync -sync-once -mcp-client codex -server https://<域名> -workspace /项目绝对路径`。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
 
 ---

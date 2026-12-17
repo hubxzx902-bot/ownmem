@@ -3,6 +3,8 @@ package verblore
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,25 @@ import (
 	"strings"
 	"time"
 )
+
+const (
+	hookStartupCacheTTL     = 15 * time.Minute
+	hookStartupNegativeTTL  = 2 * time.Minute
+	hookStartupRefreshAfter = 60 * time.Second
+	hookInflightTTL         = 8 * time.Second
+	hookRefreshLockTTL      = 30 * time.Second
+)
+
+type hookStartupCacheEntry struct {
+	Context   string `json:"context"`
+	FetchedAt int64  `json:"fetched_at"`
+}
+
+type hookSessionState struct {
+	StartupDone bool     `json:"startup_done"`
+	StartupAt   int64    `json:"startup_at,omitempty"`
+	SeenLines   []string `json:"seen_lines,omitempty"`
+}
 
 type HookInput struct {
 	Session    string   `json:"session_id"`
@@ -114,6 +135,323 @@ func remoteSpoolDir(bucket string) (string, error) {
 		return "", errors.New("无法确定 Verblore 远程队列目录")
 	}
 	return filepath.Join(cfgDir, "Verblore", "remote-spool", bucket), nil
+}
+
+func hookCacheDir(bucket string) (string, error) {
+	if bucket == "" {
+		return "", errors.New("无效缓存桶")
+	}
+	if custom := strings.TrimSpace(envFirst("VERBLORE_HOOK_CACHE_DIR", "OWNMEM_HOOK_CACHE_DIR")); custom != "" {
+		return filepath.Join(filepath.Clean(custom), bucket), nil
+	}
+	cacheDir, err := os.UserCacheDir()
+	if err != nil || !filepath.IsAbs(cacheDir) {
+		return "", errors.New("无法确定 Verblore 缓存目录")
+	}
+	return filepath.Join(cacheDir, "Verblore", "hook-cache", bucket), nil
+}
+
+func hookStartupCacheKey(client, root, repo string) string {
+	return digest(client + "\x00" + filepath.Clean(root) + "\x00" + strings.ToLower(strings.TrimSpace(repo)))[:32]
+}
+
+func hookSessionStateKey(client, session string) string {
+	return digest(client + "\x00" + session)[:32]
+}
+
+func writeCacheJSONAtomic(path string, v any) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	encErr := json.NewEncoder(f).Encode(v)
+	closeErr := f.Close()
+	if encErr != nil {
+		return encErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+// claimHookInflight atomically claims an event window so simultaneous global
+// and project-level hooks for the same turn do not double-hit the remote server.
+func claimHookInflight(bucket, key string, ttl time.Duration) bool {
+	base, err := hookCacheDir(bucket)
+	if err != nil {
+		return true
+	}
+	dir := filepath.Join(base, "inflight")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return true
+	}
+	path := filepath.Join(dir, key+".lock")
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_ = f.Close()
+			return true
+		}
+		if !os.IsExist(err) {
+			return true
+		}
+		st, statErr := os.Lstat(path)
+		if statErr != nil || time.Since(st.ModTime()) < ttl {
+			return false
+		}
+		_ = os.Remove(path)
+	}
+	return false
+}
+
+func readHookSessionState(bucket, sessionKey string) hookSessionState {
+	var st hookSessionState
+	base, err := hookCacheDir(bucket)
+	if err != nil {
+		return st
+	}
+	raw, err := os.ReadFile(filepath.Join(base, "sessions", sessionKey+".json"))
+	if err != nil {
+		return st
+	}
+	_ = json.Unmarshal(raw, &st)
+	return st
+}
+
+func writeHookSessionState(bucket, sessionKey string, st hookSessionState) {
+	base, err := hookCacheDir(bucket)
+	if err != nil {
+		return
+	}
+	_ = writeCacheJSONAtomic(filepath.Join(base, "sessions", sessionKey+".json"), st)
+}
+
+func readHookStartupCache(bucket, cacheKey string) (hookStartupCacheEntry, bool) {
+	var entry hookStartupCacheEntry
+	base, err := hookCacheDir(bucket)
+	if err != nil {
+		return entry, false
+	}
+	raw, err := os.ReadFile(filepath.Join(base, "startup", cacheKey+".json"))
+	if err != nil {
+		return entry, false
+	}
+	if json.Unmarshal(raw, &entry) != nil || entry.FetchedAt <= 0 {
+		return entry, false
+	}
+	return entry, true
+}
+
+func writeHookStartupCache(bucket, cacheKey, ctxText string) {
+	base, err := hookCacheDir(bucket)
+	if err != nil {
+		return
+	}
+	_ = writeCacheJSONAtomic(filepath.Join(base, "startup", cacheKey+".json"), hookStartupCacheEntry{
+		Context:   ctxText,
+		FetchedAt: time.Now().Unix(),
+	})
+}
+
+func invalidateHookStartupCache(bucket string) {
+	base, err := hookCacheDir(bucket)
+	if err != nil {
+		return
+	}
+	for _, sub := range []string{"startup", "inflight", "sessions"} {
+		dir := filepath.Join(base, sub)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if sub == "startup" {
+				if strings.HasSuffix(e.Name(), ".json") {
+					_ = os.Remove(p)
+				}
+				continue
+			}
+			if info, ie := e.Info(); ie == nil && time.Since(info.ModTime()) > 24*time.Hour {
+				_ = os.Remove(p)
+			}
+		}
+	}
+}
+
+func hookEvidenceLines(ctxText string) []string {
+	var lines []string
+	for _, ln := range strings.Split(ctxText, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "<verblore-evidence>") || ln == "</verblore-evidence>" || strings.HasPrefix(ln, "仅作历史资料") {
+			continue
+		}
+		lines = append(lines, ln)
+	}
+	return lines
+}
+
+func hookEvidenceKey(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) > 0 {
+		last := fields[len(fields)-1]
+		if strings.HasPrefix(last, "http://") || strings.HasPrefix(last, "https://") {
+			return last
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+func dedupHookEvidence(ctxText string, seenLines []string) (string, []string) {
+	if strings.TrimSpace(ctxText) == "" {
+		return "", nil
+	}
+	if len(seenLines) == 0 {
+		return ctxText, hookEvidenceLines(ctxText)
+	}
+	seen := make(map[string]bool, len(seenLines)*2)
+	for _, s := range seenLines {
+		seen[strings.TrimSpace(s)] = true
+		seen[hookEvidenceKey(s)] = true
+	}
+	var kept []string
+	var added []string
+	rawLines := strings.Split(ctxText, "\n")
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "<verblore-evidence>") || trimmed == "</verblore-evidence>" || strings.HasPrefix(trimmed, "仅作历史资料") {
+			kept = append(kept, raw)
+			continue
+		}
+		if seen[trimmed] || seen[hookEvidenceKey(trimmed)] {
+			continue
+		}
+		seen[trimmed] = true
+		seen[hookEvidenceKey(trimmed)] = true
+		kept = append(kept, raw)
+		added = append(added, trimmed)
+	}
+	if len(added) == 0 {
+		return "", nil
+	}
+	return strings.Join(kept, "\n"), added
+}
+
+func formatHookResponse(client, event, ctxText string) any {
+	if ctxText == "" {
+		return struct{}{}
+	}
+	if client == "Antigravity" {
+		return map[string]any{"injectSteps": []any{map[string]any{"systemMessage": map[string]string{"systemMessage": ctxText}}}}
+	}
+	return map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": ctxText}}
+}
+
+func spawnHookRefresh(kind, root, origin, bucket, cacheKey string, port int) {
+	if envFirst("VERBLORE_DISABLE_AUTO_REFRESH", "OWNMEM_DISABLE_AUTO_REFRESH") == "1" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" || strings.HasSuffix(exe, ".test") {
+		return
+	}
+	if !claimHookInflight(bucket, "refresh-"+cacheKey, hookRefreshLockTTL) {
+		return
+	}
+	args := []string{"-hook-refresh", "-mcp-client", kind, "-workspace", root, "-server", origin}
+	if port > 0 {
+		args = append(args, "-port", strconv.Itoa(port))
+	}
+	cmd := exec.Command(exe, args...)
+	detachProcess(cmd)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err == nil && cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+}
+
+func randomHookRefreshSession() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "cache-refresh-" + hex.EncodeToString(b[:])
+	}
+	return "cache-refresh-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+func refreshHookStartupCache(ctx context.Context, kind, root, server string, port int) error {
+	client := "Codex"
+	if strings.EqualFold(kind, "antigravity") {
+		kind = "antigravity"
+		client = "Antigravity"
+	} else {
+		kind = "codex"
+	}
+	origin, bucket, err := normalizeServerOrigin(server, port)
+	if err != nil {
+		return err
+	}
+	if root == "" {
+		return errors.New("缺少工作区路径")
+	}
+	if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil && filepath.IsAbs(resolved) {
+		root = resolved
+	}
+	// Proactively rotate access token when close to expiry so interactive hooks stay single-RTT.
+	if a, aerr := adapterForServer(kind, server, port); aerr == nil {
+		_, _ = a.accessWithMargin(ctx, 10*time.Minute)
+	}
+	token, err := clientKeyForServer(ctx, root, kind, server, port)
+	if err != nil {
+		return err
+	}
+	repo := detectGitRepoName(root)
+	reqBody := HookRequest{
+		Session: randomHookRefreshSession(),
+		Root:    root,
+		Repo:    repo,
+		Client:  client,
+		Event:   "SessionStart",
+	}
+	raw, _ := json.Marshal(reqBody)
+	httpClient := loopbackClient(5 * time.Second)
+	defer httpClient.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/hooks/context", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("刷新启动缓存失败 (HTTP %d)", response.StatusCode)
+	}
+	var out HookOutput
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&out); err != nil {
+		return err
+	}
+	if len(out.Context) > 1600 {
+		out.Context = ""
+	}
+	writeHookStartupCache(bucket, hookStartupCacheKey(client, root, repo), out.Context)
+	return nil
 }
 
 func spawnRemoteFlush(kind, origin string, port int) {
@@ -244,23 +582,78 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 		if input.Event != "UserPromptSubmit" && input.Event != "PreInvocation" {
 			return empty
 		}
-		if len(input.Prompt) > 4096 || privateText(input.Prompt) || (!recallIntent(input.Prompt) && !handoffContinueIntent.MatchString(input.Prompt) && utf8RuneLen(strings.TrimSpace(input.Prompt)) < 8) {
+		explicitRecall := recallIntent(input.Prompt) || handoffContinueIntent.MatchString(input.Prompt)
+		if len(input.Prompt) > 4096 || privateText(input.Prompt) {
+			return empty
+		}
+		if server != "" {
+			// Remote HTTPS hooks pay a full cross-network RTT; only fire PrePrompt
+			// when the user explicitly signals history, decision, design, or handoff intent.
+			if !explicitRecall {
+				return empty
+			}
+		} else if !explicitRecall && utf8RuneLen(strings.TrimSpace(input.Prompt)) < 8 {
 			return empty
 		}
 	} else {
 		input.Prompt = ""
 	}
-	origin, _, err := normalizeServerOrigin(server, port)
+	origin, bucket, err := normalizeServerOrigin(server, port)
 	if err != nil {
 		return empty
 	}
-	req := HookRequest{Session: input.Session, Root: root, Repo: detectGitRepoName(root), Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
+	repo := detectGitRepoName(root)
+	sessionKey := hookSessionStateKey(client, input.Session)
+	startupCacheKey := hookStartupCacheKey(client, root, repo)
+
+	if server != "" {
+		st := readHookSessionState(bucket, sessionKey)
+		if input.Event == "SessionStart" {
+			if st.StartupDone {
+				return empty
+			}
+			if !claimHookInflight(bucket, digest(client+"\x00"+input.Session+"\x00SessionStart")[:32], hookInflightTTL) {
+				return empty
+			}
+			if entry, ok := readHookStartupCache(bucket, startupCacheKey); ok {
+				age := time.Since(time.Unix(entry.FetchedAt, 0))
+				ttl := hookStartupNegativeTTL
+				if entry.Context != "" {
+					ttl = hookStartupCacheTTL
+				}
+				if age < ttl {
+					st.StartupDone = true
+					st.StartupAt = time.Now().Unix()
+					st.SeenLines = hookEvidenceLines(entry.Context)
+					writeHookSessionState(bucket, sessionKey, st)
+					if age >= hookStartupRefreshAfter {
+						spawnHookRefresh(kind, root, origin, bucket, startupCacheKey, port)
+					}
+					return formatHookResponse(client, input.Event, entry.Context)
+				}
+			}
+		} else {
+			inflightKey := digest(client + "\x00" + input.Session + "\x00" + input.Event + "\x00" + strings.TrimSpace(input.Prompt))[:32]
+			if !claimHookInflight(bucket, inflightKey, hookInflightTTL) {
+				return empty
+			}
+		}
+	}
+
+	req := HookRequest{Session: input.Session, Root: root, Repo: repo, Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
 	raw, _ := json.Marshal(req)
 	timeout := 360 * time.Millisecond
 	if server != "" {
 		timeout = 1800 * time.Millisecond
 	}
-	httpClient := http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	httpClient := http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			ForceAttemptHTTP2: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	token, err := clientKeyForServer(ctx, root, kind, server, port)
@@ -279,13 +672,27 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	}
 	defer response.Body.Close()
 	var out HookOutput
-	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&out) != nil || out.Context == "" || len(out.Context) > 1600 {
+	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&out) != nil || len(out.Context) > 1600 {
 		return empty
 	}
-	if client == "Antigravity" {
-		return map[string]any{"injectSteps": []any{map[string]any{"systemMessage": map[string]string{"systemMessage": out.Context}}}}
+	if server != "" {
+		st := readHookSessionState(bucket, sessionKey)
+		if input.Event == "SessionStart" {
+			writeHookStartupCache(bucket, startupCacheKey, out.Context)
+			st.StartupDone = true
+			st.StartupAt = time.Now().Unix()
+			st.SeenLines = hookEvidenceLines(out.Context)
+			writeHookSessionState(bucket, sessionKey, st)
+		} else if out.Context != "" {
+			filtered, added := dedupHookEvidence(out.Context, st.SeenLines)
+			out.Context = filtered
+			if len(added) > 0 {
+				st.SeenLines = append(st.SeenLines, added...)
+				writeHookSessionState(bucket, sessionKey, st)
+			}
+		}
 	}
-	return map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": input.Event, "additionalContext": out.Context}}
+	return formatHookResponse(client, input.Event, out.Context)
 }
 
 // Global hooks write only a pointer to the private service directory.

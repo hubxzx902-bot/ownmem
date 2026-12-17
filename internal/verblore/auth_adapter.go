@@ -140,7 +140,13 @@ func (a adapterAuth) read() (adapterCredentials, error) {
 
 func loopbackClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Transport:     &http.Transport{},
+		Transport: &http.Transport{
+			ForceAttemptHTTP2:   true,
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     90 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       timeout,
 	}
@@ -187,11 +193,19 @@ func (a adapterAuth) exchange(ctx context.Context, form url.Values) (string, err
 // re-read the committed result after acquiring the lock. A Hook's own
 // sub-second context always wins over the normal client timeout.
 func (a adapterAuth) access(ctx context.Context) (string, error) {
+	return a.accessWithMargin(ctx, 60*time.Second)
+}
+
+func (a adapterAuth) accessWithMargin(ctx context.Context, margin time.Duration) (string, error) {
+	if margin < time.Second {
+		margin = time.Second
+	}
+	marginSec := int64(margin / time.Second)
 	key, err := a.read()
 	if err != nil {
 		return "", err
 	}
-	if key.Expires > time.Now().Unix()+60 {
+	if key.Expires > time.Now().Unix()+marginSec {
 		return key.Access, nil
 	}
 	if err := a.directory(true); err != nil {
@@ -220,7 +234,7 @@ func (a adapterAuth) access(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if key.Expires > time.Now().Unix()+60 {
+	if key.Expires > time.Now().Unix()+marginSec {
 		return key.Access, nil
 	}
 	return a.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {key.Refresh}})
