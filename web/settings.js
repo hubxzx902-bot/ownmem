@@ -146,7 +146,7 @@ function connectors(data) {
  <div class="ports">${snippets.map(([title, config]) => `<button type="button" class="test" data-copy="${esc(config)}">复制 ${title} 配置</button>`).join('')}</div>
  <output id="copied" role="status"></output>
  <h3>浏览器和移动端</h3><p class="help">电脑可从扩展菜单保存选中文字。云端部署后可直接用手机浏览器打开「移动端在线速记」（支持语音直录、快捷指令与仅写令牌），也保留离线采集页。</p>
- <div class="ports"><a href="/mobile" target="_blank" rel="noopener">打开移动端速记 (/mobile)</a><a href="/capture.html" download="Verblore-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
+ <div class="ports"><button type="button" class="test" data-copy="${esc(location.origin + '/mobile')}">复制移动端速记地址 (/mobile)</button><a href="/capture.html" download="Verblore-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
  </div>`;
 }
 function transcribeSection(t) {
@@ -185,7 +185,7 @@ function grantPanel() {
     </section>
     <section class="model-set">
       <h3>移动端 / 快捷指令仅写令牌（只写不读）</h3>
-      <p class="help">专供 <a href="/mobile" target="_blank" rel="noopener">/mobile</a> 或 iOS 快捷指令写入文字与语音。该令牌禁止调用任何读取、检索或删除接口，丢手机也不泄露历史记忆。</p>
+      <p class="help">专供移动端 <code>/mobile</code> 速记页或 iOS 快捷指令写入文字与语音。该令牌禁止调用任何读取、检索或删除接口，丢手机也不泄露历史记忆。</p>
       <div class="pair">
         <label>令牌名称<input id="wo-name" placeholder="例如：iPhone 快捷指令" maxlength="64" autocomplete="off"></label>
         <div class="pair-action"><button type="button" class="btn" id="wo-create">生成仅写令牌</button></div>
@@ -679,7 +679,7 @@ export async function settings() {
         out.hidden = false;
         out.innerHTML = `<p class="help"><b>令牌仅显示这一次，请立即复制保存：</b></p>
           <button type="button" class="address" data-copy="${esc(res.token)}">${esc(res.token)} ${ico('Copy', 15)}</button>
-          <p class="help">手机浏览器打开 <a href="/mobile" target="_blank" rel="noopener">${esc(location.origin + '/mobile')}</a> 粘贴此令牌即可免登录速记，或用于 iOS 快捷指令 POST <code>${esc(location.origin + '/api/capture/quick')}</code>。</p>`;
+          <p class="help">在手机浏览器打开 <code>${esc(location.origin + '/mobile')}</code> 粘贴此令牌即可免登录速记，或用于 iOS 快捷指令 POST <code>${esc(location.origin + '/api/capture/quick')}</code>。</p>`;
         await refreshGrants();
       } catch (err) {
         status.textContent = err.message;

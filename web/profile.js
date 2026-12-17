@@ -87,7 +87,7 @@ function renderProfile(reader) {
         <p class="help">把「你锁定的原则」与「AI 归纳的习惯」分开呈现；记录每次重要决策的结果，让历史成为校准器而不是锁链。</p>
       </div>
       <div class="profile-head-actions">
-        <a class="btn" href="/mobile" target="_blank" rel="noopener">${ico('NotebookPen', 15)} 移动端速记</a>
+        <button type="button" class="btn" data-profile-op="quick-capture">${ico('NotebookPen', 15)} 快捷速记 / 语音</button>
         <button type="button" class="btn primary" data-profile-op="new-statement">${ico('Plus', 15)} 声明原则 / 目标</button>
       </div>
     </header>
@@ -104,7 +104,7 @@ function renderProfile(reader) {
 function renderConstitutionPane(data) {
   const constit = data.constitution || [];
   const observed = data.observed || [];
-  const card = (f, isObserved) => `<article class="profile-card${f.locked ? ' locked' : ''}">
+  const card = (f, isObserved) => `<div class="profile-card${f.locked ? ' locked' : ''}">
     <div class="profile-card-top">
       <span class="badge kind-${esc(f.type)}">${esc(KIND_LABELS[f.type] || f.type)}</span>
       ${f.locked ? `<span class="badge lock-badge">${ico('ShieldCheck', 12)} 已锁定</span>` : ''}
@@ -115,17 +115,17 @@ function renderConstitutionPane(data) {
     </div>
     <p class="profile-stmt">${esc(f.statement)}</p>
     <div class="profile-card-actions">
-      <button type="button" class="link-btn" data-profile-open="${esc(f.memory)}" data-seq="${f.end_seq || 0}">查看原文</button>
+      <button type="button" class="profile-btn subtle" data-profile-open="${esc(f.memory)}" data-seq="${f.end_seq || 0}">查看原文</button>
       ${
         isObserved
-          ? `<button type="button" class="test" data-profile-review="${esc(f.id)}" data-decision="confirm-lock">认同并锁定</button>
-             <button type="button" class="test" data-profile-override="${esc(f.id)}" data-type="${esc(f.type)}" data-topic="${esc(f.topic)}">改写推翻</button>
-             <button type="button" class="test" data-profile-review="${esc(f.id)}" data-decision="reject">驳回</button>`
-          : `<button type="button" class="test" data-profile-override="${esc(f.id)}" data-type="${esc(f.type)}" data-topic="${esc(f.topic)}">更新推翻</button>
-             <button type="button" class="test" data-profile-review="${esc(f.id)}" data-decision="${f.locked ? 'unlock' : 'lock'}">${f.locked ? '解锁' : '锁定'}</button>`
+          ? `<button type="button" class="profile-btn accent" data-profile-review="${esc(f.id)}" data-decision="confirm-lock">认同并锁定</button>
+             <button type="button" class="profile-btn" data-profile-override="${esc(f.id)}" data-type="${esc(f.type)}" data-topic="${esc(f.topic)}">改写推翻</button>
+             <button type="button" class="profile-btn subtle" data-profile-review="${esc(f.id)}" data-decision="reject">驳回</button>`
+          : `<button type="button" class="profile-btn" data-profile-override="${esc(f.id)}" data-type="${esc(f.type)}" data-topic="${esc(f.topic)}">更新推翻</button>
+             <button type="button" class="profile-btn subtle" data-profile-review="${esc(f.id)}" data-decision="${f.locked ? 'unlock' : 'lock'}">${f.locked ? '解锁' : '锁定'}</button>`
       }
     </div>
-  </article>`;
+  </div>`;
 
   return `<section class="profile-section">
       <h3>一、我定义并锁定的原则、目标与边界 <small class="help">（后台整理永不自动覆盖）</small></h3>
@@ -155,7 +155,7 @@ function renderDecisionsPane(data) {
     .map((d) => {
       const r = d.review || { outcome_status: 'pending' };
       const stClass = 'outcome-' + (r.outcome_status || 'pending');
-      return `<article class="profile-card">
+      return `<div class="profile-card">
         <div class="profile-card-top">
           <span class="badge ${stClass}">${esc(OUTCOME_LABELS[r.outcome_status] || r.outcome_status)}</span>
           ${d.due ? '<span class="badge outcome-regretted">已到复盘日</span>' : ''}
@@ -171,10 +171,10 @@ function renderDecisionsPane(data) {
         ${r.lesson ? `<p class="help"><b>复盘教训：</b>${esc(r.lesson)}</p>` : ''}
         ${r.review_at ? `<p class="help"><b>复盘日期：</b>${esc(r.review_at)}</p>` : ''}
         <div class="profile-card-actions">
-          <button type="button" class="link-btn" data-profile-open="${esc(d.insight.memory)}" data-seq="${d.insight.end_seq || 0}">查看原决策对话</button>
-          <button type="button" class="test" data-decision-review="${esc(d.insight.id)}">记录结果 / 复盘</button>
+          <button type="button" class="profile-btn subtle" data-profile-open="${esc(d.insight.memory)}" data-seq="${d.insight.end_seq || 0}">查看原决策对话</button>
+          <button type="button" class="profile-btn accent" data-decision-review="${esc(d.insight.id)}">记录结果 / 复盘</button>
         </div>
-      </article>`;
+      </div>`;
     })
     .join('');
 
@@ -249,6 +249,140 @@ function renderSpacesPane(data) {
       <h3>按项目设置默认空间与外发策略</h3>
       ${rows || '<p class="help">暂无项目。</p>'}
     </section>`;
+}
+
+function openQuickCaptureModal() {
+  const modal = $('#modal');
+  modal.className = 'dialog';
+  const mobileURL = location.origin + '/mobile';
+  let mediaRecorder = null;
+  let chunks = [];
+  let recordedBlob = null;
+  modal.innerHTML = `<form autocomplete="off">
+    <header><h2 id="modalTitle">快捷速记 / 语音记录</h2><button type="button" class="icon close" aria-label="关闭">${ico('X')}</button></header>
+    <div class="fields">
+      <div class="pair">
+        <label>所属空间<select name="space">
+          <option value="personal" selected>个人 (personal)</option>
+          <option value="work">工作 (work)</option>
+          <option value="casual">闲聊 (casual)</option>
+          <option value="vault">私密 (vault)</option>
+        </select></label>
+        <label>记录类型<select name="type">
+          <option value="">随手记 / 聊天片段</option>
+          <option value="principle">锁定一条个人原则</option>
+          <option value="decision">记录一条重要决策</option>
+          <option value="goal">记录阶段目标</option>
+          <option value="pattern">记录行为模式</option>
+        </select></label>
+      </div>
+      <div class="pair">
+        <label>标题（可选）<input name="title" maxlength="120" placeholder="可留空自动截取首句"></label>
+        <label>项目（可选）<input name="project" maxlength="60" placeholder="留空自动识别"></label>
+      </div>
+      <label>内容<textarea name="text" rows="5" placeholder="粘贴手机 AI 聊天、随手想法，或点击下方直接录一段语音…"></textarea></label>
+      <div class="quick-media-row">
+        <button type="button" class="btn" id="qc-rec-btn">开始语音直录</button>
+        <input type="file" name="file" id="qc-file" accept="audio/*,image/*,.pdf" aria-label="选择音频图片或PDF" />
+      </div>
+      <audio id="qc-audio" controls hidden></audio>
+      <p class="help quick-mobile-tip">手机端访问同一地址可添加到主屏幕：<button type="button" class="profile-btn subtle" id="qc-copy-mobile">${ico('Copy', 13)} 复制手机端速记地址</button></p>
+      <p role="alert" id="qc-err"></p>
+    </div>
+    <footer><button type="button" class="btn close">取消</button><button type="submit" class="btn primary">保存</button></footer>
+  </form>`;
+
+  const stopRec = () => {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      try {
+        mediaRecorder.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  modal.querySelectorAll('.close').forEach((b) => (b.onclick = () => { stopRec(); modal.close(); }));
+  modal.onclose = stopRec;
+  modal.querySelector('#qc-copy-mobile').onclick = () =>
+    copyText(mobileURL, '已复制手机端速记地址（手机浏览器打开即可添加到桌面）');
+
+  const recBtn = modal.querySelector('#qc-rec-btn');
+  const audioEl = modal.querySelector('#qc-audio');
+  const errEl = modal.querySelector('#qc-err');
+  recBtn.onclick = async () => {
+    errEl.textContent = '';
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      mediaRecorder.stop();
+      recBtn.textContent = '开始语音直录';
+      recBtn.classList.remove('danger');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      errEl.textContent = '当前浏览器不支持麦克风直录，可直接选择音频文件上传。';
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      chunks = [];
+      recordedBlob = null;
+      const mime = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
+      mediaRecorder = new MediaRecorder(stream, { mimeType: mime });
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      mediaRecorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        recordedBlob = new Blob(chunks, { type: mime });
+        recordedBlob.name = `voice-${Date.now()}.${mime.includes('mp4') ? 'm4a' : 'webm'}`;
+        audioEl.src = URL.createObjectURL(recordedBlob);
+        audioEl.hidden = false;
+      };
+      mediaRecorder.start();
+      recBtn.textContent = '停止录音';
+      recBtn.classList.add('danger');
+    } catch (e) {
+      errEl.textContent = '无法开启麦克风：' + e.message;
+    }
+  };
+
+  modal.querySelector('form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    stopRec();
+    const f = ev.target;
+    errEl.textContent = '';
+    const text = f.text.value.trim();
+    const picked = modal.querySelector('#qc-file').files?.[0] || recordedBlob || null;
+    if (!text && !picked) {
+      errEl.textContent = '请输入内容或录制/选择一段语音。';
+      return;
+    }
+    try {
+      if (picked) {
+        const fd = new FormData();
+        fd.append('space', f.space.value);
+        if (f.type.value) fd.append('type', f.type.value);
+        if (f.title.value.trim()) fd.append('title', f.title.value.trim());
+        if (f.project.value.trim()) fd.append('project', f.project.value.trim());
+        if (text) fd.append('text', text);
+        fd.append('file', picked, picked.name || 'voice.webm');
+        await api('capture/quick', 'POST', fd);
+      } else {
+        await api('capture/quick', 'POST', {
+          space: f.space.value,
+          type: f.type.value,
+          title: f.title.value.trim(),
+          project: f.project.value.trim(),
+          text,
+        });
+      }
+      modal.close();
+      notify(picked?.type?.startsWith('audio/') ? '已保存语音，后台将自动转写并整理' : '已保存到记忆库');
+      await openProfileView(activeTab);
+    } catch (e) {
+      errEl.textContent = e.message;
+    }
+  };
+  modal.showModal();
 }
 
 function openStatementModal(defaults = {}) {
@@ -380,6 +514,9 @@ function bindProfileEvents(reader) {
       activeDecisionFilter = b.dataset.decisionFilter;
       renderProfile(reader);
     };
+  });
+  reader.querySelectorAll('[data-profile-op="quick-capture"]').forEach((b) => {
+    b.onclick = () => openQuickCaptureModal();
   });
   reader.querySelectorAll('[data-profile-op="new-statement"]').forEach((b) => {
     b.onclick = () => openStatementModal();
