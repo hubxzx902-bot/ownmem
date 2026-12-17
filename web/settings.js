@@ -83,7 +83,7 @@ function provider(key, p, workerStatus) {
  <button class="test" type="button" data-copy="${esc(manualWorkerCmd)}">${ico('Copy', 15)} <code>${esc(manualWorkerCmd)}</code></button>
  </div>
  <div class="fields" data-mode="cli">
- <p class="help">直接在当前 Verblore 所在服务器/主机上拉起已登录的 <code>codex</code> 或 <code>agy</code> CLI 执行后台结构化整理与空间分类（支持包含 <code>vault</code> 在内的全部空间，零整理 API 费，不依赖远程 Mac 开机）。</p>
+ <p class="help">直接在当前 Verblore 所在服务器/主机上拉起已登录的 <code>codex</code> 或 <code>agy</code> CLI 执行后台结构化整理（零整理 API 费，不依赖远程电脑开机）。</p>
  <label>CLI 后端优先级<input autocomplete="off" name="summary-cliBackend" placeholder="auto（默认优先 codex，自动降级 antigravity）" value="${esc(p.mode === 'cli' ? p.model || 'auto' : 'auto')}"></label>
  <small class="help" role="status">${esc(formatWorkerStatus(workerStatus))}</small>
  </div>`}
@@ -156,11 +156,11 @@ function transcribeSection(t) {
     <div class="set-title"><strong>${ico('Sparkles')}语音转写（音频速记）</strong>
     <select name="transcribe-mode" aria-label="语音转写模式">
       <option value="off" ${mode === 'off' ? 'selected' : ''}>关闭（仅保存原音频）</option>
-      <option value="local" ${mode === 'local' ? 'selected' : ''}>本机 Whisper CLI（零费用 · 含私密录音）</option>
-      <option value="worker" ${mode === 'worker' ? 'selected' : ''}>本机 Worker 领单转写（推荐云端 · 含私密录音）</option>
-      <option value="external" ${mode === 'external' ? 'selected' : ''}>外部 Whisper API（仅非私密录音）</option>
+      <option value="local" ${mode === 'local' ? 'selected' : ''}>本机 Whisper CLI（零费用）</option>
+      <option value="worker" ${mode === 'worker' ? 'selected' : ''}>本机 Worker 领单转写（推荐云端）</option>
+      <option value="external" ${mode === 'external' ? 'selected' : ''}>外部 Whisper API</option>
     </select></div>
-    <p class="help">为移动端语音速记与上传音频自动转写文字并入检索。<b>私密 (vault) 空间录音硬禁止外发外部转写 API</b>，仅走本机或 Worker 转写。</p>
+    <p class="help">为语音速记与上传音频自动转写文字并入检索，原音频始终保留可回听。</p>
     <div class="fields" data-transcribe-ext ${mode === 'external' ? '' : 'hidden'}>
       <div class="pair">
         <label>Base URL<input autocomplete="off" name="transcribe-externalBase" placeholder="https://api.openai.com/v1" value="${esc(cfg.externalBase || '')}"></label>
@@ -176,7 +176,7 @@ function grantPanel() {
   return `<div class="fields">
     <section class="model-set grant-start">
       <h3>连接新客户端</h3>
-      <p class="help">将指令交给能访问本机的 Agent，首次连接时在浏览器确认。授权时可单独勾选允许访问的记忆空间（默认不含私密 vault）。</p>
+      <p class="help">将指令交给能访问本机的 Agent，首次连接时在浏览器确认。凭证由客户端保管，无需复制密钥。</p>
       <div class="set-title">
         <select id="grant-client" aria-label="选择接入客户端">${clients.map(([name], i) => `<option value="${i}">${esc(name)}</option>`).join('')}</select>
         <button type="button" class="btn" id="grant-copy">${ico('Copy', 15)}复制接入指令</button>
@@ -193,7 +193,7 @@ function grantPanel() {
       <div id="wo-output" class="fields" hidden></div>
     </section>
     <div class="set-title"><h3 id="grants-heading">已授权客户端</h3><button class="test" type="button" id="grants-refresh">刷新</button></div>
-    <p class="help">可按设备精细控制允许访问的记忆空间（工作 / 个人 / 闲聊 / 私密）。撤销立即生效，其他授权不受影响。</p>
+    <p class="help">授权的客户端可检索和保存记忆库内容；移动端仅写令牌只能写入不可读取。撤销立即生效，其他授权不受影响。</p>
     <div id="grant-list" class="fields" aria-labelledby="grants-heading"></div>
     <p id="grant-status" role="status"></p>
     <p class="help">旧版通过访问密钥连接的客户端不在此列表中。迁移到浏览器授权后，请移除客户端的旧密钥引用。</p>
@@ -205,25 +205,11 @@ function grantRows(items) {
     year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   });
   if (!items.length) return '<p class="grant-empty">还没有授权的客户端</p>';
-  const allSp = [
-    ['work', '工作'],
-    ['personal', '个人'],
-    ['casual', '闲聊'],
-    ['vault', '私密'],
-  ];
   return items.map((g) => {
     const permissions = g.scope.split(' ');
-    const allowed = new Set(g.allowed_spaces || ['work', 'personal', 'casual']);
-    const spaceChecks = allSp
-      .map(
-        ([k, label]) =>
-          `<label class="check grant-sp-check"><input type="checkbox" data-grant-sp="${k}" ${allowed.has(k) ? 'checked' : ''}>${label}</label>`,
-      )
-      .join('');
     return `<section class="grant-row" data-grant="${esc(g.id)}">
       <div class="set-title"><strong>${esc(g.name)}${g.write_only ? ' <small class="badge">仅写不读</small>' : ''}</strong><button type="button" class="test revoke" data-revoke="ask">撤销</button></div>
       <p class="grant-details help"><span>${g.write_only ? '快捷写入专用' : permissions.includes('hooks') ? 'MCP 读写 · Hook 召回' : 'MCP 读写'}</span><span>${esc(g.resource)}</span></p>
-      <div class="grant-spaces">${spaceChecks}<button type="button" class="test" data-grant-save-spaces="${esc(g.id)}">保存空间</button></div>
       <p class="grant-details grant-used"><span>${g.last_used ? '最近访问 ' + date(g.last_used) : '尚未访问'}</span><span>${permissions.includes('offline_access') ? '自动续期' : g.write_only ? '长期有效（可随时撤销）' : '到期后需重新授权'}</span></p>
       <p class="grant-details help"><span>授权于 ${date(g.created)}</span><span>有效至 ${date(g.expires)}</span></p>
       <div class="grant-confirm" hidden>
@@ -674,28 +660,12 @@ export async function settings() {
       try {
         const res = await api('auth/grants/write-only', 'POST', {
           name: form.querySelector('#wo-name')?.value?.trim() || '移动端快捷写入',
-          allowed_spaces: ['work', 'personal', 'casual', 'vault'],
         });
         out.hidden = false;
         out.innerHTML = `<p class="help"><b>令牌仅显示这一次，请立即复制保存：</b></p>
           <button type="button" class="address" data-copy="${esc(res.token)}">${esc(res.token)} ${ico('Copy', 15)}</button>
           <p class="help">在手机浏览器打开 <code>${esc(location.origin + '/mobile')}</code> 粘贴此令牌即可免登录速记，或用于 iOS 快捷指令 POST <code>${esc(location.origin + '/api/capture/quick')}</code>。</p>`;
         await refreshGrants();
-      } catch (err) {
-        status.textContent = err.message;
-      } finally {
-        busy = b.disabled = false;
-      }
-      return;
-    }
-    if (b.dataset.grantSaveSpaces) {
-      const row = b.closest('[data-grant]');
-      const spaces = [...row.querySelectorAll('[data-grant-sp]:checked')].map((el) => el.dataset.grantSp);
-      busy = b.disabled = true;
-      try {
-        await api('auth/grants/' + encodeURIComponent(b.dataset.grantSaveSpaces), 'PATCH', { allowed_spaces: spaces });
-        status.textContent = '已更新该客户端的可见空间。';
-        notify('已更新授权空间');
       } catch (err) {
         status.textContent = err.message;
       } finally {

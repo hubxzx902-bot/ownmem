@@ -27,13 +27,6 @@
       </dl>
       <form method="post" data-id="{{.ID}}">
         <label>授权备注<input id="name" value="{{.Name}}" maxlength="64" required autocomplete="off" /></label>
-        <fieldset class="space-grant">
-          <legend>允许此客户端访问的记忆空间</legend>
-          <label><input type="checkbox" name="space" value="work" checked />工作 (work)</label>
-          <label><input type="checkbox" name="space" value="personal" checked />个人 (personal)</label>
-          <label><input type="checkbox" name="space" value="casual" checked />闲聊 (casual)</label>
-          <label><input type="checkbox" name="space" value="vault" />私密 (vault · 默认不开放，按需勾选)</label>
-        </fieldset>
         <div class="decisions">
           <button type="button" id="deny">拒绝</button>
           <button type="submit" id="allow" class="submit">允许访问</button>

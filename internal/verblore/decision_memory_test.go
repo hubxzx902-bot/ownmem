@@ -64,13 +64,14 @@ func TestSpacesGrantIsolationAndWriteOnlyToken(t *testing.T) {
 		t.Fatal("work-only scope must not resume vault memory")
 	}
 
-	// Default legacy grant (empty AllowedSpaces) allows non-vault spaces, never vault.
+	// Standard non-write-only grants have full read visibility; write-only tokens cannot read.
 	legacyScope := grantToAuthScope(mcpGrant{grantView: grantView{ID: "g_legacy"}})
-	if legacyScope.allowsVault() {
-		t.Fatal("legacy grant must not implicitly allow vault")
+	if !legacyScope.Unrestricted {
+		t.Fatal("standard MCP grant should have full read visibility")
 	}
-	if !legacyScope.allowsSpace(spaceWork, "工作项目") || !legacyScope.allowsSpace(spaceCasual, "随手记") || !legacyScope.allowsSpace(spaceUnassigned, "旧项目") {
-		t.Fatal("legacy grant should allow work/casual/unassigned")
+	woScope := grantToAuthScope(mcpGrant{grantView: grantView{ID: "g_wo", WriteOnly: true}})
+	if !woScope.WriteOnly || woScope.Unrestricted {
+		t.Fatal("write-only grant must restrict read access")
 	}
 
 	// HTTP-level check for write-only capture token: can POST /api/capture/quick, denied on POST /mcp.

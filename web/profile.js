@@ -1,13 +1,5 @@
 import { $, api, copyText, esc, ico, notify, shortDate, st } from './view.js';
 
-export const SPACE_LABELS = {
-  '': '待分类',
-  work: '工作',
-  personal: '个人',
-  casual: '闲聊',
-  vault: '私密',
-};
-
 const KIND_LABELS = {
   principle: '原则',
   goal: '目标',
@@ -26,17 +18,12 @@ const OUTCOME_LABELS = {
 };
 
 let activeTab = 'constitution';
-let activeSpace = '';
 let activeDecisionFilter = '';
 let cachedProfile = null;
 let lastBrief = null;
 
-export function spaceLabel(sp) {
-  return SPACE_LABELS[sp || ''] || '待分类';
-}
-
 export async function openProfileView(tab) {
-  if (tab) activeTab = tab;
+  if (tab && ['constitution', 'decisions', 'brief'].includes(tab)) activeTab = tab;
   st.profileView = true;
   st.entityView = false;
   st.active = '';
@@ -48,8 +35,7 @@ export async function openProfileView(tab) {
   reader.setAttribute('aria-label', '自我档案与决策复盘');
   reader.innerHTML = `<div class="profile-page"><p class="help">正在加载自我档案…</p></div>`;
   try {
-    const qs = activeSpace ? '?space=' + encodeURIComponent(activeSpace) : '';
-    cachedProfile = await api('profile' + qs);
+    cachedProfile = await api('profile');
     renderProfile(reader);
   } catch (e) {
     reader.innerHTML = `<div class="profile-page"><p class="help">${esc(e.message)}</p></div>`;
@@ -59,26 +45,16 @@ export async function openProfileView(tab) {
 function renderProfile(reader) {
   const data = cachedProfile;
   if (!data) return;
-  const stats = data.space_stats || {};
   const tabs = [
     ['constitution', `自我档案 (${(data.constitution || []).length})`],
     ['decisions', `决策复盘 (${(data.decisions || []).length}${data.due_count ? ' · 到期 ' + data.due_count : ''})`],
     ['brief', '决策简报（魔鬼代言人）'],
-    ['spaces', `空间与分类${stats.unassigned ? ' · 待分 ' + stats.unassigned : ''}`],
   ];
-
-  const spaceBar = ['', 'work', 'personal', 'casual', 'vault']
-    .map(
-      (sp) =>
-        `<button type="button" class="pill${activeSpace === sp ? ' active' : ''}" data-profile-space="${esc(sp)}">${esc(sp ? SPACE_LABELS[sp] : '全部空间')}</button>`,
-    )
-    .join('');
 
   let pane = '';
   if (activeTab === 'constitution') pane = renderConstitutionPane(data);
   else if (activeTab === 'decisions') pane = renderDecisionsPane(data);
-  else if (activeTab === 'brief') pane = renderBriefPane();
-  else pane = renderSpacesPane(data);
+  else pane = renderBriefPane();
 
   reader.innerHTML = `<div class="profile-page">
     <header class="profile-head">
@@ -94,7 +70,6 @@ function renderProfile(reader) {
     <div class="profile-tabs">${tabs
       .map(([k, label]) => `<button type="button" class="tab-btn${activeTab === k ? ' active' : ''}" data-profile-tab="${k}">${esc(label)}</button>`)
       .join('')}</div>
-    ${activeTab === 'constitution' || activeTab === 'decisions' ? `<div class="profile-spaces">${spaceBar}</div>` : ''}
     <div class="profile-body">${pane}</div>
   </div>`;
 
@@ -159,7 +134,6 @@ function renderDecisionsPane(data) {
         <div class="profile-card-top">
           <span class="badge ${stClass}">${esc(OUTCOME_LABELS[r.outcome_status] || r.outcome_status)}</span>
           ${d.due ? '<span class="badge outcome-regretted">已到复盘日</span>' : ''}
-          ${d.space ? `<span class="badge">${esc(spaceLabel(d.space))}</span>` : ''}
           <strong>${esc(d.insight.topic)}</strong>
           <span class="flex"></span>
           <small class="help">${esc(d.insight.project)} · ${shortDate(d.insight.conversation_at || d.insight.saved)}</small>
@@ -193,13 +167,6 @@ function renderBriefPane() {
     <p class="help">Verblore 本身不做聊天，而是将你的现行原则、过往同类决策与踩坑结果、跨时间立场演变和反方线索一次打包，粘贴给任意外部大模型做深度推演。</p>
     <form id="brief-form" class="fields">
       <label>你正在权衡的决策问题<textarea name="question" rows="3" maxlength="512" required placeholder="例如：要不要把更多时间押注在独立产品上？或者要不要重仓某方向？">${esc(lastBrief?.question || '')}</textarea></label>
-      <div class="space-checks">
-        <span>纳入空间：</span>
-        <label class="check"><input type="checkbox" name="sp" value="work" checked>工作</label>
-        <label class="check"><input type="checkbox" name="sp" value="personal" checked>个人</label>
-        <label class="check"><input type="checkbox" name="sp" value="casual" checked>闲聊</label>
-        <label class="check"><input type="checkbox" name="sp" value="vault">私密（默认不纳入，按需勾选）</label>
-      </div>
       <div class="profile-card-actions">
         <button type="submit" class="btn primary">生成决策简报</button>
         ${lastBrief ? '<button type="button" class="btn" id="copy-brief-btn">复制完整简报给外部 AI</button>' : ''}
@@ -216,41 +183,6 @@ function renderBriefPane() {
   </section>`;
 }
 
-function renderSpacesPane(data) {
-  const s = data.space_stats || {};
-  const projects = data.project_spaces || [];
-  const rows = projects
-    .map(
-      (p) => `<div class="space-proj-row" data-space-proj="${esc(p.project)}">
-        <div class="space-proj-name"><b>${esc(p.project)}</b><small class="help">${p.count || 0} 条</small></div>
-        <select class="space-proj-select" aria-label="${esc(p.project)}默认空间">
-          <option value="" ${!p.space ? 'selected' : ''}>未设定（由 CLI 逐条分类）</option>
-          <option value="work" ${p.space === 'work' ? 'selected' : ''}>工作 (work)</option>
-          <option value="personal" ${p.space === 'personal' ? 'selected' : ''}>个人 (personal)</option>
-          <option value="casual" ${p.space === 'casual' ? 'selected' : ''}>闲聊 (casual)</option>
-          <option value="vault" ${p.space === 'vault' ? 'selected' : ''}>私密 (vault · 禁外发第三方 API)</option>
-        </select>
-        <label class="check"><input type="checkbox" class="space-proj-noext" ${p.no_external ? 'checked' : ''}>禁外发第三方 API</label>
-        <button type="button" class="test space-proj-save">保存</button>
-      </div>`,
-    )
-    .join('');
-
-  return `<section class="profile-section">
-      <h3>空间分布与 CLI 智能分类</h3>
-      <p class="help">工作 ${s.work || 0} · 个人 ${s.personal || 0} · 闲聊 ${s.casual || 0} · 私密 ${s.vault || 0} · <b>待分类 ${s.unassigned || 0}</b></p>
-      <p class="help">存量历史记录默认保持「待分类」，不会粗暴一刀切。点击下方按钮将待分类记录批量排入整理队列，由本机/服务器 CLI（Codex / Antigravity）或整理模型逐条按语义归类；人工锁定的分类永不被覆写。</p>
-      <div class="profile-card-actions">
-        <button type="button" class="btn primary" id="classify-spaces-btn">用 CLI / 模型批量分类待分类记忆</button>
-        <small id="classify-status" class="help" role="status"></small>
-      </div>
-    </section>
-    <section class="profile-section">
-      <h3>按项目设置默认空间与外发策略</h3>
-      ${rows || '<p class="help">暂无项目。</p>'}
-    </section>`;
-}
-
 function openQuickCaptureModal() {
   const modal = $('#modal');
   modal.className = 'dialog';
@@ -262,12 +194,6 @@ function openQuickCaptureModal() {
     <header><h2 id="modalTitle">快捷速记 / 语音记录</h2><button type="button" class="icon close" aria-label="关闭">${ico('X')}</button></header>
     <div class="fields">
       <div class="pair">
-        <label>所属空间<select name="space">
-          <option value="personal" selected>个人 (personal)</option>
-          <option value="work">工作 (work)</option>
-          <option value="casual">闲聊 (casual)</option>
-          <option value="vault">私密 (vault)</option>
-        </select></label>
         <label>记录类型<select name="type">
           <option value="">随手记 / 聊天片段</option>
           <option value="principle">锁定一条个人原则</option>
@@ -275,11 +201,9 @@ function openQuickCaptureModal() {
           <option value="goal">记录阶段目标</option>
           <option value="pattern">记录行为模式</option>
         </select></label>
-      </div>
-      <div class="pair">
-        <label>标题（可选）<input name="title" maxlength="120" placeholder="可留空自动截取首句"></label>
         <label>项目（可选）<input name="project" maxlength="60" placeholder="留空自动识别"></label>
       </div>
+      <label>标题（可选）<input name="title" maxlength="120" placeholder="可留空自动截取首句"></label>
       <label>内容<textarea name="text" rows="5" placeholder="粘贴手机 AI 聊天、随手想法，或点击下方直接录一段语音…"></textarea></label>
       <div class="quick-media-row">
         <button type="button" class="btn" id="qc-rec-btn">开始语音直录</button>
@@ -359,7 +283,6 @@ function openQuickCaptureModal() {
     try {
       if (picked) {
         const fd = new FormData();
-        fd.append('space', f.space.value);
         if (f.type.value) fd.append('type', f.type.value);
         if (f.title.value.trim()) fd.append('title', f.title.value.trim());
         if (f.project.value.trim()) fd.append('project', f.project.value.trim());
@@ -368,7 +291,6 @@ function openQuickCaptureModal() {
         await api('capture/quick', 'POST', fd);
       } else {
         await api('capture/quick', 'POST', {
-          space: f.space.value,
           type: f.type.value,
           title: f.title.value.trim(),
           project: f.project.value.trim(),
@@ -392,21 +314,13 @@ function openStatementModal(defaults = {}) {
   modal.innerHTML = `<form autocomplete="off">
     <header><h2 id="modalTitle">${isOverride ? '改写并推翻旧结论' : '声明我的原则 / 目标 / 模式'}</h2><button type="button" class="icon close" aria-label="关闭">${ico('X')}</button></header>
     <div class="fields">
-      <div class="pair">
-        <label>类型<select name="type">
-          <option value="principle" ${defaults.type === 'principle' || !defaults.type ? 'selected' : ''}>长期原则 / 底线 (principle)</option>
-          <option value="goal" ${defaults.type === 'goal' ? 'selected' : ''}>阶段目标 (goal)</option>
-          <option value="preference" ${defaults.type === 'preference' ? 'selected' : ''}>个人偏好 (preference)</option>
-          <option value="pattern" ${defaults.type === 'pattern' ? 'selected' : ''}>已知行为模式/偏误 (pattern)</option>
-          <option value="fact" ${defaults.type === 'fact' ? 'selected' : ''}>背景事实 (fact)</option>
-        </select></label>
-        <label>所属空间<select name="space">
-          <option value="personal" selected>个人 (personal)</option>
-          <option value="work">工作 (work)</option>
-          <option value="casual">闲聊 (casual)</option>
-          <option value="vault">私密 (vault · 仅授权端可见)</option>
-        </select></label>
-      </div>
+      <label>类型<select name="type">
+        <option value="principle" ${defaults.type === 'principle' || !defaults.type ? 'selected' : ''}>长期原则 / 底线 (principle)</option>
+        <option value="goal" ${defaults.type === 'goal' ? 'selected' : ''}>阶段目标 (goal)</option>
+        <option value="preference" ${defaults.type === 'preference' ? 'selected' : ''}>个人偏好 (preference)</option>
+        <option value="pattern" ${defaults.type === 'pattern' ? 'selected' : ''}>已知行为模式/偏误 (pattern)</option>
+        <option value="fact" ${defaults.type === 'fact' ? 'selected' : ''}>背景事实 (fact)</option>
+      </select></label>
       <label>主题<input name="topic" required maxlength="80" value="${esc(defaults.topic || '')}" placeholder="例如：投资杠杆底线 / 2027 职业重心"></label>
       <label>清晰陈述<textarea name="statement" rows="4" required maxlength="500" placeholder="写下你确认的原则、目标或要推翻旧惯性的新声明"></textarea></label>
       <label class="check"><input type="checkbox" name="locked" checked>锁定（后台整理永不自动覆盖）</label>
@@ -424,7 +338,6 @@ function openStatementModal(defaults = {}) {
     try {
       await api('profile/statement', 'POST', {
         type: f.type.value,
-        space: f.space.value,
         topic: f.topic.value.trim(),
         statement: f.statement.value.trim(),
         locked: f.locked.checked,
@@ -503,12 +416,6 @@ function bindProfileEvents(reader) {
       renderProfile(reader);
     };
   });
-  reader.querySelectorAll('[data-profile-space]').forEach((b) => {
-    b.onclick = () => {
-      activeSpace = b.dataset.profileSpace;
-      openProfileView(activeTab);
-    };
-  });
   reader.querySelectorAll('[data-decision-filter]').forEach((b) => {
     b.onclick = () => {
       activeDecisionFilter = b.dataset.decisionFilter;
@@ -565,9 +472,8 @@ function bindProfileEvents(reader) {
     briefForm.onsubmit = async (ev) => {
       ev.preventDefault();
       const q = briefForm.question.value.trim();
-      const spaces = [...briefForm.querySelectorAll('input[name="sp"]:checked')].map((el) => el.value);
       try {
-        lastBrief = await api('decision/brief', 'POST', { question: q, spaces });
+        lastBrief = await api('decision/brief', 'POST', { question: q });
         renderProfile(reader);
       } catch (e) {
         notify(e.message);
@@ -578,39 +484,4 @@ function bindProfileEvents(reader) {
   if (copyBrief && lastBrief?.prompt_text) {
     copyBrief.onclick = () => copyText(lastBrief.prompt_text, '已复制决策简报（含魔鬼代言人框架），可直接粘贴给外部 AI');
   }
-  const classifyBtn = reader.querySelector('#classify-spaces-btn');
-  if (classifyBtn) {
-    classifyBtn.onclick = async () => {
-      classifyBtn.disabled = true;
-      const out = reader.querySelector('#classify-status');
-      try {
-        const res = await api('spaces/classify', 'POST', { limit: 200 });
-        if (out) out.textContent = `已将 ${res.queued || 0} 条待分类记忆排入整理队列，等待本机/服务器 CLI 或模型自动归类。`;
-        notify(`已排入 ${res.queued || 0} 条空间分类任务`);
-      } catch (e) {
-        if (out) out.textContent = e.message;
-      } finally {
-        classifyBtn.disabled = false;
-      }
-    };
-  }
-  reader.querySelectorAll('.space-proj-row').forEach((row) => {
-    const btn = row.querySelector('.space-proj-save');
-    if (!btn) return;
-    btn.onclick = async () => {
-      const project = row.dataset.spaceProj;
-      const space = row.querySelector('.space-proj-select').value;
-      const noExternal = row.querySelector('.space-proj-noext').checked;
-      btn.disabled = true;
-      try {
-        await api('projects/space', 'PUT', { project, space, no_external: noExternal });
-        notify(`已保存项目「${project}」的空间配置`);
-        await openProfileView('spaces');
-      } catch (e) {
-        notify(e.message);
-      } finally {
-        btn.disabled = false;
-      }
-    };
-  });
 }

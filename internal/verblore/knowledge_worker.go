@@ -151,11 +151,10 @@ func workerConsolidationSchema() map[string]any {
 			},
 			"handoff":          handoffSchema,
 			"mentions":         mentionsSchema,
-			"space":            map[string]any{"type": "string", "enum": []string{"", spaceWork, spacePersonal, spaceCasual, spaceVault}},
 			"retention":        map[string]any{"type": "string", "enum": []string{"keep", "ephemeral"}},
 			"retention_reason": map[string]any{"type": "string"},
 		},
-		"required":             []string{"items", "handoff", "mentions", "space", "retention", "retention_reason"},
+		"required":             []string{"items", "handoff", "mentions", "retention", "retention_reason"},
 		"additionalProperties": false,
 	}
 }

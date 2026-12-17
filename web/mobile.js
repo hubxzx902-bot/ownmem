@@ -2,7 +2,6 @@ const QUEUE_KEY = 'verblore_mobile_queue_v1';
 const TOKEN_KEY = 'verblore_mobile_write_token';
 
 const $ = (s) => document.querySelector(s);
-let space = 'personal';
 let mediaRecorder = null;
 let recordedChunks = [];
 let recordedBlob = null;
@@ -20,13 +19,6 @@ if (tokenInput) {
     else localStorage.removeItem(TOKEN_KEY);
   });
 }
-
-document.querySelectorAll('[data-space]').forEach((btn) => {
-  btn.onclick = () => {
-    space = btn.dataset.space;
-    document.querySelectorAll('[data-space]').forEach((b) => b.classList.toggle('active', b === btn));
-  };
-});
 
 function setStatus(msg) {
   if (statusEl) statusEl.textContent = msg;
@@ -115,7 +107,6 @@ $('#m-form')?.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const submitBtn = $('#m-submit');
   const payload = {
-    space,
     type: $('#m-type').value,
     project: $('#m-project').value.trim(),
     title: $('#m-title').value.trim(),

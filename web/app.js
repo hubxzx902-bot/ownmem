@@ -584,8 +584,6 @@ async function perform(btn) {
       drawNav(false);
       history.replaceState({}, '', '#profile');
       return openProfileView();
-    case 'space':
-      return browse({ ...st.filter, space: st.filter.space === key ? '' : key, view: 'all' });
     case 'entity-open':
     case 'entity-toggle-candidates':
     case 'entity-copy':
@@ -734,24 +732,6 @@ document.addEventListener('click', (ev) => {
     }
     perform(btn).catch((e) => notify(e.message));
   }
-});
-document.addEventListener('change', (ev) => {
-  const picker = ev.target.closest?.('.space-picker[data-memory-space]');
-  if (!picker) return;
-  const memId = picker.dataset.memorySpace;
-  const nextSpace = picker.value;
-  api('memories/' + encodeURIComponent(memId), 'PATCH', { space: nextSpace, space_locked: Boolean(nextSpace) })
-    .then(async () => {
-      if (st.doc?.id === memId) {
-        st.doc.space = nextSpace;
-        st.doc.space_locked = Boolean(nextSpace);
-      }
-      st.hits.filter((h) => h.id === memId).forEach((h) => (h.space = nextSpace));
-      await refresh();
-      drawList();
-      notify(nextSpace ? '已更新空间并锁定（后台分类不会覆盖）' : '已重置为待分类');
-    })
-    .catch((e) => notify(e.message));
 });
 $('#entries').addEventListener('scroll', closeEntryMenu, { passive: true });
 window.addEventListener('resize', closeEntryMenu);

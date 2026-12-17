@@ -98,15 +98,15 @@ func authScopeFromContext(ctx context.Context) authScope {
 }
 
 func grantToAuthScope(g mcpGrant) authScope {
-	spaces := g.AllowedSpaces
-	if len(spaces) == 0 && !g.WriteOnly {
-		spaces = append([]string(nil), defaultGrantSpaces...)
+	if g.WriteOnly {
+		return authScope{
+			GrantID:   g.ID,
+			WriteOnly: true,
+		}
 	}
 	return authScope{
-		GrantID:   g.ID,
-		Spaces:    append([]string(nil), spaces...),
-		Projects:  append([]string(nil), g.AllowedProjects...),
-		WriteOnly: g.WriteOnly,
+		GrantID:      g.ID,
+		Unrestricted: true,
 	}
 }
 

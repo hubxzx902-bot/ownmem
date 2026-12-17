@@ -4161,43 +4161,7 @@ label.check {
   }
 }
 
-/* Living Self-Model, Decision Reviews, Spaces & Grant Scopes */
-.space-dot {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  margin: 0 5px 0 4px;
-  flex-shrink: 0;
-}
-.space-dot.space-work { background: #3b82f6; }
-.space-dot.space-personal { background: #10b981; }
-.space-dot.space-casual { background: #f59e0b; }
-.space-dot.space-vault { background: #ef4444; }
-.space-dot.space-unassigned { background: var(--dim); }
-
-.space-tag {
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  border: 1px solid var(--rule);
-  color: var(--sub);
-}
-.space-tag.space-vault { border-color: rgba(239, 68, 68, 0.45); color: #dc2626; }
-.space-tag.space-work { border-color: rgba(59, 130, 246, 0.4); color: #2563eb; }
-.space-tag.space-personal { border-color: rgba(16, 185, 129, 0.4); color: #059669; }
-.space-tag.space-casual { border-color: rgba(245, 158, 11, 0.45); color: #d97706; }
-
-.space-picker {
-  font-size: 12px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--rule);
-  background: var(--surface);
-  color: var(--ink);
-  margin-left: 8px;
-}
-
+/* Living Self-Model & Decision Reviews */
 body.profile-mode #collection {
   display: none;
 }
@@ -4395,12 +4359,6 @@ body.profile-mode #reader {
 }
 .link-btn:hover { text-decoration: underline; }
 
-.space-checks {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 16px;
-}
 .brief-pre {
   margin-top: 10px;
   padding: 14px;
@@ -4413,31 +4371,4 @@ body.profile-mode #reader {
   line-height: 1.65;
   max-height: 480px;
   overflow: auto;
-}
-.space-proj-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  background: var(--surface);
-}
-.space-proj-name {
-  min-width: 140px;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-.grant-spaces {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-  margin: 6px 0;
-}
-.grant-sp-check {
-  margin: 0;
-  font-size: 12.5px;
 }
