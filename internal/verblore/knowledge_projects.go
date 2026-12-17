@@ -43,6 +43,7 @@ type ProjectInfo struct {
 type OverviewInput struct {
 	Project            string `json:"project,omitempty" jsonschema:"名称或别名"`
 	Workspace          string `json:"workspace,omitempty" jsonschema:"当前工作区的绝对路径。未匹配时不会猜测其他项目"`
+	Repo               string `json:"repo,omitempty" jsonschema:"可选，Git 仓库名，用于跨设备（macOS/Windows/Linux）对齐同一项目"`
 	IncludeDiscussions bool   `json:"include_discussions,omitempty" jsonschema:"仅在用户要求浏览项目相关讨论时开启。分组只供找原文，不能用作已确认结论。"`
 }
 type Overview struct {
@@ -181,9 +182,17 @@ func pathUnder(root, child string) bool {
 	if child == root {
 		return true
 	}
-	r := strings.ReplaceAll(root, "\\", "/")
-	c := strings.ReplaceAll(child, "\\", "/")
+	r := strings.TrimRight(strings.ReplaceAll(root, "\\", "/"), "/")
+	c := strings.TrimRight(strings.ReplaceAll(child, "\\", "/"), "/")
+	if isWindowsDrivePath(r) && isWindowsDrivePath(c) {
+		rl, cl := strings.ToLower(r), strings.ToLower(c)
+		return cl == rl || strings.HasPrefix(cl, rl+"/")
+	}
 	return c == r || strings.HasPrefix(c, r+"/")
+}
+
+func isWindowsDrivePath(p string) bool {
+	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
 }
 
 func isRootOrHomePath(p string) bool {
@@ -239,6 +248,9 @@ func (s *Store) bindWorkspaceMode(w Binding, keepBinding, allowRemote bool) erro
  project=CASE WHEN ? THEN bindings.project ELSE excluded.project END,
  aliases=CASE WHEN ? THEN bindings.aliases ELSE excluded.aliases END,
  recall=excluded.recall,capture=excluded.capture,extract=excluded.extract`, root, w.Project, w.Recall, w.Capture, w.Extract, w.Aliases, keepBinding, keepBinding)
+	if err == nil && s.rcache != nil {
+		s.rcache.clear()
+	}
 	return err
 }
 func (s *Store) bindingFor(workspace string) (Binding, bool) {
@@ -277,13 +289,19 @@ func (s *Store) resolve(in OverviewInput) (string, error) {
 	var bound string
 	if in.Workspace != "" {
 		w, ok := s.bindingFor(in.Workspace)
-		if !ok {
+		if ok {
+			bound = w.Project
+			if requested == "" {
+				return bound, nil
+			}
+		} else if repo := strings.TrimSpace(in.Repo); repo != "" && requested == "" {
+			requested = repo
+		} else if !ok {
 			return "", nil
 		}
-		bound = w.Project
-		if requested == "" {
-			return bound, nil
-		}
+	}
+	if requested == "" {
+		requested = strings.TrimSpace(in.Repo)
 	}
 	if requested == "" {
 		return "", nil
@@ -474,6 +492,9 @@ func (s *Store) updateBinding(w Binding) error {
 	}
 	if err == nil && strings.TrimSpace(w.Project) != "" {
 		_, _ = s.backfillEntityRules(w.Project)
+	}
+	if err == nil && s.rcache != nil {
+		s.rcache.clear()
 	}
 	return err
 }

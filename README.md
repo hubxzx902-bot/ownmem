@@ -130,12 +130,13 @@ docker compose down
 | `memory_overview` | 列出项目概况，或按 `project`/`workspace` 返回常用标签、最多 6 条已确认背景与 12 个主题名；传 `include_discussions=true` 可附带参考讨论组 |
 | `memory_search` | `manual` 支持 512 字主动检索；`auto` 限 200 字且须指定项目/工作区、最多返回 3 条，无充分证据返回空。支持 `source`、`channel` 过滤，命中助手提议且存在后续确认时附带 `user_reply_link` |
 | `memory_get` | 按 `id`、`seq`、`offset` 回读原文，支持 `before=1..4` 取前文与 `next` 分页 |
+| `memory_sessions` | 跨设备会话云盘目录：按最新同步时间确定性列出云端会话（支持按 `project` / `workspace` / `repo` / `source` / `device` / `query` 筛选），零模型门槛，拿到 `id` 后可直接调 `memory_resume` 或 `memory_get` |
 | `memory_resume` | 将记忆库中任意会话（支持传 `id` 或留空/`latest` 自动匹配）打包为跨端续聊上下文：一次返回进度摘要、关键结论、引用文件与最近原文摘录，供 Codex / Antigravity 接着继续 |
 | `memory_save` | 仅在用户明确要求保存时调用；传当前工作区绝对路径 workspace，显式 project（或 proj）优先。首次保存自动创建项目，无法识别时归入「未分类」。支持 `type`、`topic`、`status`、`locked`、`supersedes`、`occurred_at` |
 
 ### 绑定工作区与 Hook
 
-可选的全局自动写入适用于 Codex 和 Antigravity：本机库调用 `/绝对路径/verblore -hook codex -auto-capture /记忆库绝对目录`，云端库直接调用 `/绝对路径/verblore -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`；新设备可直接从网页「AI 接入 → 新设备一键命令」复制 `curl -fsSL https://<域名>/install.sh | sh -s -- --client all` 一步完成二进制安装、OAuth 授权与全局 MCP/Hook 合并）。启用后所有项目在每轮结束时异步采集推送，已有绑定及关闭开关优先；新工作区使用最近的 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启召回），无法识别或临时目录写入「未分类」且不绑定主目录。
+可选的全局自动写入适用于 Codex 和 Antigravity：本机库调用 `/绝对路径/verblore -hook codex -auto-capture /记忆库绝对目录`，云端库直接调用 `/绝对路径/verblore -hook codex -server https://<域名>`（Antigravity 将 `codex` 换成 `antigravity`；新设备可直接从网页「AI 接入 → 新设备一键命令」复制 macOS/Linux `curl -fsSL https://<域名>/install.sh | sh -s -- --client all` 或 Windows PowerShell `& ([scriptblock]::Create((irm https://<域名>/install.ps1))) -Client all` 一步完成二进制安装、OAuth 授权与全局 MCP/Hook 合并）。启用后所有项目在每轮结束时异步采集推送，已有绑定及关闭开关优先；新工作区优先按 Git `origin` 仓库名跨系统自动对齐同一项目（macOS/Linux/Windows 路径不同也能落入同一项目），次选 Git 根目录名或当前目录名自动创建项目并持久化绑定（默认开启召回），无法识别或临时目录写入「未分类」且不绑定主目录。
 
 本机 stdio 和相同客户端的 Hook 召回共用本次授权。客户端未传 workspace 时，适配器使用进程当前目录。Antigravity 使用 `-mcp-stdio -mcp-client antigravity`，共享进程的客户端应显式传当前工作区。重复绑定时，`-bind-project` 加 `-keep-binding` 会保留原有项目名和别名，启用三个自动记忆开关。
 

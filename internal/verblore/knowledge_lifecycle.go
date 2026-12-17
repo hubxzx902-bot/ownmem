@@ -473,6 +473,7 @@ func (s *Store) compact(ctx context.Context) (CompactReport, error) {
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			rep.OrphanVecCleaned = int(n)
+			s.vectorRevision.Add(1)
 		}
 
 		// 5. Refresh compact deterministic L0 briefs per project.

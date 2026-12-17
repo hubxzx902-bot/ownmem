@@ -113,7 +113,11 @@ Markdown 对话可在首个角色标题之前写 `created_at: 2025-03-06T16:20:0
 **新设备一键接入与云端实时同步（Codex / Antigravity）**　云端部署后，新电脑可直接从网页「AI 接入 → 新设备一键命令」复制执行：
 
 ```sh
+# macOS / Linux
 curl -fsSL https://<域名>/install.sh | sh -s -- --client all
+
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://<域名>/install.ps1))) -Client all
 ```
 
 脚本自动下载并校验对应架构的 `verblore` 单文件二进制，随后执行 `verblore -setup -server https://<域名> -mcp-client all -worker-backend auto` 完成浏览器 OAuth 授权、安全合并全局 MCP 与 Hook（保留原有配置并写 `.verblore.bak` 备份），并自动为本机安装轻量 15 分钟定时整理任务（macOS `LaunchAgent` / Linux `systemd --user` timer；可用 `--no-worker` 关闭或 `--worker-backend antigravity,codex` 指定优先后端）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。同步与本机自动采集均会自动识别对话中通过 `file://` 或 Markdown 图片引用的本地文档/媒体（以及 Antigravity 会话的 `.user_uploaded/` 附件），在安全路径与密钥校验通过后随会话一并去重上传（单文件文本上限 2 MB、媒体/PDF/DOCX 上限 6 MB，单会话最多 12 个 / 总计 12 MB），并在网页端转为可点击预览与下载的引用文件。
@@ -121,7 +125,7 @@ curl -fsSL https://<域名>/install.sh | sh -s -- --client all
 **跨软件续聊（从记忆库拉回 Codex / Antigravity 继续）**　任意已入库会话（无论来自 Gemini、ChatGPT、Codex、Antigravity 还是另一台设备）均可通过三种入口打包为受控上下文并在新会话中继续，不改写任何客户端私有历史库：
 
 1. **网页端一键续聊**：在会话详情顶栏、列表右键菜单或「近期跨端交接」卡片点 **跨端续聊 / 续聊**，选择目标客户端（Codex / Antigravity / 通用网页 AI）、附带轮数（默认 6 轮、12 轮或仅摘要）与可选下一步指令，一键复制续聊提示词、MCP 口令或本机拉起命令。
-2. **MCP 直接调用 `memory_resume`**：在已接入 Verblore MCP 的 Codex 或 Antigravity 对话中直接说「继续记忆 `<id>`」或「接着刚才的话题继续」，一次取回进度摘要、已确认结论、引用文件与最近原文摘录。
+2. **MCP 直接调用 `memory_sessions` / `memory_resume`**：在已接入 Verblore MCP 的 Codex 或 Antigravity 对话中，可先用 `memory_sessions` 零门槛列出最新跨设备会话（按来源/设备/项目筛选），或直接调用 `memory_resume` 说「继续记忆 `<id>`」「接着刚才的话题继续」，一次取回进度摘要、已确认结论、引用文件与最近原文摘录。
 3. **本机 CLI 一键拉起（`-resume`）**：
    ```sh
    verblore -resume <memory-id或latest> -mcp-client codex -server https://<域名>

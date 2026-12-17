@@ -138,6 +138,12 @@ func defaultCopyClipboard(text string) error {
 		if _, err := exec.LookPath("pbcopy"); err == nil {
 			cmd = exec.Command("pbcopy")
 		}
+	case "windows":
+		if _, err := exec.LookPath("powershell"); err == nil {
+			cmd = exec.Command("powershell", "-NoProfile", "-Command", "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())")
+		} else if _, err := exec.LookPath("clip"); err == nil {
+			cmd = exec.Command("clip")
+		}
 	default:
 		if _, err := exec.LookPath("wl-copy"); err == nil {
 			cmd = exec.Command("wl-copy")

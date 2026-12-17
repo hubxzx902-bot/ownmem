@@ -4066,6 +4066,91 @@ label.check {
   resize: vertical;
 }
 
+.sync-strip {
+  margin: 0 12px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-alt, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--line);
+}
+.sync-strip-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.sync-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 6px;
+  scrollbar-width: none;
+}
+.sync-chips::-webkit-scrollbar {
+  display: none;
+}
+.sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sync-chip b {
+  font-weight: 600;
+}
+.sync-chip small {
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+.resume-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+@media (max-width: 1180px) {
+  .resume-quick-btn {
+    padding: 0 8px;
+    min-width: 32px;
+    height: 32px;
+  }
+  .resume-quick-btn span {
+    display: none;
+  }
+}
+@media (min-width: 741px) and (max-width: 1080px) {
+  .readbar {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    backdrop-filter: blur(10px);
+  }
+  .readbar .icon,
+  .entry-act {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+@media (max-width: 520px) {
+  .resume-quick-btn {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

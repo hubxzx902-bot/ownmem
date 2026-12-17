@@ -101,14 +101,23 @@ function quickstart(client) {
   const extra = isRemote ? '' : ' --workspace /你的项目绝对路径';
   const oneLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}${extra}`;
   const bothLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client all${extra}`;
+  const winExtra = isRemote ? '' : ' -Workspace C:\\你的项目路径';
+  const winOneLiner = `& ([scriptblock]::Create((irm ${location.origin}/install.ps1))) -Client ${platform}${winExtra}`;
+  const winBothLiner = `& ([scriptblock]::Create((irm ${location.origin}/install.ps1))) -Client all${winExtra}`;
   const backfill = `verblore -sync -sync-once -mcp-client ${platform} ${isRemote ? `-server ${location.origin}` : `-port ${location.port || '17836'}`} -workspace /你的项目绝对路径`;
-  return `# 1) 在新电脑终端粘贴执行（自动下载 verblore、浏览器授权、配置全局 MCP 与 Stop Hook，并自动启用本机 CLI 整理 Worker，兼容 codex 与 agy）
+  return `# 1) macOS / Linux 新电脑终端一键接入（自动安装 verblore、浏览器授权、配置 MCP/Hook 与 15 分钟整理 Worker）
 ${oneLiner}
 
-# 如需同时配置 Codex 与 Antigravity，改用：
+# 同时配置 Codex 与 Antigravity：
 ${bothLiner}
 
-# 2) 默认只同步后续新对话（不上传历史）；仅在需要补传某个旧项目时手动执行：
+# 2) Windows PowerShell 一键接入（自动下载 verblore.exe、写入 PATH、配置 MCP/Hook 与计划任务）
+${winOneLiner}
+
+# Windows 同时配置 Codex 与 Antigravity：
+${winBothLiner}
+
+# 3) 如需一次性补传本机已有历史会话（跨设备全量入云盘），手动执行：
 ${backfill}`;
 }
 
@@ -129,7 +138,7 @@ ${config}
 
 HTTP 接入使用 OAuth 浏览器授权。${login}请让我在浏览器核对客户端和返回地址，登录并允许访问。客户端会保管凭证。不支持 OAuth 或不能访问本机回环地址时请说明限制，不要索取密钥。
 
-用 MCP 的工具列表确认能发现 memory_overview、memory_search、memory_get、memory_resume、memory_save。说明是否已连接、是否需要重新加载。不要为了测试而读写私人记录。
+用 MCP 的工具列表确认能发现 memory_overview、memory_sessions、memory_search、memory_get、memory_resume、memory_save。说明是否已连接、是否需要重新加载。不要为了测试而读写私人记录。
 
 将下方规则合并到当前项目的 ${rules}，保留其他规则，不修改全局规则。\n\n${durableRules}`;
 }

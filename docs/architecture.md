@@ -63,7 +63,7 @@ verblore/
 | 文件 | 职责 |
 | --- | --- |
 | [cmd/verblore/main.go](../cmd/verblore/main.go) | 可执行文件入口，调用 `verblore.Run()` |
-| [server_app.go](../internal/verblore/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-flush-spool`、`-worker-once`/`-worker-backend`/`-worker-model`/`-worker-max`/`-worker-timeout`/`-worker-force`、`-setup`、`-sync`、`-resume`、`-project`、`-sync-new-only`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配（含 `GET /install.sh` 一键安装脚本）、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
+| [server_app.go](../internal/verblore/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-flush-spool`、`-worker-once`/`-worker-backend`/`-worker-model`/`-worker-max`/`-worker-timeout`/`-worker-force`、`-setup`、`-sync`、`-resume`、`-project`、`-sync-new-only`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配（含 `GET /install.sh`、`GET /install.ps1`、`GET /api/sync/status`、`GET /api/sessions`）、响应 `gzip` 压缩与内嵌静态资源 `ETag` 缓存、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
 | [server_settings.go](../internal/verblore/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary 提供方（内容整理支持 `local`/`external`/`worker`/`off`）与多套已保存模型配置（`profiles`，每次仅激活 1 套，按配置独立隔离与遮蔽密钥）校验、`autoConsolidate` / `autoRouteProject` 开关、人民币月度预算预留与缓存感知结算（`spend` 表，支持 Prompt Cache 折扣与 4xx/5xx 退回）、测试连接与手动摘要 |
 | [auth_access.go](../internal/verblore/auth_access.go)、[auth_oauth.go](../internal/verblore/auth_oauth.go)、[auth_grants.go](../internal/verblore/auth_grants.go) | 单账户认领与登录（按客户端 IP 隔离限流 + 全局保护，`-public-url` 下仅信任回环/私网反代透传的 `X-Real-IP`/`X-Forwarded-For`）、会话 Cookie（云端 HTTPS 自动 `Secure`）、OAuth2 发现与授权码兑换、授权持久化与撤销 |
 | [auth_adapter.go](../internal/verblore/auth_adapter.go) | `-mcp-login` 浏览器授权（同时支持本机端口与 `-server https://...`）、凭据保管与目录锁串行续期 |
@@ -71,7 +71,7 @@ verblore/
 ### 3.2 存储与多源导入
 | 文件 | 职责 |
 | --- | --- |
-| [store_core.go](../internal/verblore/store_core.go) | SQLite 初始化与 `PRAGMA user_version` 迁移入口、基础模型、`saveMemory`、`readMemory`、`edit`、`remove`、`VACUUM INTO` 快照备份 |
+| [store_core.go](../internal/verblore/store_core.go)、[store_cache.go](../internal/verblore/store_cache.go) | SQLite 初始化（WAL + `synchronous=NORMAL` + 32 MiB 页缓存 + 64 MiB mmap）与 `PRAGMA user_version`（v13 含 `memories.preview` 与浏览/同步复合索引）迁移入口、修订号强一致内存读缓存（`readCache`）、查询向量 LRU 缓存（`embedQueryCache`）、基础模型、`saveMemory`、`readMemory`、`edit`、`remove`、`VACUUM INTO` 快照备份 |
 | [store_backup.go](../internal/verblore/store_backup.go) | 内置定时明文 SQLite 滚动备份协程（`backupLoop`）：临时文件 `VACUUM INTO` + 原子重命名、启动补备、保留份数裁剪与健康度状态汇总（`-container` 模式默认 `24h` / 保留 7 份） |
 | [store_versions.go](../internal/verblore/store_versions.go) | 同源多版本历史（`versions` 表）、版本查看/切换与跨来源同文合并（`Origins`） |
 | [store_attachments.go](../internal/verblore/store_attachments.go) | Schema v8 迁移（`initV8`）、二进制附件与会话引用文件（`blobs` / `asset_links` / `memory_files`）内容寻址去重、安全预览/下载与孤立回收触发器 |
@@ -100,23 +100,23 @@ verblore/
 | [knowledge_lifecycle.go](../internal/verblore/knowledge_lifecycle.go) | Schema v6/v10 迁移（`initV6`、`initV10`）、6 小时定时维护协程（`lifecycleLoop`：`compact` 冷静期自动归档一次性低价值对话、冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、记忆健康度指标（`memoryHealth`）与 `insight_events` 一键回滚 |
 | [knowledge_projects.go](../internal/verblore/knowledge_projects.go)、[knowledge_project_match.go](../internal/verblore/knowledge_project_match.go)、[knowledge_workspace.go](../internal/verblore/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、跨端 `scope="global"` 通用偏好/事实/目标共享、默认启用的 `autoRouteProject` 跨项目软路由（高置信命中标注 `[项目名]`）、项目概览聚合与近期交接（`recent_handoffs`）及项目 L0 简报（`project_briefs`） |
 | [knowledge_discussions.go](../internal/verblore/knowledge_discussions.go)、[knowledge_library.go](../internal/verblore/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
-| [agent_mcp.go](../internal/verblore/agent_mcp.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_overview`、`memory_search`、`memory_get`、`memory_resume`、`memory_save` |
+| [agent_mcp.go](../internal/verblore/agent_mcp.go)、[agent_sessions.go](../internal/verblore/agent_sessions.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_sessions`（零门槛跨设备会话云盘目录）、`memory_overview`、`memory_search`、`memory_get`、`memory_resume`、`memory_save`，以及 `GET /api/sync/status` 多设备同步状态与 `GET /api/sessions` 会话盘接口 |
 | [agent_resume.go](../internal/verblore/agent_resume.go) | `verblore -resume <id\|latest>` 跨端续聊启动器：通过 `POST /api/resume` 拉取上下文，支持直接拉起交互式 Codex 会话、在 Antigravity 内调用 `ConversationService/CreateConversation` 自动建新会话（外部终端自动回退剪贴板）或 `-resume-print` 输出 |
 | [agent_hooks.go](../internal/verblore/agent_hooks.go)、[agent_client.go](../internal/verblore/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS，含项目级与全局远程召回/Stop 异步队列直推）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回（远程超时 1800ms，fail-open）、Stop 指针落盘与脱离父进程的短命 `-flush-spool` 推送 |
 | [agent_collector.go](../internal/verblore/agent_collector.go) | 本机后台队列消费协程（`automationLoop`），读取并清洗 Codex / Antigravity 会话、计划文档与消息中引用的本地文件（白名单校验 + 密钥过滤） |
 | [agent_sync.go](../internal/verblore/agent_sync.go) | 跨设备幂等增量会话同步端点（`POST /api/sync/session`，含随会话上传的本地引用文件附件；首次写入自动创建项目并持久化工作区绑定且默认开启召回，保留已有手动配置）、远程 Stop 队列短命推送器（`-flush-spool`）与按工作区/项目过滤或仅同步新对话的本机扫描器（`-sync`） |
-| [agent_setup.go](../internal/verblore/agent_setup.go) | 新设备一键初始化（`-setup`，自动完成 OAuth 授权、安全增量合并 Codex / Antigravity 全局或项目级 MCP 与 Hook 配置，并为远程库自动安装 macOS `LaunchAgent` / Linux `systemd --user` 15 分钟本机 CLI Worker 定时任务）与 `GET /install.sh` 安装脚本渲染 |
+| [agent_setup.go](../internal/verblore/agent_setup.go)、[proc_windows.go](../internal/verblore/proc_windows.go) | 跨平台（macOS / Linux / Windows）新设备一键初始化（`-setup`，自动完成 OAuth 授权、安全增量合并 Codex / Antigravity 全局或项目级 MCP 与 Hook 配置，并自动安装 macOS `LaunchAgent` / Linux `systemd --user` / Windows `schtasks` 15 分钟本机 CLI Worker 定时任务）、Windows 无黑框进程脱离与 `GET /install.sh` / `GET /install.ps1` 安装脚本渲染 |
 | [agent_automation_api.go](../internal/verblore/agent_automation_api.go) | 概览、讨论、召回、Hook、工作区绑定、结构化结论、自动变更审计与回滚、健康度与压缩维护 HTTP API |
 
 ---
 
-## 4. 数据库模型（`PRAGMA user_version = 12`）
+## 4. 数据库模型（`PRAGMA user_version = 13`）
 
 所有升级均为幂等向前迁移，打开更高版本数据库时拒绝降级运行。
 
 | 表名 | 作用 |
 | --- | --- |
-| `memories` | 原始消息体 `body`（未加密 UTF-8 JSON）、元数据、摘要 `digest`、修订戳 `revision`、冷热分层 `tier`（`hot`/`cold`）、留存判定（`retention`/`retention_reason`/`retention_at`/`auto_archived`）、线索模型扫描水位（`entities_digest`）与访问统计（`access_count`/`last_accessed_at`） |
+| `memories` | 原始消息体 `body`（未加密 UTF-8 JSON）、元数据、反范式首段预览 `preview`、摘要 `digest`、修订戳 `revision`、冷热分层 `tier`（`hot`/`cold`）、留存判定（`retention`/`retention_reason`/`retention_at`/`auto_archived`）、线索模型扫描水位（`entities_digest`）与访问统计（`access_count`/`last_accessed_at`） |
 | `parts` + `terms` (FTS5) | 消息切分片段、向量键与 `unicode61` 全文索引；删除 `parts` 时由 `drop_terms` 触发器同步清理 FTS |
 | `vectors` | 按 `(key, model)` 缓存的片段与结构化结论向量复用表，查询时加载进 Int8 量化内存缓存 |
 | `versions` | 同一稳定 ID 历史版本与冲突副本 |

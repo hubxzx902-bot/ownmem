@@ -38,6 +38,7 @@ type HookInput struct {
 type HookRequest struct {
 	Session string `json:"session"`
 	Root    string `json:"workspace"`
+	Repo    string `json:"repo,omitempty"`
 	Client  string `json:"client"`
 	Event   string `json:"event"`
 	Query   string `json:"query"`
@@ -177,7 +178,7 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	var root string
 	if workspace != "" {
 		resolved, err := filepath.EvalSymlinks(workspace)
-		if err != nil || !filepath.IsAbs(resolved) || resolved == "/" {
+		if err != nil || !filepath.IsAbs(resolved) || filepath.Dir(resolved) == resolved {
 			return empty
 		}
 		root = resolved
@@ -243,7 +244,7 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	if err != nil {
 		return empty
 	}
-	req := HookRequest{Session: input.Session, Root: root, Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
+	req := HookRequest{Session: input.Session, Root: root, Repo: detectGitRepoName(root), Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
 	raw, _ := json.Marshal(req)
 	timeout := 360 * time.Millisecond
 	if server != "" {
@@ -333,7 +334,22 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	}
 	w, ok := s.bindingFor(in.Root)
 	normRoot, _ := canonicalWorkspace(in.Root)
-	if !ok || !w.Recall || !pathUnder(w.Root, normRoot) || !safeSession.MatchString(in.Session) || in.Client != "Codex" && in.Client != "Antigravity" {
+	matchedByRepo := false
+	if !ok && strings.TrimSpace(in.Repo) != "" && normRoot != "" && !isRootOrHomePath(normRoot) {
+		if proj, rerr := s.resolve(OverviewInput{Project: in.Repo}); rerr == nil && proj != "" {
+			if ws, berr := s.bindings(); berr == nil {
+				for _, cand := range ws {
+					if cand.Recall && strings.EqualFold(cand.Project, proj) {
+						w = cand
+						ok = true
+						matchedByRepo = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if !ok || !w.Recall || (!matchedByRepo && !pathUnder(w.Root, normRoot)) || !safeSession.MatchString(in.Session) || in.Client != "Codex" && in.Client != "Antigravity" {
 		return empty, nil
 	}
 	startup := in.Event == "SessionStart"

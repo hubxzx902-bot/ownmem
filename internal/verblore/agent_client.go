@@ -54,10 +54,6 @@ func clientKeyForServer(ctx context.Context, workspace, platform, server string,
 
 // The server uses stateless JSON responses. This adapter lets desktop clients
 // use the private key file without storing credentials in their MCP config.
-func localMCP(workspace, platform string, port int, input io.Reader, output io.Writer) error {
-	return remoteMCP(workspace, platform, "", port, input, output)
-}
-
 func remoteMCP(workspace, platform, server string, port int, input io.Reader, output io.Writer) error {
 	client := loopbackClient(30 * time.Second)
 	defer client.CloseIdleConnections()
@@ -76,6 +72,22 @@ func remoteMCP(workspace, platform, server string, port int, input io.Reader, ou
 	cwd, _ := os.Getwd()
 	scan := bufio.NewScanner(input)
 	scan.Buffer(make([]byte, 64<<10), 2<<20)
+	var cachedKey string
+	var keyLoadedAt time.Time
+	loadKey := func(force bool) (string, error) {
+		if !force && cachedKey != "" && time.Since(keyLoadedAt) < 2*time.Minute {
+			return cachedKey, nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		key, err := clientKeyForServer(ctx, workspace, platform, server, port)
+		cancel()
+		if err != nil {
+			return "", err
+		}
+		cachedKey = key
+		keyLoadedAt = time.Now()
+		return key, nil
+	}
 	for scan.Scan() {
 		line := bytes.TrimSpace(scan.Bytes())
 		if len(line) == 0 {
@@ -85,30 +97,37 @@ func remoteMCP(workspace, platform, server string, port int, input io.Reader, ou
 			return errors.New("无效的 MCP JSON")
 		}
 		line = withWorkspace(line, cwd)
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		key, err := clientKeyForServer(ctx, workspace, platform, server, port)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("无法读取 MCP 凭据，请运行 verblore -mcp-login -mcp-client %s 或检查 VERBLORE_ACCESS_FILE", platform)
-		}
-		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(line))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("Authorization", "Bearer "+key)
-		resp, err := client.Do(req)
-		if err != nil {
-			return errors.New("无法连接 Verblore 服务")
-		}
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusUnauthorized {
-			return errReauthorize
-		}
-		if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("MCP 请求失败 (HTTP %d)", resp.StatusCode)
+		var resp *http.Response
+		var raw []byte
+		for attempt := 0; attempt < 2; attempt++ {
+			key, err := loadKey(attempt > 0)
+			if err != nil {
+				return fmt.Errorf("无法读取 MCP 凭据，请运行 verblore -mcp-login -mcp-client %s 或检查 VERBLORE_ACCESS_FILE", platform)
+			}
+			req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(line))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Authorization", "Bearer "+key)
+			resp, err = client.Do(req)
+			if err != nil {
+				return errors.New("无法连接 Verblore 服务")
+			}
+			raw, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+				cachedKey = ""
+				continue
+			}
+			if resp.StatusCode == http.StatusUnauthorized {
+				return errReauthorize
+			}
+			if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return fmt.Errorf("MCP 请求失败 (HTTP %d)", resp.StatusCode)
+			}
+			break
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue

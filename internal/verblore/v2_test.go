@@ -55,8 +55,12 @@ func TestSchemaV5ToV6Migration(t *testing.T) {
 	}
 	defer s.db.Close()
 	var ver int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 12 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 13 {
 		t.Fatalf("user_version=%d err=%v", ver, err)
+	}
+	var previewCol string
+	if err = s.db.QueryRow("SELECT preview FROM memories WHERE id='m_old'").Scan(&previewCol); err != nil {
+		t.Fatalf("v13 preview column missing: %v", err)
 	}
 	var entitiesDigest string
 	if err = s.db.QueryRow("SELECT entities_digest FROM memories WHERE id='m_old'").Scan(&entitiesDigest); err != nil || entitiesDigest != "" {

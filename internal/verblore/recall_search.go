@@ -3,6 +3,7 @@ package verblore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -150,19 +151,41 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 	}
 	f.Limit = min(f.Limit, 100)
 	f.Offset = max(0, f.Offset)
+	cacheable := f.Q == "" || (f.Lexical && (s.cfg.active.Load() == nil || s.cfg.active.Load().ranker == nil))
+	searchCacheKey := ""
+	if cacheable {
+		if rawKey, err := json.Marshal(f); err == nil {
+			searchCacheKey = "search:" + string(rawKey)
+			if cached, ok := s.readCacheGet(searchCacheKey); ok {
+				if res, ok2 := cached.(Results); ok2 {
+					return res, nil
+				}
+			}
+		}
+	}
 	cond, args := f.where()
 	order := "(at='') ASC,julianday(at) DESC,saved DESC,id"
 	if f.Sort == "oldest" {
 		order = "(at='') ASC,julianday(at) ASC,saved DESC,id"
 	}
 	if f.Sort == "saved" {
-		order = "julianday(saved) DESC,saved DESC,id"
+		order = "saved DESC,id"
 	}
 	if f.Q == "" {
-		if err := s.db.QueryRowContext(ctx, "SELECT count(DISTINCT fingerprint) FROM memories m WHERE "+cond, args...).Scan(&result.Total); err != nil {
+		var rawTotal int
+		if err := s.db.QueryRowContext(ctx, "SELECT count(*),count(DISTINCT fingerprint) FROM memories m WHERE "+cond, args...).Scan(&rawTotal, &result.Total); err != nil {
 			return result, err
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT `+fields+`,(SELECT passage FROM parts p WHERE p.memory=m.id ORDER BY p.id LIMIT 1) FROM memories m WHERE id IN (SELECT id FROM (SELECT id,row_number() OVER(PARTITION BY fingerprint ORDER BY favorite DESC,`+order+`) AS pos FROM memories m WHERE `+cond+`) WHERE pos=1)`+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, f.Limit, f.Offset)...)
+		var browseSQL string
+		var browseArgs []any
+		if rawTotal == result.Total {
+			browseSQL = `SELECT ` + fields + `,coalesce(nullif(m.preview,''),(SELECT passage FROM parts p WHERE p.memory=m.id ORDER BY p.id LIMIT 1),'') FROM memories m WHERE ` + cond + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
+			browseArgs = append(append([]any{}, args...), f.Limit, f.Offset)
+		} else {
+			browseSQL = `SELECT ` + fields + `,coalesce(nullif(m.preview,''),(SELECT passage FROM parts p WHERE p.memory=m.id ORDER BY p.id LIMIT 1),'') FROM memories m WHERE id IN (SELECT id FROM (SELECT id,row_number() OVER(PARTITION BY fingerprint ORDER BY favorite DESC,` + order + `) AS pos FROM memories m WHERE ` + cond + `) WHERE pos=1) ORDER BY ` + order + ` LIMIT ? OFFSET ?`
+			browseArgs = append(append([]any{}, args...), f.Limit, f.Offset)
+		}
+		rows, err := s.db.QueryContext(ctx, browseSQL, browseArgs...)
 		if err != nil {
 			return result, err
 		}
@@ -175,7 +198,13 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 			h.Preview = preview(h.Preview, "")
 			result.Hits = append(result.Hits, h)
 		}
-		return result, rows.Err()
+		if err = rows.Err(); err != nil {
+			return result, err
+		}
+		if searchCacheKey != "" {
+			s.readCacheSet(searchCacheKey, result)
+		}
+		return result, nil
 	}
 	result.Mode = "keyword"
 	var qvec []float32
@@ -187,13 +216,19 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 			return result, err
 		}
 		if ready {
-			timed, cancel := context.WithTimeout(ctx, 4*time.Second)
-			vectors, err := e.encode(timed, []string{f.Q})
-			cancel()
-			e.online.Store(err == nil)
-			if err == nil {
-				qvec = vectors[0]
+			if cachedVec, ok := s.qcache.get(e.model, f.Q); ok {
+				qvec = cachedVec
 				result.Mode = "hybrid"
+			} else {
+				timed, cancel := context.WithTimeout(ctx, 4*time.Second)
+				vectors, err := e.encode(timed, []string{f.Q})
+				cancel()
+				e.online.Store(err == nil)
+				if err == nil {
+					qvec = vectors[0]
+					s.qcache.put(e.model, f.Q, qvec)
+					result.Mode = "hybrid"
+				}
 			}
 		}
 	}
@@ -319,16 +354,24 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 		if err != nil {
 			return result, err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT p.memory,p.seq,p.id,p.passage,p.vector_key,m.title FROM parts p JOIN memories m ON m.id=p.memory
-   WHERE `+cond, args...)
+		// Score all parts in memory without fetching full passage blobs from SQLite;
+		// only hydrate passage/title for parts that pass the similarity floor.
+		rows, err := tx.QueryContext(ctx, `SELECT p.memory,p.seq,p.id,p.vector_key FROM parts p JOIN memories m ON m.id=p.memory WHERE `+cond, args...)
 		if err != nil {
 			return result, err
 		}
+		type semCand struct {
+			id   string
+			seq  int
+			part int64
+			sim  float64
+		}
+		var cands []semCand
 		for rows.Next() {
-			var id, text, vkey, title string
+			var id, vkey string
 			var seq int
 			var part int64
-			if err := rows.Scan(&id, &seq, &part, &text, &vkey, &title); err != nil {
+			if err := rows.Scan(&id, &seq, &part, &vkey); err != nil {
 				rows.Close()
 				return result, err
 			}
@@ -340,33 +383,67 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 			if sim > 0.52 {
 				similarities[part] = sim
 			}
-			// Repeated titles can make a generic acknowledgement look like
-			// the most relevant passage in a long conversation.
-			if utf8.RuneCountInString(text) < 12 && seq > 0 {
-				sim -= 0.18
-			}
-			if seq == 0 {
-				sim += 0.015
-			}
-			if sim >= 0.54 {
-				// Corroborate topics with both the title and the local passage.
-				// A long, unrelated title cannot promote an arbitrary answer.
-				heading, body := strings.ToLower(title), strings.ToLower(text)
-				shared := 0
-				for _, w := range unique {
-					if utf8.RuneCountInString(w) > 1 && strings.Contains(heading, w) && strings.Contains(body, w) {
-						shared++
-					}
-				}
-				if shared > 0 {
-					sim += min(0.1, float64(shared)*0.06) * min(1, 20/float64(max(1, utf8.RuneCountInString(title))))
-				}
-				offer(semantic, id, seq, part, text, sim, "semantic", "related")
+			// Maximum possible boost from seq==0 (+0.015) and title overlap (+0.10) is 0.115.
+			if sim >= 0.425 {
+				cands = append(cands, semCand{id: id, seq: seq, part: part, sim: sim})
 			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return result, err
+		}
+		if len(cands) > 0 {
+			candByPart := make(map[int64]semCand, len(cands))
+			for _, c := range cands {
+				candByPart[c.part] = c
+			}
+			const chunk = 200
+			for start := 0; start < len(cands); start += chunk {
+				end := min(len(cands), start+chunk)
+				qArgs := make([]any, 0, end-start)
+				for _, c := range cands[start:end] {
+					qArgs = append(qArgs, c.part)
+				}
+				ph := strings.Repeat("?,", len(qArgs))
+				ph = ph[:len(ph)-1]
+				pRows, err := tx.QueryContext(ctx, `SELECT p.id,p.passage,m.title FROM parts p JOIN memories m ON m.id=p.memory WHERE p.id IN (`+ph+`)`, qArgs...)
+				if err != nil {
+					return result, err
+				}
+				for pRows.Next() {
+					var part int64
+					var text, title string
+					if err := pRows.Scan(&part, &text, &title); err != nil {
+						pRows.Close()
+						return result, err
+					}
+					c := candByPart[part]
+					sim := c.sim
+					if utf8.RuneCountInString(text) < 12 && c.seq > 0 {
+						sim -= 0.18
+					}
+					if c.seq == 0 {
+						sim += 0.015
+					}
+					if sim >= 0.54 {
+						heading, body := strings.ToLower(title), strings.ToLower(text)
+						shared := 0
+						for _, w := range unique {
+							if utf8.RuneCountInString(w) > 1 && strings.Contains(heading, w) && strings.Contains(body, w) {
+								shared++
+							}
+						}
+						if shared > 0 {
+							sim += min(0.1, float64(shared)*0.06) * min(1, 20/float64(max(1, utf8.RuneCountInString(title))))
+						}
+						offer(semantic, c.id, c.seq, part, text, sim, "semantic", "related")
+					}
+				}
+				pRows.Close()
+				if err := pRows.Err(); err != nil {
+					return result, err
+				}
+			}
 		}
 	}
 	// For a strong semantic top hit suppress the long tail of weak matches.
@@ -381,16 +458,60 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 		}
 	}
 	nowDay := time.Now().UTC().Truncate(24 * time.Hour)
-	for _, h := range fuse(lexical, semantic) {
-		h.similarity = similarities[h.part]
-		if err := h.scan(tx.QueryRowContext(ctx, "SELECT "+fields+" FROM memories WHERE id=?", h.ID)); err != nil {
-			return result, err
+	fused := fuse(lexical, semantic)
+	if len(fused) > 0 {
+		fusedIDs := make([]string, 0, len(fused))
+		for id := range fused {
+			fusedIDs = append(fusedIDs, id)
 		}
-		var superseded bool
-		_ = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM insights WHERE memory=? AND status='superseded')
- AND NOT EXISTS(SELECT 1 FROM insights WHERE memory=? AND valid=1 AND status IN ('confirmed','inferred'))`, h.ID, h.ID).Scan(&superseded)
-		h.score += lifecycleScoreModifier(*h, superseded, nowDay)
-		result.Hits = append(result.Hits, *h)
+		supersededMap := make(map[string]bool, len(fusedIDs))
+		const chunk = 200
+		for start := 0; start < len(fusedIDs); start += chunk {
+			end := min(len(fusedIDs), start+chunk)
+			qArgs := make([]any, 0, end-start)
+			for _, id := range fusedIDs[start:end] {
+				qArgs = append(qArgs, id)
+			}
+			ph := strings.Repeat("?,", len(qArgs))
+			ph = ph[:len(ph)-1]
+			iRows, err := tx.QueryContext(ctx, `SELECT memory,
+ max(CASE WHEN status='superseded' THEN 1 ELSE 0 END),
+ max(CASE WHEN valid=1 AND status IN ('confirmed','inferred') THEN 1 ELSE 0 END)
+ FROM insights WHERE memory IN (`+ph+`) GROUP BY memory`, qArgs...)
+			if err == nil {
+				for iRows.Next() {
+					var mid string
+					var hasSup, hasActive int
+					if iRows.Scan(&mid, &hasSup, &hasActive) == nil && hasSup == 1 && hasActive == 0 {
+						supersededMap[mid] = true
+					}
+				}
+				iRows.Close()
+			}
+			mRows, err := tx.QueryContext(ctx, "SELECT "+fields+" FROM memories WHERE id IN ("+ph+")", qArgs...)
+			if err != nil {
+				return result, err
+			}
+			for mRows.Next() {
+				var meta Hit
+				if err := meta.scan(mRows); err != nil {
+					mRows.Close()
+					return result, err
+				}
+				h := fused[meta.ID]
+				if h == nil {
+					continue
+				}
+				h.Meta = meta.Meta
+				h.similarity = similarities[h.part]
+				h.score += lifecycleScoreModifier(*h, supersededMap[h.ID], nowDay)
+				result.Hits = append(result.Hits, *h)
+			}
+			mRows.Close()
+			if err := mRows.Err(); err != nil {
+				return result, err
+			}
+		}
 	}
 	if f.WithInsights && !f.Lexical && f.View != "archive" {
 		fs, e := insights(tx, "i.valid AND i.stale=0 AND i.status IN ('confirmed','inferred') AND "+cond+" ORDER BY (i.status='confirmed') DESC,i.locked DESC,i.support_count DESC,i.saved DESC LIMIT 2000", args...)
@@ -446,20 +567,28 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 		if h.Field == "insight" {
 			continue
 		}
-		err := tx.QueryRowContext(ctx, `SELECT json_extract(CAST(body AS TEXT), ?),
+		var body []byte
+		var dig string
+		if err := tx.QueryRowContext(ctx, `SELECT body, digest,
   (SELECT count(*) FROM parts p WHERE p.memory=m.id AND p.seq=? AND p.id<?)
-  FROM memories m WHERE m.id=?`, fmt.Sprintf("$[%d].role", h.Seq), h.Seq, h.part, h.ID).Scan(&h.Role, &h.Offset)
-		if err != nil {
+  FROM memories m WHERE m.id=?`, h.Seq, h.part, h.ID).Scan(&body, &dig, &h.Offset); err != nil {
 			return result, err
+		}
+		var msgs []Message
+		if err := json.Unmarshal(body, &msgs); err != nil {
+			return result, err
+		}
+		if h.Seq >= 0 && h.Seq < len(msgs) {
+			h.Role = msgs[h.Seq].Role
 		}
 		h.Offset *= passageSize - overlapSize
 		if err := positionDecision(tx, h, f.Q); err != nil {
 			return result, err
 		}
-		if err = tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(CAST(body AS TEXT),?),
-        (SELECT r.at FROM restored_times r WHERE r.memory=m.id AND r.digest=m.digest AND r.seq=?),'')
-        FROM memories m WHERE m.id=?`, fmt.Sprintf("$[%d].at", h.Seq), h.Seq, h.ID).Scan(&h.MessageAt); err != nil {
-			return result, err
+		if h.Seq >= 0 && h.Seq < len(msgs) && msgs[h.Seq].At != "" {
+			h.MessageAt = msgs[h.Seq].At
+		} else {
+			_ = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT r.at FROM restored_times r WHERE r.memory=? AND r.digest=? AND r.seq=?),'')`, h.ID, dig, h.Seq).Scan(&h.MessageAt)
 		}
 	}
 	if window > 0 {
@@ -478,6 +607,9 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 		}
 	}
 	result.Hits = result.Hits[offset:end]
+	if searchCacheKey != "" && window == 0 {
+		s.readCacheSet(searchCacheKey, result)
+	}
 	return result, nil
 }
 
@@ -543,6 +675,12 @@ func (s *Store) facets() (Facets, error) {
 		f.Model = e.model
 		f.Online = e.online.Load()
 	}
+	cacheKey := fmt.Sprintf("facets:%d:%s:%t", s.vectorRevision.Load(), f.Model, f.Online)
+	if cached, ok := s.readCacheGet(cacheKey); ok {
+		if v, ok2 := cached.(Facets); ok2 {
+			return v, nil
+		}
+	}
 	if err := s.db.QueryRow(`SELECT count(DISTINCT fingerprint) FILTER(WHERE archived=0), count(DISTINCT fingerprint) FILTER(WHERE archived=0 AND favorite=1),
  count(DISTINCT fingerprint) FILTER(WHERE archived=1), count(DISTINCT fingerprint) FILTER(WHERE archived=1 AND auto_archived=1) FROM memories`).Scan(&f.All, &f.Favorites, &f.Archived, &f.AutoArchived); err != nil {
 		return f, err
@@ -580,5 +718,6 @@ func (s *Store) facets() (Facets, error) {
 			return f, err
 		}
 	}
+	s.readCacheSet(cacheKey, f)
 	return f, nil
 }

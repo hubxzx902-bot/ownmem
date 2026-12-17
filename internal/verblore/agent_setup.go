@@ -60,6 +60,34 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func winQuote(s string) string {
+	if s == "" {
+		return `""`
+	}
+	safe := true
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '\\' || r == '/' || r == '.' || r == '_' || r == '-' || r == ':' || r == '@') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+}
+
+func commandQuoteForOS(targetOS, s string) string {
+	if targetOS == "windows" {
+		return winQuote(s)
+	}
+	return shellQuote(s)
+}
+
+func psSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
 func tomlQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
@@ -261,7 +289,7 @@ func runSetup(ctx context.Context, opts setupOptions) (setupReport, error) {
 	workspace := strings.TrimSpace(opts.Workspace)
 	if workspace != "" {
 		resolved, e := filepath.EvalSymlinks(workspace)
-		if e != nil || !filepath.IsAbs(resolved) || resolved == "/" {
+		if e != nil || !filepath.IsAbs(resolved) || filepath.Dir(resolved) == resolved {
 			return setupReport{}, errors.New("请指定有效的工作区绝对路径")
 		}
 		workspace = resolved
@@ -309,6 +337,10 @@ func runSetup(ctx context.Context, opts setupOptions) (setupReport, error) {
 		hookTimeout = 3
 	}
 
+	targetOS := opts.PlatformOS
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
 	report := setupReport{Origin: origin, Binary: binPath, Clients: targets}
 	for _, platform := range targets {
 		if !opts.SkipLogin {
@@ -330,12 +362,12 @@ func runSetup(ctx context.Context, opts setupOptions) (setupReport, error) {
 		}
 
 		mcpArgs := append([]string{"-mcp-stdio", "-mcp-client", platform}, targetFlags...)
-		hookParts := []string{shellQuote(binPath), "-hook", platform}
+		hookParts := []string{commandQuoteForOS(targetOS, binPath), "-hook", platform}
 		if workspace != "" {
-			hookParts = append(hookParts, "-workspace", shellQuote(workspace))
+			hookParts = append(hookParts, "-workspace", commandQuoteForOS(targetOS, workspace))
 		}
 		for _, f := range targetFlags {
-			hookParts = append(hookParts, shellQuote(f))
+			hookParts = append(hookParts, commandQuoteForOS(targetOS, f))
 		}
 		hookCmd := strings.Join(hookParts, " ")
 
@@ -486,9 +518,26 @@ func installWorkerSchedule(ctx context.Context, targetOS, home, binPath, origin,
 			_ = exec.CommandContext(ctx, "systemctl", "--user", "enable", "--now", name+".timer").Run()
 		}
 		return tmrPath, []string{svcPath, tmrPath}, nil
+	case "windows":
+		scriptDir := filepath.Join(home, "AppData", "Local", "Verblore")
+		scriptPath := filepath.Join(scriptDir, "worker-"+bucket+".cmd")
+		content := renderWindowsWorkerCmd(binPath, origin, backend)
+		if err := writeFileAtomicWithBackup(scriptPath, []byte(content), 0600); err != nil {
+			return "", nil, err
+		}
+		if !skipActivate {
+			taskName := "VerbloreWorker-" + bucket
+			_ = exec.CommandContext(ctx, "schtasks", "/Create", "/SC", "MINUTE", "/MO", "15", "/TN", taskName, "/TR", `"`+scriptPath+`"`, "/F").Run()
+		}
+		return scriptPath, []string{scriptPath}, nil
 	default:
 		return "", nil, nil
 	}
+}
+
+func renderWindowsWorkerCmd(binPath, origin, backend string) string {
+	return fmt.Sprintf("@echo off\r\n%s -worker-once -server %s -worker-backend %s -worker-max %d\r\n",
+		winQuote(binPath), winQuote(origin), winQuote(backend), defaultWorkerMaxJobs)
 }
 
 func renderInstallScript(origin string) string {
@@ -604,6 +653,110 @@ func serveInstallScript(auth *accessControl) http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 		w.Header().Set("Content-Disposition", "inline; filename=install.sh")
 		_, _ = w.Write([]byte(renderInstallScript(origin)))
+	}
+}
+
+func renderPowerShellInstallScript(origin string) string {
+	var b strings.Builder
+	b.WriteString("param(\r\n")
+	b.WriteString("  [string]$Server = " + psSingleQuote(origin) + ",\r\n")
+	b.WriteString("  [string]$Client = 'all',\r\n")
+	b.WriteString("  [string]$Workspace = '',\r\n")
+	b.WriteString("  [string]$BinDir = (Join-Path $env:LOCALAPPDATA 'Verblore\\bin'),\r\n")
+	b.WriteString("  [string]$Repo = '" + defaultReleaseRepo + "',\r\n")
+	b.WriteString("  [string]$Version = 'latest',\r\n")
+	b.WriteString("  [string]$WorkerBackend = 'auto',\r\n")
+	b.WriteString("  [switch]$NoWorker,\r\n")
+	b.WriteString("  [switch]$NoBrowser\r\n")
+	b.WriteString(")\r\n")
+	b.WriteString(`$ErrorActionPreference = 'Stop'
+if ($NoWorker) { $WorkerBackend = 'off' }
+
+$archRaw = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+switch ($archRaw) {
+  'x64' { $arch = 'amd64' }
+  'arm64' { $arch = 'arm64' }
+  default { throw "Unsupported Windows architecture: $archRaw" }
+}
+
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+$target = Join-Path $BinDir 'verblore.exe'
+
+function Install-Release {
+  $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("verblore-" + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+  try {
+    $asset = "verblore_windows_${arch}.zip"
+    if ($Version -eq 'latest') {
+      $baseUrl = "https://github.com/$Repo/releases/latest/download"
+    } else {
+      $baseUrl = "https://github.com/$Repo/releases/download/$Version"
+    }
+    $zipPath = Join-Path $tmp $asset
+    Write-Host "正在下载 Verblore (windows/$arch)..."
+    Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$asset" -OutFile $zipPath
+    try {
+      $sumPath = Join-Path $tmp 'checksums.txt'
+      Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/checksums.txt" -OutFile $sumPath
+      $line = Select-String -Path $sumPath -Pattern ("\s" + [regex]::Escape($asset) + "$") | Select-Object -First 1
+      if ($line) {
+        $expected = ($line.Line.Trim() -split '\s+')[0].ToLowerInvariant()
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+        if ($expected -and $actual -ne $expected) {
+          throw "校验和验证失败，已中止安装。"
+        }
+      }
+    } catch {
+      if ($_.Exception.Message -like '*校验和*') { throw }
+    }
+    Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+    Copy-Item -Path (Join-Path $tmp 'verblore.exe') -Destination $target -Force
+    return $true
+  } catch {
+    return $false
+  } finally {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+  }
+}
+
+if (-not (Install-Release)) {
+  if (Get-Command go -ErrorAction SilentlyContinue) {
+    Write-Host '未找到预编译 Release，回退使用 go install...'
+    $prevGoBin = $env:GOBIN
+    $env:GOBIN = $BinDir
+    try {
+      & go install "github.com/$Repo/cmd/verblore@latest"
+    } finally {
+      $env:GOBIN = $prevGoBin
+    }
+  } else {
+    throw "下载 Verblore 预编译包失败且本机未安装 Go。请先在 GitHub Releases 发布版本或手动复制 verblore.exe 至 $target。"
+  }
+}
+
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($userPath -notlike "*$BinDir*") {
+  $newPath = if ([string]::IsNullOrWhiteSpace($userPath)) { $BinDir } else { "$userPath;$BinDir" }
+  [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+  $env:Path = "$BinDir;$env:Path"
+}
+
+Write-Host "正在完成授权与客户端接入 ($Client)..."
+$setupArgs = @('-setup', '-server', $Server, '-mcp-client', $Client, '-worker-backend', $WorkerBackend)
+if ($Workspace) { $setupArgs += @('-workspace', $Workspace) }
+if ($NoBrowser) { $setupArgs += '-no-browser' }
+& $target @setupArgs
+Write-Host "提示：如需同步已有历史会话，可运行：verblore.exe -sync -sync-once -server $Server"
+`)
+	return b.String()
+}
+
+func servePowerShellInstallScript(auth *accessControl) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		origin := auth.requestOrigin(r)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", "inline; filename=install.ps1")
+		_, _ = w.Write([]byte(renderPowerShellInstallScript(origin)))
 	}
 }
 

@@ -11,6 +11,7 @@ import {
   drawList,
   drawNav,
   drawStatus,
+  drawSyncStrip,
   esc,
   formatHandoffBlock,
   ico,
@@ -302,9 +303,15 @@ function projectLocation() {
   history.replaceState({}, '', '#project/' + encodeURIComponent(st.filter.project) + tab);
 }
 async function refresh() {
-  st.facets = await api('status');
+  const [facets, syncStatus] = await Promise.all([
+    api('status'),
+    api('sync/status').catch(() => null),
+  ]);
+  st.facets = facets;
+  if (syncStatus) st.syncStatus = syncStatus;
   st.optionsScope = null;
   drawNav();
+  drawSyncStrip();
 }
 async function manualRefresh(btn) {
   if (btn?.disabled) return;
@@ -382,6 +389,17 @@ async function perform(btn) {
   switch (a) {
     case 'refresh':
       return manualRefresh(btn);
+    case 'quick-resume-copy': {
+      if (!m?.id) return;
+      try {
+        const bundle = await api(`memories/${encodeURIComponent(m.id)}/resume?turns=6`);
+        await copyText(bundle.prompt || '');
+        notify('续聊上下文已复制，可直接粘贴到平板或其他 AI 继续聊');
+      } catch (err) {
+        notify(err.message || '生成续聊包失败');
+      }
+      return;
+    }
     case 'batch-toggle':
       closeEntryMenu();
       st.batchMode = !st.batchMode;

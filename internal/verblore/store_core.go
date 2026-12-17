@@ -69,6 +69,8 @@ type Store struct {
 	db      *sql.DB
 	cfg     controls
 	vcache  *vectorCache
+	rcache  *readCache
+	qcache  *embedQueryCache
 	metrics *runtimeMetrics
 	backups *backupTracker
 	// Review, reassignment and lock changes can leave counts and saved times unchanged.
@@ -77,12 +79,16 @@ type Store struct {
 }
 
 func (s *Store) cacheRev() uint64 {
-	return s.libraryRevision.Load() ^ (s.vectorRevision.Load() << 17)
+	return s.vectorRevision.Load()
 }
 
 const schema = `
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -32000;
+PRAGMA mmap_size = 67108864;
 PRAGMA secure_delete = ON;
 PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS memories (
@@ -141,7 +147,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	// A single connection keeps sqlite pragmas and write order deterministic.
 	db.SetMaxOpenConns(1)
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 12 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 13 {
 		err = errors.New("数据库版本较新，请升级应用后再打开")
 	}
 	if err == nil {
@@ -180,11 +186,14 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	if err == nil && v < 12 {
 		err = initV12(db)
 	}
+	if err == nil && v < 13 {
+		err = initV13(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, vcache: newVectorCache(), metrics: &runtimeMetrics{}, backups: &backupTracker{}}
+	s := &Store{db: db, vcache: newVectorCache(), rcache: newReadCache(), qcache: newEmbedQueryCache(), metrics: &runtimeMetrics{}, backups: &backupTracker{}}
 	if err = s.loadSettings(path, engine); err != nil {
 		db.Close()
 		return nil, err
@@ -303,6 +312,7 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 	var edited bool
 	err = tx.QueryRow("SELECT digest,revision,edited FROM memories WHERE id=?", m.ID).Scan(&previous, &rev, &edited)
 	tags, _ := json.Marshal(m.Tags)
+	prevText := memoryPreviewText(m.Messages)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		m.Saved = stamp()
@@ -313,8 +323,8 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 		if duplicate {
 			change.Merged++
 		}
-		_, err = tx.Exec(`INSERT INTO memories(id,title,source,project,kind,tags,at,saved,url,file,count,body,digest,revision,fingerprint,first_saved,source_updated,time_source,channel,writer)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Title, m.Source, m.Project, m.Kind, string(tags), m.At, m.Saved, m.URL, m.File, m.Count, body, hash, m.revision, fp, m.Saved, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer)
+		_, err = tx.Exec(`INSERT INTO memories(id,title,source,project,kind,tags,at,saved,url,file,count,body,digest,revision,fingerprint,first_saved,source_updated,time_source,channel,writer,preview)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Title, m.Source, m.Project, m.Kind, string(tags), m.At, m.Saved, m.URL, m.File, m.Count, body, hash, m.revision, fp, m.Saved, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText)
 		change.Added++
 	case err != nil:
 		return err
@@ -372,7 +382,7 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 		if old.TimeSource == "manual" || m.At == "" || (old.At != "" && m.TimeSource == "message") {
 			m.At, m.TimeSource = old.At, old.TimeSource
 		}
-		_, err = tx.Exec("UPDATE memories SET title=?,at=?,count=?,body=?,digest=?,revision=?,fingerprint=?,saved=?,url=?,file=?,source_updated=?,time_source=?,channel=?,writer=?,retention=CASE WHEN retention='ephemeral' THEN '' ELSE retention END,retention_reason=CASE WHEN retention='ephemeral' THEN '' ELSE retention_reason END,retention_at=CASE WHEN retention='ephemeral' THEN '' ELSE retention_at END WHERE id=?", m.Title, m.At, m.Count, body, hash, m.revision, fp, stamp(), m.URL, m.File, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, m.ID)
+		_, err = tx.Exec("UPDATE memories SET title=?,at=?,count=?,body=?,digest=?,revision=?,fingerprint=?,saved=?,url=?,file=?,source_updated=?,time_source=?,channel=?,writer=?,preview=?,retention=CASE WHEN retention='ephemeral' THEN '' ELSE retention END,retention_reason=CASE WHEN retention='ephemeral' THEN '' ELSE retention_reason END,retention_at=CASE WHEN retention='ephemeral' THEN '' ELSE retention_at END WHERE id=?", m.Title, m.At, m.Count, body, hash, m.revision, fp, stamp(), m.URL, m.File, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText, m.ID)
 		change.Updated++
 	}
 	if err != nil {

@@ -428,11 +428,6 @@ func isLocalOrPrivateAddr(addr netip.Addr) bool {
 	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
 }
 
-func isLocalOrPrivateRemote(remoteAddr string) bool {
-	addr, ok := parseRemoteIP(remoteAddr)
-	return ok && isLocalOrPrivateAddr(addr)
-}
-
 func isDirectLoopback(r *http.Request) bool {
 	addr, ok := parseRemoteIP(r.RemoteAddr)
 	return ok && addr.IsLoopback() && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
@@ -585,7 +580,7 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 	if read {
 		switch path {
-		case "/mark.svg", "/login.css", "/login.js", "/install.sh":
+		case "/mark.svg", "/login.css", "/login.js", "/install.sh", "/install.ps1":
 			next.ServeHTTP(w, r)
 			return
 		case "/index.html":

@@ -20,6 +20,15 @@ type filterOptions struct {
 // For each dimension, constrain by the other selections. A selected source
 // must not hide its siblings or prevent adding a second one.
 func (s *Store) options(f Filter) (filterOptions, error) {
+	cacheKey := ""
+	if rawKey, err := json.Marshal(f); err == nil {
+		cacheKey = "options:" + string(rawKey)
+		if cached, ok := s.readCacheGet(cacheKey); ok {
+			if v, ok2 := cached.(filterOptions); ok2 {
+				return v, nil
+			}
+		}
+	}
 	out := filterOptions{map[string]int{}, map[string]int{}, map[string]int{}}
 	for col, dest := range map[string]map[string]int{"m.source": out.Sources, "coalesce(nullif(m.channel,''),'unknown')": out.Channels, "j.value": out.Tags} {
 		scope := f
@@ -51,6 +60,9 @@ func (s *Store) options(f Filter) (filterOptions, error) {
 		if err = rows.Err(); err != nil {
 			return out, err
 		}
+	}
+	if cacheKey != "" {
+		s.readCacheSet(cacheKey, out)
 	}
 	return out, nil
 }

@@ -25,6 +25,7 @@ type SyncSessionRequest struct {
 	Client    string     `json:"client"`
 	SessionID string     `json:"session_id"`
 	Workspace string     `json:"workspace,omitempty"`
+	Repo      string     `json:"repo,omitempty"`
 	Project   string     `json:"project,omitempty"`
 	Title     string     `json:"title,omitempty"`
 	Kind      string     `json:"kind,omitempty"`
@@ -119,8 +120,23 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 			boundRoot = w.Root
 			extract = w.Extract
 			if project == "" {
-				project = w.Project
+				if repo := strings.TrimSpace(req.Repo); repo != "" {
+					if matched, err := s.resolve(OverviewInput{Project: repo}); err == nil && matched != "" {
+						project = matched
+					} else {
+						project = s.matchWorkspaceProject(repo)
+					}
+				}
+				if project == "" || project == defaultProject {
+					project = w.Project
+				}
 			}
+		}
+	} else if project == "" && strings.TrimSpace(req.Repo) != "" {
+		if matched, err := s.resolve(OverviewInput{Project: req.Repo}); err == nil && matched != "" {
+			project = matched
+		} else {
+			project = s.matchWorkspaceProject(req.Repo)
 		}
 	}
 	if project == "" || project == defaultProject {
@@ -685,6 +701,7 @@ func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath 
 			Client:    item.client,
 			SessionID: sid,
 			Workspace: syncWorkspace,
+			Repo:      detectGitRepoName(syncWorkspace),
 			Project:   filterProject,
 			At:        started,
 			Revision:  messagesMaxRevision(msgs, item.modNano),
@@ -734,10 +751,6 @@ func postSyncSession(ctx context.Context, httpClient *http.Client, origin, token
 		return SyncReceipt{}, err
 	}
 	return rec, nil
-}
-
-func runSyncCLI(ctx context.Context, server, platform, statePath string, port int, once bool, interval time.Duration) error {
-	return runSyncCLIWithOptions(ctx, server, platform, statePath, port, once, interval, syncOptions{})
 }
 
 func runSyncCLIWithOptions(ctx context.Context, server, platform, statePath string, port int, once bool, interval time.Duration, opts syncOptions) error {
@@ -931,6 +944,7 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 			Client:    ev.Client,
 			SessionID: ev.Session,
 			Workspace: workspace,
+			Repo:      detectGitRepoName(workspace),
 			At:        started,
 			Revision:  messagesMaxRevision(msgs, stat.ModTime().UnixNano()),
 			Messages:  msgs,

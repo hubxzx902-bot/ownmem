@@ -1,13 +1,17 @@
 package verblore
 
 import (
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -16,13 +20,105 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"verblore/web"
 )
 
-var webFiles = web.Files
+var (
+	webFiles     = web.Files
+	webAssetETag = computeWebETag()
+	gzipPool     = sync.Pool{
+		New: func() any {
+			gw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+			return gw
+		},
+	}
+)
+
+func computeWebETag() string {
+	h := sha256.New()
+	_ = fs.WalkDir(webFiles, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if b, e := fs.ReadFile(webFiles, p); e == nil {
+			h.Write([]byte(p))
+			h.Write(b)
+		}
+		return nil
+	})
+	return `"` + hex.EncodeToString(h.Sum(nil))[:16] + `"`
+}
+
+func isCacheableStaticAsset(p string) bool {
+	if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mcp") || p == "/" || p == "/index.html" || p == "/capture.html" {
+		return false
+	}
+	return strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".css") || strings.HasSuffix(p, ".svg") || strings.HasSuffix(p, ".txt")
+}
+
+func isGzipSkipPath(p string) bool {
+	return strings.HasPrefix(p, "/api/attachments/") || strings.HasPrefix(p, "/api/files/") || p == "/extension.zip"
+}
+
+func isCompressibleContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	ct = strings.ToLower(strings.Split(ct, ";")[0])
+	return strings.HasPrefix(ct, "text/") || ct == "application/json" || ct == "application/javascript" || ct == "image/svg+xml"
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gw          *gzip.Writer
+	status      int
+	wroteHeader bool
+	compressed  bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	g.status = code
+	if code != http.StatusNoContent && code != http.StatusNotModified && isCompressibleContentType(g.Header().Get("Content-Type")) {
+		g.Header().Del("Content-Length")
+		g.Header().Set("Content-Encoding", "gzip")
+		g.Header().Add("Vary", "Accept-Encoding")
+		gw := gzipPool.Get().(*gzip.Writer)
+		gw.Reset(g.ResponseWriter)
+		g.gw = gw
+		g.compressed = true
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		if g.Header().Get("Content-Type") == "" {
+			g.Header().Set("Content-Type", http.DetectContentType(p))
+		}
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.compressed && g.gw != nil {
+		return g.gw.Write(p)
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gw != nil {
+		_ = g.gw.Close()
+		g.gw.Reset(io.Discard)
+		gzipPool.Put(g.gw)
+		g.gw = nil
+	}
+}
 
 func Run() {
 	inbox := flag.String("inbox", "", "专用收件箱目录。须在设置页另行启用")
@@ -358,6 +454,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	}
 	mux.HandleFunc("GET /extension.zip", extensionZIP)
 	mux.HandleFunc("GET /install.sh", serveInstallScript(auth))
+	mux.HandleFunc("GET /install.ps1", servePowerShellInstallScript(auth))
 	mux.HandleFunc("POST /api/clip", func(w http.ResponseWriter, r *http.Request) {
 		var in Capture
 		if err := decodeWithLimit(w, r, &in, 6<<20); err != nil {
@@ -406,6 +503,26 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		}
 		rec, err := s.syncSession(r.Context(), in)
 		respond(w, rec, err)
+	})
+	mux.HandleFunc("GET /api/sync/status", func(w http.ResponseWriter, r *http.Request) {
+		st, err := s.syncStatus(r.Context())
+		respond(w, st, err)
+	})
+	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		out, err := s.listSessions(r.Context(), base, SessionListInput{
+			Project:   q.Get("project"),
+			Workspace: q.Get("workspace"),
+			Repo:      q.Get("repo"),
+			Source:    strings.Join(q["source"], ","),
+			Device:    q.Get("device"),
+			Query:     q.Get("q"),
+			Limit:     limit,
+			Offset:    offset,
+		})
+		respond(w, out, err)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -510,7 +627,18 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		http.ServeFileFS(w, r, webFiles, "shell.tmpl")
 	})
-	mux.Handle("GET /", http.FileServerFS(webFiles))
+	fileServer := http.FileServerFS(webFiles)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		if isCacheableStaticAsset(r.URL.Path) {
+			w.Header().Set("ETag", webAssetETag)
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+			if r.Header.Get("If-None-Match") == webAssetETag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+		fileServer.ServeHTTP(w, r)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Restrict both browser origins and Host (including requests via container forwarding).
 		host, _, err := net.SplitHostPort(r.Host)
@@ -555,6 +683,12 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && !isGzipSkipPath(r.URL.Path) {
+			gzw := &gzipResponseWriter{ResponseWriter: w}
+			defer gzw.Close()
+			auth.serve(gzw, r, mux)
+			return
+		}
 		auth.serve(w, r, mux)
 	})
 }

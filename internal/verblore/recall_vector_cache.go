@@ -68,12 +68,22 @@ func quantizeBytes(b []byte) quantizedVec {
 }
 
 func dotQuantized(q []float32, v quantizedVec) float64 {
-	if len(q) == 0 || len(q) != len(v.data) || v.scale == 0 {
+	n := len(q)
+	if n == 0 || n != len(v.data) || v.scale == 0 {
 		return -1
 	}
-	var sum float32
-	for i, x := range q {
-		sum += x * float32(v.data[i])
+	d := v.data
+	var s0, s1, s2, s3 float32
+	i := 0
+	for ; i+3 < n; i += 4 {
+		s0 += q[i] * float32(d[i])
+		s1 += q[i+1] * float32(d[i+1])
+		s2 += q[i+2] * float32(d[i+2])
+		s3 += q[i+3] * float32(d[i+3])
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
+		sum += q[i] * float32(d[i])
 	}
 	return float64(sum * v.scale)
 }

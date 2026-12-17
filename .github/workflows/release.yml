@@ -33,15 +33,20 @@ jobs:
         run: |
           set -eu
           mkdir -p dist
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
             OS="${target%/*}"
             ARCH="${target#*/}"
             STAGE="$(mktemp -d)"
-            CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE}/verblore" ./cmd/verblore
-            tar -czf "dist/verblore_${OS}_${ARCH}.tar.gz" -C "$STAGE" verblore
+            if [ "$OS" = "windows" ]; then
+              CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE}/verblore.exe" ./cmd/verblore
+              (cd "$STAGE" && zip -q -r "${GITHUB_WORKSPACE}/dist/verblore_${OS}_${ARCH}.zip" verblore.exe)
+            else
+              CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE}/verblore" ./cmd/verblore
+              tar -czf "dist/verblore_${OS}_${ARCH}.tar.gz" -C "$STAGE" verblore
+            fi
             rm -rf "$STAGE"
           done
-          (cd dist && sha256sum verblore_*.tar.gz > checksums.txt)
+          (cd dist && sha256sum verblore_*.tar.gz verblore_*.zip > checksums.txt)
           ls -la dist
 
       - name: Publish GitHub Release
@@ -51,9 +56,9 @@ jobs:
         run: |
           set -eu
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/verblore_*.tar.gz dist/checksums.txt --clobber
+            gh release upload "$TAG" dist/verblore_*.tar.gz dist/verblore_*.zip dist/checksums.txt --clobber
           else
-            gh release create "$TAG" dist/verblore_*.tar.gz dist/checksums.txt \
+            gh release create "$TAG" dist/verblore_*.tar.gz dist/verblore_*.zip dist/checksums.txt \
               --title "Verblore ${TAG}" \
               --generate-notes
           fi

@@ -42,6 +42,7 @@ function provider(key, p, workerStatus) {
     ? { local: '本地 Ollama', external: '外部 API', off: '关闭' }
     : { local: '本地 Ollama', external: '外部 API', worker: '本机 CLI Worker（零 API 费 · Codex / Antigravity）', off: '关闭' };
   const installCmd = `curl -fsSL ${location.origin}/install.sh | sh`;
+  const winInstallCmd = `irm ${location.origin}/install.ps1 | iex`;
   const manualWorkerCmd = `verblore -worker-once -server ${location.origin}`;
   return `<section class="model-set" data-feature="${key}">
  <div class="set-title"><strong>${ico(isVector ? 'Layers' : 'Sparkles')}${providers[key]}</strong>
@@ -71,6 +72,7 @@ function provider(key, p, workerStatus) {
  <small id="worker-status" class="help" role="status">${esc(formatWorkerStatus(workerStatus))}</small>
  <p class="help">新设备一键接入（含 MCP、Hook 与 15 分钟本机 Worker 定时兜底）：</p>
  <button class="test" type="button" data-copy="${esc(installCmd)}">${ico('Copy', 15)} <code>${esc(installCmd)}</code></button>
+ <button class="test" type="button" data-copy="${esc(winInstallCmd)}">${ico('Copy', 15)} <code>${esc(winInstallCmd)}</code></button>
  <p class="help">也可在已安装设备随时手动触发一次整理：</p>
  <button class="test" type="button" data-copy="${esc(manualWorkerCmd)}">${ico('Copy', 15)} <code>${esc(manualWorkerCmd)}</code></button>
  </div>`}

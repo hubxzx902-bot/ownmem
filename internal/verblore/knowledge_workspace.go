@@ -88,6 +88,113 @@ func (s *Store) matchWorkspaceProject(name string) string {
 	return name
 }
 
+// detectGitRepoName inspects a local workspace's Git config to extract a stable
+// repository name (e.g. "verblore" from git@github.com:org/verblore.git) so
+// macOS, Linux, and Windows machines map the same repo to the same project even
+// when their local directory paths differ.
+func detectGitRepoName(workspace string) string {
+	root := resolveLocalGitRoot(workspace)
+	if root == "" {
+		return ""
+	}
+	dotGit := filepath.Join(root, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil {
+		return ""
+	}
+	cfgPath := ""
+	if info.IsDir() {
+		cfgPath = filepath.Join(dotGit, "config")
+	} else if info.Mode().IsRegular() {
+		if raw, e := os.ReadFile(dotGit); e == nil {
+			line := strings.TrimSpace(string(raw))
+			if strings.HasPrefix(strings.ToLower(line), "gitdir:") {
+				gitDir := strings.TrimSpace(line[len("gitdir:"):])
+				if !filepath.IsAbs(gitDir) {
+					gitDir = filepath.Join(root, gitDir)
+				}
+				cfgPath = filepath.Join(gitDir, "config")
+				// Worktree gitdirs may delegate config to commondir.
+				if _, ce := os.Stat(cfgPath); ce != nil {
+					if common, cErr := os.ReadFile(filepath.Join(gitDir, "commondir")); cErr == nil {
+						cdir := strings.TrimSpace(string(common))
+						if !filepath.IsAbs(cdir) {
+							cdir = filepath.Join(gitDir, cdir)
+						}
+						cfgPath = filepath.Join(cdir, "config")
+					}
+				}
+			}
+		}
+	}
+	if cfgPath != "" {
+		if raw, e := os.ReadFile(cfgPath); e == nil {
+			if name := parseGitOriginRepoName(string(raw)); name != "" {
+				return name
+			}
+		}
+	}
+	base := strings.TrimSpace(filepath.Base(root))
+	if isScratchWorkspaceName(base) {
+		return ""
+	}
+	return base
+}
+
+func parseGitOriginRepoName(gitConfig string) string {
+	inOrigin := false
+	inAnyRemote := false
+	fallback := ""
+	for _, rawLine := range strings.Split(strings.ReplaceAll(gitConfig, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			lower := strings.ToLower(line)
+			inOrigin = lower == `[remote "origin"]`
+			inAnyRemote = strings.HasPrefix(lower, `[remote "`)
+			continue
+		}
+		if !inOrigin && !inAnyRemote {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "url") {
+			continue
+		}
+		name := repoNameFromRemoteURL(strings.TrimSpace(v))
+		if name == "" {
+			continue
+		}
+		if inOrigin {
+			return name
+		}
+		if fallback == "" {
+			fallback = name
+		}
+	}
+	return fallback
+}
+
+func repoNameFromRemoteURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.TrimRight(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	s = strings.ReplaceAll(s, "\\", "/")
+	if idx := strings.LastIndexAny(s, "/:"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || len([]rune(s)) > 60 || isScratchWorkspaceName(s) {
+		return ""
+	}
+	return s
+}
+
 // resolveLocalGitRoot returns the enclosing Git repository root for an existing
 // local directory without ascending into the user's home directory or filesystem root.
 func resolveLocalGitRoot(workspace string) string {
@@ -203,9 +310,15 @@ func (s *Store) writeBinding(workspace string) (Binding, bool) {
 	if !ok {
 		return w, false
 	}
-	parts := strings.Split(strings.TrimRight(root, "/"), "/")
-	name := strings.TrimSpace(parts[len(parts)-1])
 	w.Root = root
+	if repo := detectGitRepoName(workspace); repo != "" {
+		if matched := s.matchWorkspaceProject(repo); matched != "" && matched != defaultProject {
+			w.Project = matched
+			return w, false
+		}
+	}
+	parts := strings.Split(strings.TrimRight(strings.ReplaceAll(root, "\\", "/"), "/"), "/")
+	name := strings.TrimSpace(parts[len(parts)-1])
 	if name != "" && len([]rune(name)) <= 60 {
 		w.Project = s.matchWorkspaceProject(name)
 	}

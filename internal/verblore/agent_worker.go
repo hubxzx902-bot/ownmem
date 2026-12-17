@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -89,25 +90,55 @@ func parseWorkerBackendList(raw string) ([]string, error) {
 }
 
 func defaultLookCLIBinary(name string) (string, bool) {
-	if p, err := exec.LookPath(name); err == nil && p != "" {
+	if runtime.GOOS == "windows" {
+		for _, cand := range []string{name, name + ".exe", name + ".cmd", name + ".bat"} {
+			if p, err := exec.LookPath(cand); err == nil && p != "" {
+				return p, true
+			}
+		}
+	} else if p, err := exec.LookPath(name); err == nil && p != "" {
 		return p, true
 	}
 	home, _ := os.UserHomeDir()
-	candidates := []string{
-		"/opt/homebrew/bin/" + name,
-		"/usr/local/bin/" + name,
-	}
-	if home != "" {
-		candidates = append(candidates, filepath.Join(home, ".local", "bin", name))
-		if name == "agy" {
-			candidates = append(candidates,
-				filepath.Join(home, ".gemini", "antigravity", "bin", "agy"),
-				filepath.Join(home, ".antigravity", "bin", "agy"),
-			)
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		localApp := os.Getenv("LOCALAPPDATA")
+		appData := os.Getenv("APPDATA")
+		for _, ext := range []string{".exe", ".cmd", ".bat", ""} {
+			if appData != "" {
+				candidates = append(candidates, filepath.Join(appData, "npm", name+ext))
+			}
+			if localApp != "" {
+				candidates = append(candidates, filepath.Join(localApp, "Programs", name, name+ext))
+				candidates = append(candidates, filepath.Join(localApp, "Verblore", "bin", name+ext))
+			}
+			if home != "" {
+				candidates = append(candidates, filepath.Join(home, ".local", "bin", name+ext))
+				if name == "agy" {
+					candidates = append(candidates,
+						filepath.Join(home, ".gemini", "antigravity", "bin", "agy"+ext),
+						filepath.Join(home, ".antigravity", "bin", "agy"+ext),
+					)
+				}
+			}
+		}
+	} else {
+		candidates = []string{
+			"/opt/homebrew/bin/" + name,
+			"/usr/local/bin/" + name,
+		}
+		if home != "" {
+			candidates = append(candidates, filepath.Join(home, ".local", "bin", name))
+			if name == "agy" {
+				candidates = append(candidates,
+					filepath.Join(home, ".gemini", "antigravity", "bin", "agy"),
+					filepath.Join(home, ".antigravity", "bin", "agy"),
+				)
+			}
 		}
 	}
 	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && !info.IsDir() && info.Mode()&0111 != 0 {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() && (runtime.GOOS == "windows" || info.Mode()&0111 != 0) {
 			return c, true
 		}
 	}
