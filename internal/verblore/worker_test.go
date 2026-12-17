@@ -421,3 +421,44 @@ func TestSetupInstallsWorkerSchedule(t *testing.T) {
 		t.Fatalf("expected install.sh to forward worker-backend flag")
 	}
 }
+
+func TestGeminiCLIBackendExecutionAndFailover(t *testing.T) {
+	list, err := parseWorkerBackendList("auto")
+	if err != nil || !slices.Equal(list, []string{"codex", "gemini", "antigravity"}) {
+		t.Fatalf("unexpected auto backend order: %v err=%v", list, err)
+	}
+	list2, err := parseWorkerBackendList("codex,gemini")
+	if err != nil || !slices.Equal(list2, []string{"codex", "gemini"}) {
+		t.Fatalf("unexpected explicit backend list: %v err=%v", list2, err)
+	}
+
+	job := WorkerJob{
+		MemoryID:     "m_gem",
+		Digest:       "d_gem",
+		JobMode:      "full",
+		Project:      "demo",
+		Title:        "Gemini Worker 测试",
+		SystemPrompt: "extract json",
+		UserPrompt:   "hello",
+		Schema:       workerConsolidationSchema(),
+	}
+	var gotArgs []string
+	var gotStdin string
+	raw, err := executeJobWithBackend(t.Context(), resolvedBackend{Name: "gemini", Bin: "/usr/bin/gemini"}, job, "gemini-2.5-flash", 30*time.Second, func(_ context.Context, _ string, args []string, _ string, stdin string, _ []string) (string, string, error) {
+		gotArgs = args
+		gotStdin = stdin
+		return `{"response":"{\"items\":[],\"handoff\":{\"goal\":\"\",\"decisions\":\"\",\"next_steps\":\"\",\"keywords\":[]},\"mentions\":[],\"retention\":\"keep\",\"retention_reason\":\"\"}"}`, "", nil
+	})
+	if err != nil {
+		t.Fatalf("gemini backend failed: %v", err)
+	}
+	if !slices.Contains(gotArgs, "-o") || !slices.Contains(gotArgs, "json") || !slices.Contains(gotArgs, "plan") || !slices.Contains(gotArgs, "gemini-2.5-flash") {
+		t.Fatalf("unexpected gemini args: %v", gotArgs)
+	}
+	if !strings.Contains(gotStdin, workerPromptSentinel) || !strings.Contains(gotStdin, "JSON Schema") {
+		t.Fatalf("expected worker prompt sentinel and schema in stdin")
+	}
+	if !strings.Contains(raw, `"items":[]`) {
+		t.Fatalf("expected unwrapped response json, got %q", raw)
+	}
+}

@@ -54,6 +54,8 @@ func normalizeWorkerBackendName(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "codex":
 		return "codex"
+	case "gemini", "gemini-cli":
+		return "gemini"
 	case "antigravity", "agy":
 		return "antigravity"
 	case "auto", "":
@@ -68,7 +70,7 @@ func normalizeWorkerBackendName(raw string) string {
 func parseWorkerBackendList(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.EqualFold(raw, "auto") {
-		return []string{"codex", "antigravity"}, nil
+		return []string{"codex", "gemini", "antigravity"}, nil
 	}
 	if strings.EqualFold(raw, "off") || strings.EqualFold(raw, "none") {
 		return nil, nil
@@ -79,7 +81,7 @@ func parseWorkerBackendList(raw string) ([]string, error) {
 	for _, p := range parts {
 		n := normalizeWorkerBackendName(p)
 		if n == "" || n == "auto" || n == "off" {
-			return nil, fmt.Errorf("不支持的 Worker 后端: %q（可选 auto、codex、antigravity 或 off）", strings.TrimSpace(p))
+			return nil, fmt.Errorf("不支持的 Worker 后端: %q（可选 auto、codex、gemini、antigravity 或 off）", strings.TrimSpace(p))
 		}
 		if !seen[n] {
 			seen[n] = true
@@ -193,6 +195,10 @@ func detectAvailableBackends(ctx context.Context, pref string, look func(string)
 			if bin, ok := look("codex"); ok {
 				out = append(out, resolvedBackend{Name: "codex", Bin: bin})
 			}
+		case "gemini":
+			if bin, ok := look("gemini"); ok {
+				out = append(out, resolvedBackend{Name: "gemini", Bin: bin})
+			}
 		case "antigravity":
 			if bin, ok := look("agy"); ok && probeAGY(ctx, bin) {
 				out = append(out, resolvedBackend{Name: "antigravity", Bin: bin})
@@ -302,6 +308,47 @@ func executeJobWithBackend(ctx context.Context, b resolvedBackend, job WorkerJob
 			return strings.TrimSpace(stdout), nil
 		}
 		return "", errors.New("codex exec 未返回输出内容")
+
+	case "gemini":
+		args := []string{
+			"-p", "",
+			"-o", "json",
+			"--approval-mode", "plan",
+		}
+		if strings.TrimSpace(model) != "" {
+			args = append(args, "-m", strings.TrimSpace(model))
+		}
+		fullPrompt := prompt + "\n\n【必须严格满足以下 JSON Schema】\n" + string(schemaBytes)
+		stdout, stderr, runErr := execFn(runCtx, b.Bin, args, tmpDir, fullPrompt, env)
+		if runErr != nil {
+			detail := strings.TrimSpace(stderr)
+			if detail == "" {
+				detail = strings.TrimSpace(stdout)
+			}
+			if detail != "" {
+				return "", fmt.Errorf("gemini 执行失败: %s (%w)", excerpt(detail, 180), runErr)
+			}
+			return "", fmt.Errorf("gemini 执行失败: %w", runErr)
+		}
+		out := strings.TrimSpace(stdout)
+		if out == "" {
+			return "", errors.New("gemini 未返回输出内容")
+		}
+		// Extract JSON payload from gemini CLI's JSON envelope ({response, error}).
+		var gemResp struct {
+			Response string `json:"response"`
+			Error    any    `json:"error"`
+		}
+		if idx := strings.Index(out, "{"); idx >= 0 {
+			candidate := out[idx:]
+			if json.Unmarshal([]byte(candidate), &gemResp) == nil && (gemResp.Response != "" || gemResp.Error != nil) {
+				if gemResp.Error != nil {
+					return "", fmt.Errorf("gemini 返回错误: %v", gemResp.Error)
+				}
+				return strings.TrimSpace(gemResp.Response), nil
+			}
+		}
+		return out, nil
 
 	case "antigravity":
 		secs := int(timeout.Seconds())

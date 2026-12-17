@@ -167,6 +167,12 @@ case "$cmd" in
       "${REMOTE}:${VERBLORE_CLOUD_APP_DIR%/}/"
 
     remote_compose "up -d --build $(printf '%q' "$service")"
+    if [[ "$service" == "verblore" ]]; then
+      if remote_compose "config --services" | grep -qx 'ollama'; then
+        echo "Reattaching ollama to updated verblore network namespace..."
+        remote_compose "up -d --force-recreate ollama"
+      fi
+    fi
 
     echo "Waiting for $service container health..."
     for _ in $(seq 1 30); do
