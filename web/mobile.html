@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Verblore · 移动端快捷采集</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="manifest" href="/mobile-manifest.json" />
+    <link rel="stylesheet" href="/login.css" />
+    <style>
+      body { padding: 16px; align-items: flex-start; }
+      .m-wrap { width: 100%; max-width: 520px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+      .m-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .m-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; }
+      .m-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+      .m-pill { border: 1px solid currentColor; opacity: 0.72; background: transparent; border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+      .m-pill.active { opacity: 1; background: #2563eb; border-color: #2563eb; color: #fff; }
+      .m-card { display: flex; flex-direction: column; gap: 10px; }
+      .m-row { display: flex; gap: 8px; align-items: center; }
+      .m-row > * { flex: 1; }
+      .m-rec { background: #dc2626; color: #fff; border: 0; border-radius: 10px; padding: 10px 14px; font-weight: 600; cursor: pointer; }
+      .m-rec.recording { animation: pulse 1.2s infinite; }
+      @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.65; } }
+      textarea, input, select { width: 100%; box-sizing: border-box; font: inherit; padding: 10px; border-radius: 10px; }
+      #m-status { font-size: 13px; min-height: 20px; }
+      details.m-token { font-size: 13px; opacity: 0.9; }
+    </style>
+    <script type="module" src="/mobile.js"></script>
+  </head>
+  <body>
+    <main class="m-wrap">
+      <div class="m-head">
+        <div class="m-brand"><img src="/mark.svg" alt="" width="24" height="24" />Verblore 随手记</div>
+        <a href="/">主界面</a>
+      </div>
+
+      <div class="m-pills" role="group" aria-label="空间选择">
+        <button type="button" class="m-pill active" data-space="personal">个人</button>
+        <button type="button" class="m-pill" data-space="work">工作</button>
+        <button type="button" class="m-pill" data-space="casual">闲聊</button>
+        <button type="button" class="m-pill" data-space="vault">私密 (vault)</button>
+      </div>
+
+      <form id="m-form" class="m-card" autocomplete="off">
+        <div class="m-row">
+          <select id="m-type" aria-label="记录类型">
+            <option value="">随手记 / 对话片段</option>
+            <option value="principle">锁定一条个人原则</option>
+            <option value="decision">记录一条重要决策</option>
+            <option value="goal">记录阶段目标</option>
+            <option value="pattern">记录行为模式/偏误</option>
+          </select>
+          <input id="m-project" placeholder="项目名（可留空自动识别）" maxlength="60" />
+        </div>
+        <input id="m-title" placeholder="标题或主题（可留空）" maxlength="120" />
+        <textarea id="m-text" rows="6" placeholder="粘贴手机 AI 聊天、随手想法，或点击下方直接录一段语音…"></textarea>
+
+        <div class="m-row">
+          <button type="button" id="m-rec-btn" class="m-rec">开始语音速记</button>
+          <input type="file" id="m-file" accept="audio/*,image/*,.pdf" aria-label="上传图片音频或PDF" />
+        </div>
+        <audio id="m-audio-preview" controls hidden></audio>
+
+        <button type="submit" id="m-submit" class="submit">保存到记忆库</button>
+      </form>
+
+      <div id="m-status" role="status"></div>
+      <div id="m-pending" hidden>
+        <button type="button" id="m-flush">补发离线暂存（<span id="m-pending-count">0</span>）</button>
+      </div>
+
+      <details class="m-token">
+        <summary>免登录模式：配置「仅写令牌」（推荐用于手机桌面或快捷指令）</summary>
+        <p>在电脑端「记忆库设置 → MCP 授权」生成移动端仅写令牌（只写不读，丢手机也不泄露历史记忆）。若当前浏览器已登录记忆库，则无需填写。</p>
+        <input id="m-token" type="password" placeholder="粘贴 sk-verblore-at-... 仅写令牌" autocomplete="off" />
+      </details>
+    </main>
+  </body>
+</html>

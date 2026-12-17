@@ -24,12 +24,13 @@ type Capture struct {
 	OccurredAt      string    `json:"occurred_at,omitempty" jsonschema:"原始对话或事实发生时间，例如 2026-05-10T18:30:00+08:00。只有日期时传 YYYY-MM-DD。未知请省略，禁止用当前写入时间代替"`
 	CreatedAt       string    `json:"created_at,omitempty" jsonschema:"来源创建时间，兼容部分导出格式，与 occurred_at 二选一"`
 	UpdatedAt       string    `json:"updated_at,omitempty" jsonschema:"原始资料实际更新时间，未知请省略"`
-	Type            string    `json:"type,omitempty" jsonschema:"仅在用户明确要求时标为 decision preference fact event knowledge goal"`
+	Type            string    `json:"type,omitempty" jsonschema:"仅在用户明确要求时标为 decision preference fact event knowledge goal principle pattern"`
 	Topic           string    `json:"topic,omitempty"`
 	Status          string    `json:"status,omitempty" jsonschema:"默认 candidate，仅明确的用户决定可传 confirmed"`
 	Locked          bool      `json:"locked,omitempty"`
 	Supersedes      string    `json:"supersedes,omitempty"`
 	Scope           string    `json:"scope,omitempty"`
+	Space           string    `json:"space,omitempty" jsonschema:"可选空间归类：work（工作）、personal（个人）、casual（闲聊）、vault（私密）"`
 	Title           string    `json:"title" jsonschema:"原文的简短标题"`
 	Text            string    `json:"text" jsonschema:"用户明确要求保存的原文片段"`
 	Project         string    `json:"project,omitempty"`
@@ -80,6 +81,16 @@ func (s *Store) capture(in Capture) (Change, error) {
 		in.channel = "manual"
 	}
 	in.Project = strings.TrimSpace(in.Project)
+	normSpace := ""
+	spaceLocked := false
+	if strings.TrimSpace(in.Space) != "" {
+		sp, ok := normalizeSpace(in.Space)
+		if !ok {
+			return result, errors.New("空间必须为 work、personal、casual、vault 或留空")
+		}
+		normSpace = sp
+		spaceLocked = sp != spaceUnassigned
+	}
 
 	if in.SessionID != "" || len(in.Messages) > 0 {
 		in.SessionID = strings.TrimSpace(in.SessionID)
@@ -149,7 +160,7 @@ func (s *Store) capture(in Capture) (Change, error) {
 			in.Project = s.loadProjectMatcher().canonicalAlias(in.Project)
 		}
 		m := Memory{
-			Meta:     Meta{ID: "x_" + digest(in.Source+"\x00"+in.SessionID)[:32], Source: in.Source, Title: in.Title, Project: in.Project, Kind: in.Kind, Tags: in.Tags, URL: in.URL, File: in.SessionID, At: at, UpdatedAt: updated, Channel: in.channel, Writer: in.writer},
+			Meta:     Meta{ID: "x_" + digest(in.Source+"\x00"+in.SessionID)[:32], Source: in.Source, Title: in.Title, Project: in.Project, Kind: in.Kind, Tags: in.Tags, URL: in.URL, File: in.SessionID, At: at, UpdatedAt: updated, Channel: in.channel, Writer: in.writer, Space: normSpace, SpaceLocked: spaceLocked},
 			Messages: cleaned,
 			revision: float64(time.Now().UTC().UnixMicro()) / 1e6,
 		}
@@ -240,7 +251,7 @@ func (s *Store) capture(in Capture) (Change, error) {
 		in.Project = s.loadProjectMatcher().canonicalAlias(in.Project)
 	}
 	m := Memory{
-		Meta:     Meta{Source: in.Source, Title: in.Title, Project: in.Project, Kind: in.Kind, Tags: in.Tags, URL: in.URL, At: at, UpdatedAt: updated, Channel: in.channel, Writer: in.writer},
+		Meta:     Meta{Source: in.Source, Title: in.Title, Project: in.Project, Kind: in.Kind, Tags: in.Tags, URL: in.URL, At: at, UpdatedAt: updated, Channel: in.channel, Writer: in.writer, Space: normSpace, SpaceLocked: spaceLocked},
 		Messages: []Message{{Role: "excerpt", Text: t}},
 	}
 	// Separate exact manual saves from conversation IDs. A partial clip is not a whole chat.

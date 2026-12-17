@@ -109,12 +109,16 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 	if e == nil {
 		return 0, nil
 	}
+	extGuard := ""
+	if e.remote != nil {
+		extGuard = ` AND ` + effectiveSpaceExpr + `<>'vault' AND coalesce((SELECT ps.no_external FROM project_spaces ps WHERE ps.project=m.project),0)=0`
+	}
 	var keys []string
 	present := map[string]bool{}
 	var texts []string
 	// Prioritize compact active insights first so semantic Hook & auto-recall work immediately.
 	irows, err := s.db.QueryContext(ctx, `SELECT i.vector_key,i.topic,i.statement FROM insights i JOIN memories m ON m.id=i.memory
- WHERE m.archived=0 AND i.valid=1 AND i.status IN ('confirmed','inferred') AND i.vector_key<>''
+ WHERE m.archived=0 AND i.valid=1 AND i.status IN ('confirmed','inferred') AND i.vector_key<>''`+extGuard+`
  AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=i.vector_key AND v.model=?) ORDER BY i.rowid DESC LIMIT 16`, e.model)
 	if err != nil {
 		return 0, err
@@ -142,7 +146,7 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 
 	if len(texts) < 8 {
 		hrows, err := s.db.QueryContext(ctx, `SELECT h.vector_key,m.title,h.goal,h.decisions,h.next_steps,h.keywords FROM handoffs h JOIN memories m ON m.id=h.memory
- WHERE m.archived=0 AND h.dismissed=0 AND h.origin='model' AND h.vector_key<>''
+ WHERE m.archived=0 AND h.dismissed=0 AND h.origin='model' AND h.vector_key<>''`+extGuard+`
  AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=h.vector_key AND v.model=?) ORDER BY h.updated_at DESC LIMIT 16`, e.model)
 		if err != nil {
 			return 0, err
@@ -171,7 +175,7 @@ func (s *Store) embedBatch(ctx context.Context) (int, error) {
 
 	if len(texts) < 8 {
 		rows, err := s.db.QueryContext(ctx, `SELECT p.vector_key,CASE WHEN p.seq=0 THEN m.title ELSE '' END,p.passage FROM parts p JOIN memories m ON m.id=p.memory
- WHERE m.archived=0 AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=p.vector_key AND v.model=?) ORDER BY p.id DESC LIMIT 64`, e.model)
+ WHERE m.archived=0`+extGuard+` AND NOT EXISTS(SELECT 1 FROM vectors v WHERE v.key=p.vector_key AND v.model=?) ORDER BY p.id DESC LIMIT 64`, e.model)
 		if err != nil {
 			return 0, err
 		}

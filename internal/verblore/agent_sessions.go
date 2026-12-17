@@ -56,18 +56,21 @@ type SessionList struct {
 }
 
 func (s *Store) syncStatus(ctx context.Context) (SyncStatus, error) {
-	if cached, ok := s.readCacheGet("sync_status"); ok {
+	sc := authScopeFromContext(ctx)
+	scKey := "sync_status:" + sc.cacheKey()
+	if cached, ok := s.readCacheGet(scKey); ok {
 		if v, ok2 := cached.(SyncStatus); ok2 {
 			return v, nil
 		}
 	}
 	out := SyncStatus{Devices: []DeviceSyncStatus{}}
+	scCond, scArgs := scopeSQL(ctx)
 	rows, err := s.db.QueryContext(ctx, `SELECT r.device, max(r.created_at), count(DISTINCT r.memory_id), coalesce(sum(r.turns), 0), coalesce(group_concat(DISTINCT m.source), '')
  FROM sync_receipts r
  JOIN memories m ON m.id = r.memory_id
- WHERE m.archived = 0
+ WHERE m.archived = 0`+scCond+`
  GROUP BY r.device
- ORDER BY max(r.created_at) DESC, r.device`)
+ ORDER BY max(r.created_at) DESC, r.device`, scArgs...)
 	if err != nil {
 		return out, err
 	}
@@ -94,8 +97,8 @@ func (s *Store) syncStatus(ctx context.Context) (SyncStatus, error) {
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
-	_ = s.db.QueryRowContext(ctx, `SELECT count(DISTINCT fingerprint) FROM memories WHERE archived=0`).Scan(&out.TotalSessions)
-	s.readCacheSet("sync_status", out)
+	_ = s.db.QueryRowContext(ctx, `SELECT count(DISTINCT fingerprint) FROM memories m WHERE m.archived=0`+scCond, scArgs...).Scan(&out.TotalSessions)
+	s.readCacheSet(scKey, out)
 	return out, nil
 }
 
@@ -118,11 +121,13 @@ func (s *Store) listSessions(ctx context.Context, base string, in SessionListInp
 	in.Device = strings.TrimSpace(in.Device)
 	in.Query = strings.TrimSpace(in.Query)
 
+	sc := authScopeFromContext(ctx)
 	cacheKey := ""
 	if rawKey, err := json.Marshal(struct {
-		Base string
-		In   SessionListInput
-	}{base, in}); err == nil {
+		Scope string
+		Base  string
+		In    SessionListInput
+	}{sc.cacheKey(), base, in}); err == nil {
 		cacheKey = "sessions:" + string(rawKey)
 		if cached, ok := s.readCacheGet(cacheKey); ok {
 			if v, ok2 := cached.(SessionList); ok2 {
@@ -172,6 +177,10 @@ func (s *Store) listSessions(ctx context.Context, base string, in SessionListInp
 		like := "%" + strings.ToLower(in.Query) + "%"
 		cond += " AND (lower(m.title) LIKE ? OR lower(m.preview) LIKE ? OR lower(m.project) LIKE ?)"
 		args = append(args, like, like, like)
+	}
+	if scCond, scArgs := scopeSQL(ctx); scCond != "" {
+		cond += scCond
+		args = append(args, scArgs...)
 	}
 
 	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM memories m WHERE "+cond, args...).Scan(&out.Total); err != nil {

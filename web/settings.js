@@ -40,7 +40,13 @@ function provider(key, p, workerStatus) {
     `<label>${label}<input autocomplete="off" name="${name(field)}" placeholder="${esc(hint)}" type="${type}" ${type === 'number' ? 'min="0" step="any"' : ''} value="${esc(p[field] || '')}"></label>`;
   const modeOpts = isVector
     ? { local: '本地 Ollama', external: '外部 API', off: '关闭' }
-    : { local: '本地 Ollama', external: '外部 API', worker: '本机 CLI Worker（零 API 费 · Codex / Antigravity）', off: '关闭' };
+    : {
+        local: '本地 Ollama',
+        external: '外部 API',
+        worker: '本机 CLI Worker（远端电脑 Codex / Antigravity 领单）',
+        cli: '服务器本机 CLI（同机 Codex / Antigravity 直接执行）',
+        off: '关闭',
+      };
   const installCmd = `curl -fsSL ${location.origin}/install.sh | sh`;
   const winInstallCmd = `irm ${location.origin}/install.ps1 | iex`;
   const manualWorkerCmd = `verblore -worker-once -server ${location.origin}`;
@@ -75,6 +81,11 @@ function provider(key, p, workerStatus) {
  <button class="test" type="button" data-copy="${esc(winInstallCmd)}">${ico('Copy', 15)} <code>${esc(winInstallCmd)}</code></button>
  <p class="help">也可在已安装设备随时手动触发一次整理：</p>
  <button class="test" type="button" data-copy="${esc(manualWorkerCmd)}">${ico('Copy', 15)} <code>${esc(manualWorkerCmd)}</code></button>
+ </div>
+ <div class="fields" data-mode="cli">
+ <p class="help">直接在当前 Verblore 所在服务器/主机上拉起已登录的 <code>codex</code> 或 <code>agy</code> CLI 执行后台结构化整理与空间分类（支持包含 <code>vault</code> 在内的全部空间，零整理 API 费，不依赖远程 Mac 开机）。</p>
+ <label>CLI 后端优先级<input autocomplete="off" name="summary-cliBackend" placeholder="auto（默认优先 codex，自动降级 antigravity）" value="${esc(p.mode === 'cli' ? p.model || 'auto' : 'auto')}"></label>
+ <small class="help" role="status">${esc(formatWorkerStatus(workerStatus))}</small>
  </div>`}
  <button type="button" class="test" data-probe="${key}">测试连接</button></section>`;
 }
@@ -134,23 +145,55 @@ function connectors(data) {
  <button class="address" type="button" data-copy="${esc(addr)}">${esc(addr)} ${ico('Copy', 15)}</button>
  <div class="ports">${snippets.map(([title, config]) => `<button type="button" class="test" data-copy="${esc(config)}">复制 ${title} 配置</button>`).join('')}</div>
  <output id="copied" role="status"></output>
- <h3>浏览器和移动端</h3><p class="help">电脑可从扩展菜单保存选中文字。手机和平板可用离线采集页打包文字、图片和音频，传回本机导入。</p>
- <div class="ports"><a href="/capture.html" download="Verblore-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
+ <h3>浏览器和移动端</h3><p class="help">电脑可从扩展菜单保存选中文字。云端部署后可直接用手机浏览器打开「移动端在线速记」（支持语音直录、快捷指令与仅写令牌），也保留离线采集页。</p>
+ <div class="ports"><a href="/mobile" target="_blank" rel="noopener">打开移动端速记 (/mobile)</a><a href="/capture.html" download="Verblore-采集.html">下载离线采集页</a><a href="/extension.zip" download>获取浏览器扩展</a></div>
  </div>`;
+}
+function transcribeSection(t) {
+  const cfg = t || { mode: 'off' };
+  const mode = cfg.mode || 'off';
+  return `<section class="model-set" data-transcribe-box>
+    <div class="set-title"><strong>${ico('Sparkles')}语音转写（音频速记）</strong>
+    <select name="transcribe-mode" aria-label="语音转写模式">
+      <option value="off" ${mode === 'off' ? 'selected' : ''}>关闭（仅保存原音频）</option>
+      <option value="local" ${mode === 'local' ? 'selected' : ''}>本机 Whisper CLI（零费用 · 含私密录音）</option>
+      <option value="worker" ${mode === 'worker' ? 'selected' : ''}>本机 Worker 领单转写（推荐云端 · 含私密录音）</option>
+      <option value="external" ${mode === 'external' ? 'selected' : ''}>外部 Whisper API（仅非私密录音）</option>
+    </select></div>
+    <p class="help">为移动端语音速记与上传音频自动转写文字并入检索。<b>私密 (vault) 空间录音硬禁止外发外部转写 API</b>，仅走本机或 Worker 转写。</p>
+    <div class="fields" data-transcribe-ext ${mode === 'external' ? '' : 'hidden'}>
+      <div class="pair">
+        <label>Base URL<input autocomplete="off" name="transcribe-externalBase" placeholder="https://api.openai.com/v1" value="${esc(cfg.externalBase || '')}"></label>
+        <label>模型名<input autocomplete="off" name="transcribe-externalModel" placeholder="whisper-1" value="${esc(cfg.externalModel || '')}"></label>
+      </div>
+      <label>API Key<input autocomplete="off" type="password" name="transcribe-key" placeholder="${cfg.hasKey ? '已保存，留空不变' : '填写语音转写 API Key'}"></label>
+      <label class="check" ${cfg.hasKey ? '' : 'hidden'}><input type="checkbox" name="transcribe-clearKey">清除已保存的转写密钥</label>
+    </div>
+    <label>语言提示（可选）<input autocomplete="off" name="transcribe-language" placeholder="zh（留空自动识别）" maxlength="16" value="${esc(cfg.language || '')}"></label>
+  </section>`;
 }
 function grantPanel() {
   return `<div class="fields">
     <section class="model-set grant-start">
       <h3>连接新客户端</h3>
-      <p class="help">将指令交给能访问本机的 Agent，首次连接时在浏览器确认。凭证由客户端保管，无需复制密钥。</p>
+      <p class="help">将指令交给能访问本机的 Agent，首次连接时在浏览器确认。授权时可单独勾选允许访问的记忆空间（默认不含私密 vault）。</p>
       <div class="set-title">
         <select id="grant-client" aria-label="选择接入客户端">${clients.map(([name], i) => `<option value="${i}">${esc(name)}</option>`).join('')}</select>
         <button type="button" class="btn" id="grant-copy">${ico('Copy', 15)}复制接入指令</button>
       </div>
       <p id="grant-copy-result" role="status"></p>
     </section>
+    <section class="model-set">
+      <h3>移动端 / 快捷指令仅写令牌（只写不读）</h3>
+      <p class="help">专供 <a href="/mobile" target="_blank" rel="noopener">/mobile</a> 或 iOS 快捷指令写入文字与语音。该令牌禁止调用任何读取、检索或删除接口，丢手机也不泄露历史记忆。</p>
+      <div class="pair">
+        <label>令牌名称<input id="wo-name" placeholder="例如：iPhone 快捷指令" maxlength="64" autocomplete="off"></label>
+        <div class="pair-action"><button type="button" class="btn" id="wo-create">生成仅写令牌</button></div>
+      </div>
+      <div id="wo-output" class="fields" hidden></div>
+    </section>
     <div class="set-title"><h3 id="grants-heading">已授权客户端</h3><button class="test" type="button" id="grants-refresh">刷新</button></div>
-    <p class="help">授权的客户端可检索和保存全库记忆。退出网页不会断开客户端。撤销立即生效，其他授权不受影响。</p>
+    <p class="help">可按设备精细控制允许访问的记忆空间（工作 / 个人 / 闲聊 / 私密）。撤销立即生效，其他授权不受影响。</p>
     <div id="grant-list" class="fields" aria-labelledby="grants-heading"></div>
     <p id="grant-status" role="status"></p>
     <p class="help">旧版通过访问密钥连接的客户端不在此列表中。迁移到浏览器授权后，请移除客户端的旧密钥引用。</p>
@@ -162,12 +205,26 @@ function grantRows(items) {
     year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   });
   if (!items.length) return '<p class="grant-empty">还没有授权的客户端</p>';
+  const allSp = [
+    ['work', '工作'],
+    ['personal', '个人'],
+    ['casual', '闲聊'],
+    ['vault', '私密'],
+  ];
   return items.map((g) => {
     const permissions = g.scope.split(' ');
+    const allowed = new Set(g.allowed_spaces || ['work', 'personal', 'casual']);
+    const spaceChecks = allSp
+      .map(
+        ([k, label]) =>
+          `<label class="check grant-sp-check"><input type="checkbox" data-grant-sp="${k}" ${allowed.has(k) ? 'checked' : ''}>${label}</label>`,
+      )
+      .join('');
     return `<section class="grant-row" data-grant="${esc(g.id)}">
-      <div class="set-title"><strong>${esc(g.name)}</strong><button type="button" class="test revoke" data-revoke="ask">撤销</button></div>
-      <p class="grant-details help"><span>${permissions.includes('hooks') ? 'MCP 读写 · Hook 召回' : 'MCP 读写'}</span><span>${esc(g.resource)}</span></p>
-      <p class="grant-details grant-used"><span>${g.last_used ? '最近访问 ' + date(g.last_used) : '尚未访问'}</span><span>${permissions.includes('offline_access') ? '自动续期' : '到期后需重新授权'}</span></p>
+      <div class="set-title"><strong>${esc(g.name)}${g.write_only ? ' <small class="badge">仅写不读</small>' : ''}</strong><button type="button" class="test revoke" data-revoke="ask">撤销</button></div>
+      <p class="grant-details help"><span>${g.write_only ? '快捷写入专用' : permissions.includes('hooks') ? 'MCP 读写 · Hook 召回' : 'MCP 读写'}</span><span>${esc(g.resource)}</span></p>
+      <div class="grant-spaces">${spaceChecks}<button type="button" class="test" data-grant-save-spaces="${esc(g.id)}">保存空间</button></div>
+      <p class="grant-details grant-used"><span>${g.last_used ? '最近访问 ' + date(g.last_used) : '尚未访问'}</span><span>${permissions.includes('offline_access') ? '自动续期' : g.write_only ? '长期有效（可随时撤销）' : '到期后需重新授权'}</span></p>
       <p class="grant-details help"><span>授权于 ${date(g.created)}</span><span>有效至 ${date(g.expires)}</span></p>
       <div class="grant-confirm" hidden>
         <span>撤销后，此客户端需重新授权才能访问。</span>
@@ -200,7 +257,7 @@ function automation({ bindings, jobs, failed }, health, events, config, projects
   <p class="help">语义索引：${health.insights_embedded} / ${health.insights_active} 条活跃结论已向量化 · Int8 内存缓存 ${health.vector_cache_items} 条（${health.vector_cache_kb} KB）</p>
   <p class="help">本次运行：Hook 命中 ${health.hook_hits}/${health.hook_calls}（语义 ${health.hook_semantic_hits}）· 自动召回 ${health.auto_recall_hits}/${health.auto_recall_calls}（语义 ${health.auto_semantic_hits}）· 自动整理 ${health.consolidate_runs} 次</p>
   ${health.worker && (health.worker.enabled || health.worker.completed > 0) ? `<p class="help">本机 CLI Worker：${esc(formatWorkerStatus(health.worker))}</p>` : ''}
-  ${health.backup_enabled ? `<p class="help">自动明文备份：每 ${health.backup_interval_hours} 小时快照，已保留 ${health.backup_count}/${health.backup_keep} 份${health.backup_last_at ? `（最近 ${esc(new Date(health.backup_last_at).toLocaleString('zh-CN'))}，${Math.max(1, Math.round((health.backup_last_bytes || 0) / 1024))} KB）` : '（等待首次备份）'}${health.backup_last_error ? ` · 最近异常：${esc(health.backup_last_error)}` : ''}</p>` : ''}
+  ${health.backup_enabled ? `<p class="help">自动${health.backup_encrypted ? '加密' : '明文'}备份：每 ${health.backup_interval_hours} 小时快照，已保留 ${health.backup_count}/${health.backup_keep} 份${health.backup_last_at ? `（最近 ${esc(new Date(health.backup_last_at).toLocaleString('zh-CN'))}，${Math.max(1, Math.round((health.backup_last_bytes || 0) / 1024))} KB）` : '（等待首次备份）'}${health.backup_last_error ? ` · 最近异常：${esc(health.backup_last_error)}` : ''}</p>` : ''}
   <div class="pair"><label>历史记忆补跑自动整理<select id="backfill-project"><option value="">全部未整理项目</option>${projectOpts}</select></label>
   <div class="pair-action"><button type="button" class="test" id="run-backfill">入队补跑自动整理</button></div></div>
   <small id="backfill-status" class="help" role="status"></small>
@@ -243,6 +300,7 @@ export async function settings() {
  ${actions.map((key) => provider(key, config[key], key === 'summary' ? data.worker_status : null)).join('')}
  <label class="check"><input type="checkbox" name="autoConsolidate" ${config.autoConsolidate ? 'checked' : ''}>启用自动整理与乐观合并（允许后台使用本地、外部或本机 CLI Worker 自动写入生效记忆、印证升级与替换未锁定旧结论，所有变更可一键撤销）</label>
  ${reranker(config.reranker, data.rerank_status)}
+ ${transcribeSection(config.transcribe)}
  <div class="pair"><label>每月外部预算（元）<input type="number" name="monthly" min="0" max="100000" step="0.01" value="${config.monthly}"></label>
  <label>本月估算费用（元）<output id="monthly-spent">${Number(data.spent).toFixed(4)}</output></label></div>
  <p class="help">按设置的单价预留费用，超出预算不再发起请求。外部连接测试也会产生用量。密钥单独存放在本机 settings.json，备份不包含密钥。</p>
@@ -486,7 +544,7 @@ export async function settings() {
     list('.model-set[data-feature]').forEach((el) => {
       const feat = el.dataset.feature;
       const mode = field(feat + '-mode').value;
-      const hideProfile = mode === 'off' || mode === 'worker';
+      const hideProfile = mode === 'off' || mode === 'worker' || mode === 'cli';
       el.querySelectorAll('[data-mode]').forEach((t) => (t.hidden = t.dataset.mode !== mode));
       el.querySelector('[data-probe]').hidden = hideProfile;
       const nameWrap = el.querySelector(`[data-profile-name-wrap="${feat}"]`);
@@ -494,6 +552,9 @@ export async function settings() {
       const pBar = el.querySelector('.profile-bar');
       if (pBar) pBar.hidden = hideProfile;
     });
+    const tMode = field('transcribe-mode')?.value || 'off';
+    const tExt = form.querySelector('[data-transcribe-ext]');
+    if (tExt) tExt.hidden = tMode !== 'external';
     const rMode = field('reranker-mode').value;
     field('reranker-port').disabled = field('reranker-timeout').disabled = rMode !== 'local';
     $('#rank-vector-off').hidden = field('embedding-mode').value !== 'off' || rMode === 'off';
@@ -604,6 +665,41 @@ export async function settings() {
         result.textContent = '已复制接入指令，请粘贴到目标客户端。';
       } catch {
         result.textContent = '无法访问剪贴板，请从首页「接入 Agent」手动复制。';
+      }
+      return;
+    }
+    if (b.id === 'wo-create') {
+      busy = b.disabled = true;
+      const out = form.querySelector('#wo-output');
+      try {
+        const res = await api('auth/grants/write-only', 'POST', {
+          name: form.querySelector('#wo-name')?.value?.trim() || '移动端快捷写入',
+          allowed_spaces: ['work', 'personal', 'casual', 'vault'],
+        });
+        out.hidden = false;
+        out.innerHTML = `<p class="help"><b>令牌仅显示这一次，请立即复制保存：</b></p>
+          <button type="button" class="address" data-copy="${esc(res.token)}">${esc(res.token)} ${ico('Copy', 15)}</button>
+          <p class="help">手机浏览器打开 <a href="/mobile" target="_blank" rel="noopener">${esc(location.origin + '/mobile')}</a> 粘贴此令牌即可免登录速记，或用于 iOS 快捷指令 POST <code>${esc(location.origin + '/api/capture/quick')}</code>。</p>`;
+        await refreshGrants();
+      } catch (err) {
+        status.textContent = err.message;
+      } finally {
+        busy = b.disabled = false;
+      }
+      return;
+    }
+    if (b.dataset.grantSaveSpaces) {
+      const row = b.closest('[data-grant]');
+      const spaces = [...row.querySelectorAll('[data-grant-sp]:checked')].map((el) => el.dataset.grantSp);
+      busy = b.disabled = true;
+      try {
+        await api('auth/grants/' + encodeURIComponent(b.dataset.grantSaveSpaces), 'PATCH', { allowed_spaces: spaces });
+        status.textContent = '已更新该客户端的可见空间。';
+        notify('已更新授权空间');
+      } catch (err) {
+        status.textContent = err.message;
+      } finally {
+        busy = b.disabled = false;
       }
       return;
     }
@@ -787,9 +883,20 @@ export async function settings() {
         activeReranker: profileState.reranker.active,
       },
       reranker: readReranker(),
+      transcribe: {
+        mode: values['transcribe-mode'] || 'off',
+        externalBase: (values['transcribe-externalBase'] || '').trim(),
+        externalModel: (values['transcribe-externalModel'] || '').trim(),
+        key: (values['transcribe-key'] || '').trim(),
+        clearKey: !!values['transcribe-clearKey'],
+        language: (values['transcribe-language'] || '').trim(),
+      },
     };
     for (const key of actions) {
       payload[key] = readProvider(key);
+      if (key === 'summary' && payload[key].mode === 'cli') {
+        payload[key].model = (values['summary-cliBackend'] || 'auto').trim();
+      }
     }
     try {
       const saved = await api('settings', 'PUT', payload);

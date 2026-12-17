@@ -148,9 +148,13 @@ func Run() {
 	dir := flag.String("data", "data", "数据库目录")
 	repair := flag.String("repair-times", "", "从本地核验清单补齐缺失的对话时间后退出")
 	backup := flag.String("backup", "", "导出完整 SQLite 快照后退出")
-	backupInterval := flag.Duration("backup-interval", 0, "自动明文 SQLite 快照周期（如 24h；容器模式默认 24h，传 0 关闭）")
-	backupKeep := flag.Int("backup-keep", defaultBackupKeep, "自动明文备份保留份数（1 至 90）")
-	backupDir := flag.String("backup-dir", "", "可选，自动明文备份目录，默认位于数据目录下的 backups/")
+	backupInterval := flag.Duration("backup-interval", 0, "自动 SQLite 快照周期（如 24h；容器模式默认 24h，传 0 关闭）")
+	backupKeep := flag.Int("backup-keep", defaultBackupKeep, "自动备份保留份数（1 至 90）")
+	backupDir := flag.String("backup-dir", "", "可选，自动备份目录，默认位于数据目录下的 backups/")
+	backupKeyFile := flag.String("backup-key-file", "", "可选，AES-256-GCM 加密备份密钥文件路径（权限 0600）；提供后自动生成 .sqlite.enc 加密备份")
+	genBackupKey := flag.String("generate-backup-key", "", "生成随机备份加密密钥文件（权限 0600）后退出")
+	decryptBackup := flag.String("decrypt-backup", "", "使用 -backup-key-file 离线解密 .sqlite.enc 备份文件（配合 -out）后退出")
+	outPath := flag.String("out", "", "与 -decrypt-backup 搭配的输出文件路径")
 	healthcheck := flag.Bool("healthcheck", false, "检查本机 /healthz 健康状态后退出（供容器 HEALTHCHECK 使用）")
 	base := flag.String("ollama", "http://127.0.0.1:11434", "本地 Ollama 地址，留空禁用语义向量")
 	model := flag.String("model", "qwen3-embedding:0.6b-q8_0", "Ollama 向量模型")
@@ -169,6 +173,23 @@ func Run() {
 		if err := runHealthcheck(*port); err != nil {
 			log.Fatal(err)
 		}
+		return
+	}
+	if strings.TrimSpace(*genBackupKey) != "" {
+		if err := generateBackupKeyFile(strings.TrimSpace(*genBackupKey)); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("已生成备份加密密钥：%s（权限 0600，请妥善保管）", strings.TrimSpace(*genBackupKey))
+		return
+	}
+	if strings.TrimSpace(*decryptBackup) != "" {
+		if strings.TrimSpace(*backupKeyFile) == "" || strings.TrimSpace(*outPath) == "" {
+			log.Fatal("-decrypt-backup 需同时提供 -backup-key-file 与 -out")
+		}
+		if err := decryptBackupFile(strings.TrimSpace(*decryptBackup), strings.TrimSpace(*outPath), strings.TrimSpace(*backupKeyFile)); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("已解密备份至：%s", strings.TrimSpace(*outPath))
 		return
 	}
 	backupIntervalSet := false
@@ -346,6 +367,7 @@ func Run() {
 			Dir:      *backupDir,
 			Interval: *backupInterval,
 			Keep:     *backupKeep,
+			KeyFile:  *backupKeyFile,
 		})
 		if err != nil {
 			log.Fatal(err)
@@ -375,6 +397,7 @@ func Run() {
 	go store.automationLoop(ctx)
 	go store.knowledgeLoop(ctx)
 	go store.lifecycleLoop(ctx)
+	go store.mediaLoop(ctx)
 	if autoBackup.Interval > 0 {
 		go store.backupLoop(ctx, autoBackup)
 	}
@@ -447,6 +470,9 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	s.libraryAPI(mux)
 	s.automationAPI(mux, base)
 	s.workerAPI(mux)
+	s.profileAPI(mux, base)
+	s.decisionAPI(mux, base)
+	s.captureAndMediaAPI(mux)
 	mux.HandleFunc("GET /api/attachments/{id}", s.serveAttachment)
 	mux.HandleFunc("GET /api/files/{id}", s.serveMemoryFile)
 	for path, client := range mcpResources {
@@ -543,7 +569,7 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		q := r.URL.Query()
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		result, err := s.search(r.Context(), Filter{WithInsights: true, Channel: q.Get("channel"), Q: q.Get("q"), View: q.Get("view"), Project: q.Get("project"), Source: strings.Join(q["source"], ","), Tag: q.Get("tag"), Sort: q.Get("sort"), Lexical: q.Get("mode") == "keyword", Offset: offset, Limit: limit})
+		result, err := s.search(r.Context(), Filter{WithInsights: true, Channel: q.Get("channel"), Q: q.Get("q"), View: q.Get("view"), Project: q.Get("project"), Source: strings.Join(q["source"], ","), Tag: q.Get("tag"), Sort: q.Get("sort"), Space: q.Get("space"), Lexical: q.Get("mode") == "keyword", Offset: offset, Limit: limit})
 		respond(w, result, err)
 	})
 	mux.HandleFunc("GET /api/memories/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -626,6 +652,10 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		http.ServeFileFS(w, r, webFiles, "shell.tmpl")
+	})
+	mux.HandleFunc("GET /mobile", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		http.ServeFileFS(w, r, webFiles, "mobile.html")
 	})
 	fileServer := http.FileServerFS(webFiles)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {

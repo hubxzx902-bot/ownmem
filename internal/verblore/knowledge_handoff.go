@@ -404,11 +404,13 @@ func (s *Store) recentHandoffs(ctx context.Context, base string, q HandoffQuery)
 
 	now := time.Now().UTC()
 	cutoff := now.Unix() - int64(windowHours)*3600
+	scCond, scArgs := scopeSQL(ctx)
+	qArgs := append([]any{cutoff}, scArgs...)
 	rows, err := s.db.QueryContext(ctx, `SELECT h.memory,m.project,m.source,m.title,h.goal,h.decisions,h.next_steps,h.keywords,h.origin,h.updated_at,h.vector_key,m.count
  FROM handoffs h JOIN memories m ON m.id=h.memory
- WHERE m.archived=0 AND h.dismissed=0 AND h.updated_at>=?
+ WHERE m.archived=0 AND h.dismissed=0 AND h.updated_at>=?`+scCond+`
   AND NOT (EXISTS(SELECT 1 FROM bindings b WHERE b.project=m.project) AND NOT EXISTS(SELECT 1 FROM bindings b WHERE b.project=m.project AND b.recall=1))
- ORDER BY h.updated_at DESC LIMIT 60`, cutoff)
+ ORDER BY h.updated_at DESC LIMIT 60`, qArgs...)
 	if err != nil {
 		return nil, err
 	}

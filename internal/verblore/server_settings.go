@@ -58,16 +58,27 @@ type ModelProfiles struct {
 	ActiveReranker  string         `json:"activeReranker,omitempty"`
 }
 
+type TranscribeSettings struct {
+	Mode          string `json:"mode"` // off, local, worker, external
+	ExternalBase  string `json:"externalBase,omitempty"`
+	ExternalModel string `json:"externalModel,omitempty"`
+	Key           string `json:"key,omitempty"`
+	HasKey        bool   `json:"hasKey,omitempty"`
+	ClearKey      bool   `json:"clearKey,omitempty"`
+	Language      string `json:"language,omitempty"`
+}
+
 type Settings struct {
-	Embedding        Provider       `json:"embedding"`
-	Reranker         RerankSettings `json:"reranker"`
-	Summary          Provider       `json:"summary"`
-	Profiles         ModelProfiles  `json:"profiles,omitempty"`
-	Monthly          float64        `json:"monthly"`
-	Inbox            bool           `json:"inbox"`
-	AutoConsolidate  bool           `json:"autoConsolidate"`
-	AutoRouteProject bool           `json:"autoRouteProject"`
-	Confirm          bool           `json:"confirm,omitempty"`
+	Embedding        Provider           `json:"embedding"`
+	Reranker         RerankSettings     `json:"reranker"`
+	Summary          Provider           `json:"summary"`
+	Transcribe       TranscribeSettings `json:"transcribe,omitempty"`
+	Profiles         ModelProfiles      `json:"profiles,omitempty"`
+	Monthly          float64            `json:"monthly"`
+	Inbox            bool               `json:"inbox"`
+	AutoConsolidate  bool               `json:"autoConsolidate"`
+	AutoRouteProject bool               `json:"autoRouteProject"`
+	Confirm          bool               `json:"confirm,omitempty"`
 }
 type activeSettings struct {
 	Settings
@@ -359,16 +370,53 @@ func resolveProvider(p *Provider, previous Provider, summary bool) error {
 		if p.Key == "" && !strings.HasPrefix(p.ExternalBase, "http://") {
 			return errors.New("请填写外部服务 API Key。更改服务地址后需要重新输入")
 		}
-	case "worker":
+	case "worker", "cli":
 		if !summary {
-			return errors.New("仅内容整理支持本机 CLI Worker 模式")
+			return errors.New("仅内容整理支持 CLI / Worker 模式")
 		}
 	case "off":
 	default:
 		if summary {
-			return errors.New("请选择本地、外部、本机 CLI Worker 或关闭")
+			return errors.New("请选择本地、外部、本机 CLI Worker、服务器本机 CLI 或关闭")
 		}
 		return errors.New("请选择本地、外部或关闭")
+	}
+	return nil
+}
+
+func resolveTranscribe(t *TranscribeSettings, prev TranscribeSettings) error {
+	t.Mode = strings.ToLower(strings.TrimSpace(t.Mode))
+	if t.Mode == "" {
+		t.Mode = "off"
+	}
+	t.ExternalBase = strings.TrimRight(strings.TrimSpace(t.ExternalBase), "/")
+	t.ExternalModel = strings.TrimSpace(t.ExternalModel)
+	t.Language = strings.TrimSpace(t.Language)
+	t.Key = strings.TrimSpace(t.Key)
+	if t.ClearKey {
+		t.Key = ""
+	} else if t.Key == "" && prev.ExternalBase == t.ExternalBase {
+		t.Key = prev.Key
+	}
+	t.HasKey = false
+	t.ClearKey = false
+	if len(t.Key) > 4096 || len(t.ExternalBase) > 2048 || len(t.ExternalModel) > 120 || len(t.Language) > 16 {
+		return errors.New("语音转写配置字段无效")
+	}
+	if t.ExternalBase != "" && !validBase(t.ExternalBase) {
+		return errors.New("外部语音转写接口须为 HTTPS 地址（本机兼容服务可用 HTTP）")
+	}
+	switch t.Mode {
+	case "off", "local", "worker":
+	case "external":
+		if t.ExternalBase == "" || t.ExternalModel == "" {
+			return errors.New("启用外部语音转写请填写 Base URL 和模型名（如 whisper-1）")
+		}
+		if t.Key == "" && !strings.HasPrefix(t.ExternalBase, "http://") {
+			return errors.New("请填写外部语音转写 API Key")
+		}
+	default:
+		return errors.New("语音转写模式须为 off、local、worker 或 external")
 	}
 	return nil
 }
@@ -413,6 +461,9 @@ func (s *Store) apply(c Settings, save bool) error {
 	}
 	if err := resolveReranker(&c.Reranker, old.Reranker); err != nil {
 		return fmt.Errorf("重排服务 · %w", err)
+	}
+	if err := resolveTranscribe(&c.Transcribe, old.Transcribe); err != nil {
+		return fmt.Errorf("语音转写 · %w", err)
 	}
 	// Keep the active saved profile synced with the validated active provider.
 	if activeEmbed != nil && (c.Embedding.Mode == "local" || c.Embedding.Mode == "external") {
@@ -509,6 +560,8 @@ func masked(c Settings) Settings {
 	}
 	c.Reranker.HasKey = c.Reranker.Key != ""
 	c.Reranker.Key = ""
+	c.Transcribe.HasKey = c.Transcribe.Key != ""
+	c.Transcribe.Key = ""
 	c.Profiles.Embedding = maskProfileList(c.Profiles.Embedding)
 	c.Profiles.Summary = maskProfileList(c.Profiles.Summary)
 	c.Profiles.Reranker = maskProfileList(c.Profiles.Reranker)

@@ -29,7 +29,7 @@
 
 - **授权流程**　命令会打开本机浏览器，等待 5 分钟。没有自动打开时可加 `-no-browser`，仅在本机浏览器打开命令给出的授权页。请勿转发链接或把浏览器回调地址贴进聊天。转发器和 Hook 运行时不会自行弹窗。
 - **保管与续期**　服务端只保存客户端令牌摘要和授权记录。访问令牌有效 1 小时。允许离线续期时，每次换新同时替换刷新令牌，连续 90 天没有续期需重新授权。原生客户端负责自己的凭证存储。Verblore 转发器保存在当前系统用户的配置目录 `Verblore/mcp/<端口>/<客户端>/settings.json`，目录 0700、文件 0600。macOS 的配置目录是 `~/Library/Application Support`，Linux 通常是 `~/.config`。该私有文件含明文凭据，请勿共享。
-- **权限**　MCP 可以读写所有项目的记忆，不允许访问账户、设置、批量管理、附件 HTTP API 或扩展。工作区归属不隔离记忆。撤销不会停止本机独立的 Stop 采集，若要停止采集，在「自动记忆」关闭对应开关或停用 Stop Hook。
+- **权限与空间隔离**　MCP 授权支持按空间（`work` 工作 / `personal` 个人 / `casual` 闲聊 / `vault` 私密）精细勾选并在「MCP 授权」页随时调整；旧授权与默认勾选不含 `vault`。另可在设置页签发移动端/快捷指令专用的**仅写令牌**（`WriteOnly`，仅允许 `POST /api/capture/quick` 与 `POST /api/sync/document`，禁止一切读取与检索）。`vault` 空间记忆硬禁止通过第三方外部 API 外发，但允许本机 Ollama、本机 Whisper 与本机/同机 CLI（Codex / Antigravity）整理。撤销不会停止本机独立的 Stop 采集，若要停止采集，在「自动记忆」关闭对应开关或停用 Stop Hook。
 - **兼容范围**　原生 HTTP 需要支持 OAuth 授权码、PKCE S256、动态客户端注册、带目标地址的 `resource` 和本机回调。授权只接受本机回环地址，不会让远程聊天产品直接访问本机。只需要导出对话时无需授权。
 - **旧版迁移**　HTTP 配置移除旧 `bearer_token_env_var` 或 Authorization 头后重新授权。stdio 和项目 Hook 优先读取已配对凭据，授权撤销或过期时不会切回旧密钥。没有配对文件时才兼容 `VERBLORE_ACCESS_FILE` 或原有的 `.local/verblore-client/<端口>/settings.json`。旧版 Mac 脚本仍按原方式读取。请移除不再需要的客户端旧密钥引用，勿删除服务端认证文件。旧访问密钥拥有广泛权限，无法按设备撤销，不应交给 AI。
 - **恢复**　`auth/` 与客户端私有凭据均不进入 SQLite 快照。只把 SQLite 恢复到空目录时，使用新密钥注册并重新授权。原有客户端如报告授权失效，请重新运行登录命令。
@@ -147,7 +147,7 @@ verblore -sync -sync-once -mcp-client codex -server https://<域名> -workspace 
 printf '%s' '保留当前版和冲突副本' | python3 scripts/save_text.py --source Codex --project 笔记 --kind 开发
 ```
 
-**手机和安卓平板**　把 [离线采集页](http://127.0.0.1:17836/capture.html) 传到设备，用能运行本地 HTML 的浏览器打开。粘贴文字、选择附件后导出 JSON，发送回 Mac 后导入，或者放入自己的同步收件箱。临时内容只在当前页面，关页前请确认导出成功。采集页不会联网，不要求把记忆服务暴露给其他设备。没有系统级后台读取功能。
+**手机和安卓平板**　云端部署后，直接用手机浏览器访问 `https://<域名>/mobile`（可添加到主屏幕作为轻量 PWA），配合「MCP 授权」生成的仅写令牌（或已登录会话）实现 2 秒文字/原则/决策速记、拍图上传与**浏览器语音直录**（自动排队由本机 Whisper 或远程 Worker 转写，支持 iOS 快捷指令直连 `POST /api/capture/quick`）。若需完全离线使用，仍可下载 [离线采集页](http://127.0.0.1:17836/capture.html) 导出 JSON 回传导入。外部活文档/笔记（如 Google Docs、飞书文档、本地笔记）可通过 `POST /api/sync/document` 传入 `external_id` 与 `markdown` 做幂等增量同步（自动保留历史版本并尊重删除墓碑）。
 
 **自动导入**　在「记忆库设置 → 采集与接入」启用收件箱。服务每 5 秒检查一次，连续两次扫描文件大小和修改时间一致才处理。原文件保留在目录里。界面显示最近导入结果。默认仅扫描数据目录下的 `inbox`，也可通过 `-inbox /absolute/path/to/inbox` 指定专门的同步目录。启用前先确认目录下的资料都可以入库。不要选择整个主目录或工作盘。
 
@@ -180,7 +180,9 @@ stdio 通过 `-mcp-login` 完成本机授权。客户端未传 workspace 时，�
 
 - **本地**　默认使用 Ollama，不要求配置外部密钥。向量模型 `qwen3-embedding:0.6b-q8_0`，内容整理模型 `qwen3:4b`。模型名可改，关闭向量后仍能全文检索。
 - **外部**　使用 OpenAI 兼容 Base URL、模型 ID 和 Key。系统分别调用 `/embeddings` 和 `/chat/completions`，并按服务商返回的缓存命中 Token 自动折算月度账本与退回 4xx/5xx 失败预扣；实时同步会话默认 5 分钟静默防抖后入队整理。
-- **本机 CLI Worker（仅内容整理）**　云端不发起外部整理 API 请求（零整理 API 费），由任意一台已通过 `install.sh` / `verblore -setup` 接入的本机电脑自动认领云端到期整理单，复用本机已登录的 `codex`（`codex exec --ephemeral --ignore-user-config --output-schema`）或 `agy`（Antigravity CLI `agy -p --output-format json --json-schema`）执行结构化提炼并回写云端。默认 `auto` 模式支持双端自动探测与限额/异常自动切换，内置 `VERBLORE_WORKER_SUBPROCESS=1` Hook 熔断与采集哨兵，杜绝递归死循环；支持随 `-flush-spool` 冷却顺带触发、定时兜底或手动运行 `verblore -worker-once -server https://<域名>`。
+- **本机 CLI Worker / 服务器本机 CLI（仅内容整理）**　支持两种零整理 API 费用的 CLI 模式：① `worker`（远程领单）：由已接入的电脑自动认领云端整理单并复用 `codex` / `agy` 执行；② `cli`（服务器本机 CLI）：直接在 Verblore 所在服务器/主机上拉起已登录的 `codex` 或 `agy` CLI 处理结构化整理、实体抽取与空间语义分类（`work`/`personal`/`casual`/`vault`），不依赖远程电脑开机。两种模式均支持包含 `vault` 在内的全部空间。
+- **语音转写（音频速记）**　在「记忆库设置 → 模型与用量」可配置 `local`（本机 `whisper-cli`/`mlx_whisper`/`whisper`）、`worker`（本机 Worker 顺带领单转写，推荐云端）或 `external`（OpenAI 兼容 `/audio/transcriptions`）。`vault` 空间录音硬禁止走外部转写 API，仅由本机或 Worker 转写，原音频始终保留可回听。
+- **加密滚动备份**　启动服务时传入 `-backup-key-file <0600密钥文件>`（可用 `verblore -generate-backup-key <path>` 生成）即可自动输出 AES-256-GCM 加密快照（`.sqlite.enc`），离线用 `verblore -decrypt-backup <in.sqlite.enc> -backup-key-file <key> -out <plain.sqlite>` 还原。
 - **费用**　填写人民币每百万 Token 单价。按请求字节数和最大输出预留估算费用，有用量回执时按回执结算。默认月预算 10 元，按北京时间月份计算，0 元停用付费请求。估算依赖填写的价格和服务商回执，不能替代服务商的硬限额。测试外部连接也会计入。
 - **密钥**　配置单独存储在数据目录下的 `settings.json`，权限 0600，明文保存。读取配置接口不会回显 Key，SQLite 快照不包含 Key。迁移到新设备需要重新配置。
 

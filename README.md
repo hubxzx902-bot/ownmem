@@ -109,6 +109,9 @@ docker compose down
 - **项目概览**：按主题汇总已确认的决定、目标、偏好与知识，同表述合并并附各条原文链接；「待核对」支持查看依据后确认或否定，「历史变更」保留已替代结论。无需额外模型或独立 Wiki 服务。
 - **偏好与目标修订**：在已确认条目旁点击「更新」会写入带确认时间的新记录并建立替代关系，原记录可回溯；锁定项须先在原文中解锁，过期更新会被拒绝。
 - **相关讨论**：从项目最近 200 条未归档记忆中按共同主题、标签、标题片段或已有向量（余弦相似度 0.82）归组，仅用于找原文，不写入事实或触发模型调用。
+- **自我档案与决策复盘**：左侧「自我档案」双栏对照「你主动锁定的原则/目标」与「AI 从历史归纳的模式」，支持直接声明、认同锁定、推翻并保留演变链；「决策复盘」记录当时假设、预期、实际结果（`validated`/`mixed`/`regretted`/`abandoned`）与教训，并可将教训一键升格为长期原则；「决策简报」按魔鬼代言人框架一键打包现行原则、过往踩坑、跨时间演变与反方线索供外部 AI 推演。
+- **四域隐私隔离与按端授权**：支持 `work`（工作）、`personal`（个人）、`casual`（闲聊）、`vault`（私密）四档空间及存量 CLI 智能语义分类；OAuth 授权按设备单独勾选可见空间（默认不含 `vault`），`vault` 硬禁止通过第三方外部 API 外发但允许本机/同机 CLI 整理；另支持仅写不读的移动端/快捷指令令牌与 AES-256-GCM 加密滚动备份。
+- **移动端在线速记与语音转写**：云端提供 `/mobile` 轻量 PWA 速记页（文字、拍图、原则/决策、浏览器语音直录与断网暂存），音频自动入队由本机 Whisper 或远程 Worker 异步转写并入检索；外部活文档可通过 `POST /api/sync/document` 幂等增量同步。
 - **项目清理与经验保留**：「项目 → 管理」支持永久删除前逐条勾选、脱敏改写并保留通用经验到「保留的经验」。
 
 ---
@@ -132,7 +135,10 @@ docker compose down
 | `memory_get` | 按 `id`、`seq`、`offset` 回读原文，支持 `before=1..4` 取前文与 `next` 分页 |
 | `memory_sessions` | 跨设备会话云盘目录：按最新同步时间确定性列出云端会话（支持按 `project` / `workspace` / `repo` / `source` / `device` / `query` 筛选），零模型门槛，拿到 `id` 后可直接调 `memory_resume` 或 `memory_get` |
 | `memory_resume` | 将记忆库中任意会话（支持传 `id` 或留空/`latest` 自动匹配）打包为跨端续聊上下文：一次返回进度摘要、关键结论、引用文件与最近原文摘录，供 Codex / Antigravity 接着继续 |
-| `memory_save` | 仅在用户明确要求保存时调用；传当前工作区绝对路径 workspace，显式 project（或 proj）优先。首次保存自动创建项目，无法识别时归入「未分类」。支持 `type`、`topic`、`status`、`locked`、`supersedes`、`occurred_at` |
+| `memory_profile` | 读取当前授权空间内用户的自我档案：已锁定/确认的原则（`principle`）、目标（`goal`）、偏好与行为模式（`pattern`）、待核对模型归纳及决策复盘统计 |
+| `memory_decision_brief` | 面向重大决策的综合证据包：一次返回现行原则底线、历史同类决策及踩坑/验证结果、跨时间立场演变、潜在冲突与反方线索及原文定位链接 |
+| `memory_review_decision` | 仅在用户明确要求记录历史决策结果或教训时调用：更新 `outcome_status`、`actual_outcome`、`lesson`，可选将教训升格为已锁定原则 |
+| `memory_save` | 仅在用户明确要求保存时调用；传当前工作区绝对路径 workspace，显式 project（或 proj）优先。首次保存自动创建项目，无法识别时归入「未分类」。支持 `type`、`topic`、`status`、`locked`、`supersedes`、`space`、`occurred_at` |
 
 ### 绑定工作区与 Hook
 

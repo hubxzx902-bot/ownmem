@@ -564,7 +564,64 @@ func runWorkerOnce(ctx context.Context, opts WorkerOptions) (WorkerRunReport, er
 		rep.Completed++
 		rep.Used = append(rep.Used, usedBackend)
 	}
+	drainMediaWorkerJobs(ctx, httpClient, origin, token, workerName, opts.LookBinary)
 	return rep, nil
+}
+
+func hasLocalWhisper(look func(string) (string, bool)) bool {
+	if look == nil {
+		look = defaultLookCLIBinary
+	}
+	for _, name := range []string{"whisper-cli", "mlx_whisper", "whisper"} {
+		if _, ok := look(name); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func drainMediaWorkerJobs(ctx context.Context, client *http.Client, origin, token, workerName string, look func(string) (string, bool)) {
+	if !hasLocalWhisper(look) {
+		return
+	}
+	for i := 0; i < 2; i++ {
+		var claimed struct {
+			Job *MediaWorkerJob `json:"job"`
+		}
+		if err := postWorkerJSON(ctx, client, origin+"/api/media/worker/claim", token, map[string]any{
+			"worker":        workerName,
+			"lease_seconds": int(defaultWorkerLease.Seconds()),
+		}, &claimed); err != nil || claimed.Job == nil || claimed.Job.JobID == "" {
+			return
+		}
+		job := claimed.Job
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/media/worker/blob/"+job.BlobHash, nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			_ = postWorkerJSON(ctx, client, origin+"/api/media/worker/fail", token, map[string]any{"job_id": job.JobID, "error": err.Error()}, nil)
+			return
+		}
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 34<<20))
+		resp.Body.Close()
+		if rerr != nil || resp.StatusCode != http.StatusOK || len(data) == 0 {
+			_ = postWorkerJSON(ctx, client, origin+"/api/media/worker/fail", token, map[string]any{"job_id": job.JobID, "error": "下载音频原件失败"}, nil)
+			return
+		}
+		text, terr := transcribeAudioLocal(ctx, data, job.Mime, "")
+		if terr != nil {
+			_ = postWorkerJSON(ctx, client, origin+"/api/media/worker/fail", token, map[string]any{"job_id": job.JobID, "error": terr.Error()}, nil)
+			return
+		}
+		_ = postWorkerJSON(ctx, client, origin+"/api/media/worker/complete", token, map[string]any{
+			"job_id":     job.JobID,
+			"memory_id":  job.MemoryID,
+			"transcript": text,
+		}, nil)
+	}
 }
 
 // runOpportunisticWorker runs at most once per cooldown window after a Stop-hook

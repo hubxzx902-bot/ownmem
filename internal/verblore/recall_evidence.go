@@ -536,6 +536,9 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 	if auto {
 		out.Policy = "auto"
 	}
+	if authScopeFromContext(ctx).WriteOnly {
+		return out, errors.New("当前令牌仅允许写入，不可检索记忆")
+	}
 	if in.Mode != "" && in.Mode != "manual" && !auto {
 		return out, errors.New("mode 应为 auto 或 manual")
 	}
@@ -599,6 +602,7 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 		if eErr != nil {
 			return out, eErr
 		}
+		efs = s.filterInsightsByScope(ctx, efs)
 		var matched []Insight
 		if len(efs) > 0 {
 			matched = guardLiteralMatches(in.Query, matchesFor(in.Query, efs, auto))
@@ -639,6 +643,7 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 			if err != nil {
 				return out, err
 			}
+			matched = s.filterInsightsByScope(ctx, matched)
 			if routed != "" && len(matched) > 0 {
 				out.Project = routed
 			}
@@ -653,6 +658,7 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 			if err != nil {
 				return out, err
 			}
+			fs = s.filterInsightsByScope(ctx, fs)
 			matched = matchesFor(in.Query, fs, auto)
 			if len(matched) == 0 && len(fs) > 0 && s.embedder() != nil {
 				matched = s.semanticInsightMatches(ctx, in.Query, fs, auto, 800*time.Millisecond, 0.62)
@@ -774,6 +780,9 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 			break
 		}
 	}
+	if len(out.Matches) > 0 {
+		out.Matches = s.filterEvidencesByScope(ctx, out.Matches)
+	}
 	if auto && len(out.Matches) == 0 {
 		out.Reason = "weak_evidence"
 	}
@@ -786,6 +795,9 @@ func (s *Store) evidence(ctx context.Context, base string, in SearchInput) (Evid
 // strict lexical search when the user expresses clear recall intent.
 func (s *Store) browserSuggest(ctx context.Context, base string, in SearchInput) (EvidenceList, error) {
 	out := EvidenceList{Matches: []Evidence{}, Mode: "none", Policy: "auto"}
+	if authScopeFromContext(ctx).WriteOnly {
+		return out, nil
+	}
 	in.Query = strings.TrimSpace(in.Query)
 	runes := utf8.RuneCountInString(in.Query)
 	if runes < 4 || runes > 400 || !validateText(in.Query) || skipWords.MatchString(in.Query) || privateText(in.Query) ||
@@ -892,6 +904,7 @@ func (s *Store) browserSuggest(ctx context.Context, base string, in SearchInput)
 	}
 
 	seen := map[string]bool{}
+	matched = s.filterInsightsByScope(ctx, matched)
 	var matchedInsightIDs []string
 	for _, f := range matched {
 		item := factEvidence(base, f)

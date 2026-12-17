@@ -588,7 +588,7 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 	if read {
 		switch path {
-		case "/mark.svg", "/login.css", "/login.js", "/install.sh", "/install.ps1":
+		case "/mark.svg", "/login.css", "/login.js", "/install.sh", "/install.ps1", "/mobile", "/mobile.html", "/mobile.js", "/mobile-manifest.json":
 			next.ServeHTTP(w, r)
 			return
 		case "/index.html":
@@ -625,11 +625,11 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 		return
 	}
 	if a.bearer(r) {
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(withAuthScope(r.Context(), authScope{Unrestricted: true})))
 		return
 	}
-	if a.oauth.authorized(r) {
-		next.ServeHTTP(w, r)
+	if sc, ok := a.oauth.authorized(r); ok {
+		next.ServeHTTP(w, r.WithContext(withAuthScope(r.Context(), sc)))
 		return
 	}
 	// Machine endpoints never inherit browser permissions.
@@ -638,7 +638,7 @@ func (a *accessControl) serve(w http.ResponseWriter, r *http.Request, next http.
 			authError(w, 403, "仅允许同源请求")
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(withAuthScope(r.Context(), authScope{Unrestricted: true})))
 		return
 	}
 	if read && path == "/" {

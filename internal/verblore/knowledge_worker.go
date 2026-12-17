@@ -80,7 +80,7 @@ type WorkerStatus struct {
 func (s *Store) workerStatus(ctx context.Context) WorkerStatus {
 	var st WorkerStatus
 	if cfg := s.cfg.active.Load(); cfg != nil {
-		st.Enabled = cfg.Summary.Mode == "worker"
+		st.Enabled = cfg.Summary.Mode == "worker" || cfg.Summary.Mode == "cli"
 	}
 	_ = s.db.QueryRowContext(ctx, `SELECT device,backend,last_at,completed,failed,last_error FROM worker_state WHERE id=1`).Scan(
 		&st.Device, &st.Backend, &st.LastAt, &st.Completed, &st.Failed, &st.LastError,
@@ -100,15 +100,18 @@ func (s *Store) workerStatus(ctx context.Context) WorkerStatus {
 // OpenAI/Codex (--output-schema) and Antigravity (--json-schema).
 func workerConsolidationSchema() map[string]any {
 	itemProps := map[string]any{
-		"action":    map[string]any{"type": "string", "enum": []string{"add", "reinforce", "supersede", "noop"}},
-		"target_id": map[string]any{"type": "string"},
-		"type":      map[string]any{"type": "string", "enum": []string{"decision", "preference", "goal", "fact", "knowledge", "event"}},
-		"scope":     map[string]any{"type": "string", "enum": []string{"project", "global"}},
-		"entity":    map[string]any{"type": "string"},
-		"topic":     map[string]any{"type": "string"},
-		"statement": map[string]any{"type": "string"},
-		"reason":    map[string]any{"type": "string"},
-		"seq":       map[string]any{"type": "integer"},
+		"action":           map[string]any{"type": "string", "enum": []string{"add", "reinforce", "supersede", "noop"}},
+		"target_id":        map[string]any{"type": "string"},
+		"type":             map[string]any{"type": "string", "enum": []string{"decision", "preference", "goal", "fact", "knowledge", "event", "principle", "pattern"}},
+		"scope":            map[string]any{"type": "string", "enum": []string{"project", "global"}},
+		"entity":           map[string]any{"type": "string"},
+		"topic":            map[string]any{"type": "string"},
+		"statement":        map[string]any{"type": "string"},
+		"reason":           map[string]any{"type": "string"},
+		"seq":              map[string]any{"type": "integer"},
+		"assumptions":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		"expected_outcome": map[string]any{"type": "string"},
+		"review_days":      map[string]any{"type": "integer"},
 	}
 	handoffSchema := map[string]any{
 		"type": "object",
@@ -142,16 +145,17 @@ func workerConsolidationSchema() map[string]any {
 				"items": map[string]any{
 					"type":                 "object",
 					"properties":           itemProps,
-					"required":             []string{"action", "target_id", "type", "scope", "entity", "topic", "statement", "reason", "seq"},
+					"required":             []string{"action", "target_id", "type", "scope", "entity", "topic", "statement", "reason", "seq", "assumptions", "expected_outcome", "review_days"},
 					"additionalProperties": false,
 				},
 			},
 			"handoff":          handoffSchema,
 			"mentions":         mentionsSchema,
+			"space":            map[string]any{"type": "string", "enum": []string{"", spaceWork, spacePersonal, spaceCasual, spaceVault}},
 			"retention":        map[string]any{"type": "string", "enum": []string{"keep", "ephemeral"}},
 			"retention_reason": map[string]any{"type": "string"},
 		},
-		"required":             []string{"items", "handoff", "mentions", "retention", "retention_reason"},
+		"required":             []string{"items", "handoff", "mentions", "space", "retention", "retention_reason"},
 		"additionalProperties": false,
 	}
 }
@@ -308,6 +312,8 @@ func (s *Store) claimWorkerJob(ctx context.Context, req WorkerClaimRequest) (Wor
 			activeIns, _ := insights(s.db, `i.memory=? AND i.valid=1 AND i.status IN ('confirmed','inferred') ORDER BY i.locked DESC,(i.status='confirmed') DESC,i.saved DESC LIMIT 12`, id)
 			sysPrompt, userPrompt, _, ok = buildEntityExtractionPrompt(m, activeIns)
 			schema = workerEntitySchema()
+		} else if jobMode == "classify" {
+			sysPrompt, userPrompt, schema, ok = buildSpaceClassifyPrompt(m)
 		} else {
 			jobMode = "full"
 			sysPrompt, userPrompt, _, ok = s.buildConsolidationPrompt(ctx, m)
@@ -380,13 +386,34 @@ func (s *Store) completeWorkerJob(ctx context.Context, req WorkerCompleteRequest
 		return out, nil
 	}
 
-	items, mh, mentions, retention, retentionReason, parseErr := parseConsolidationPayload(m, req.RawOutput)
+	if jobMode == "classify" {
+		sp, _, parseErr := parseSpaceClassifyPayload(req.RawOutput)
+		if parseErr != nil {
+			_ = s.failWorkerJob(ctx, WorkerFailRequest{Worker: workerID, Backend: backend, MemoryID: id, Digest: hash, Error: parseErr.Error()})
+			return out, parseErr
+		}
+		err = s.transact(func(tx *sql.Tx) error {
+			if e := s.applySpaceClassifyTx(tx, m, hash, sp); e != nil {
+				return e
+			}
+			_, e := tx.ExecContext(ctx, `UPDATE worker_state SET device=?,backend=?,last_at=?,completed=completed+1,last_error='' WHERE id=1`, workerID, backend, stamp())
+			return e
+		})
+		if err != nil {
+			return out, err
+		}
+		s.libraryRevision.Add(1)
+		out.OK = true
+		return out, nil
+	}
+
+	items, mh, mentions, retention, retentionReason, suggestedSpace, parseErr := parseConsolidationFull(m, req.RawOutput)
 	if parseErr != nil {
 		_ = s.failWorkerJob(ctx, WorkerFailRequest{Worker: workerID, Backend: backend, MemoryID: id, Digest: hash, Error: parseErr.Error()})
 		return out, parseErr
 	}
 	err = s.transact(func(tx *sql.Tx) error {
-		if e := s.applyConsolidationTx(tx, m, hash, items, mh, mentions, retention, retentionReason, autonomous); e != nil {
+		if e := s.applyConsolidationFullTx(tx, m, hash, items, mh, mentions, retention, retentionReason, suggestedSpace, autonomous); e != nil {
 			return e
 		}
 		_, e := tx.ExecContext(ctx, `UPDATE worker_state SET device=?,backend=?,last_at=?,completed=completed+1,last_error='' WHERE id=1`, workerID, backend, stamp())

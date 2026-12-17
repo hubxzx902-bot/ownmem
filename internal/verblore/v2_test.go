@@ -55,8 +55,18 @@ func TestSchemaV5ToV6Migration(t *testing.T) {
 	}
 	defer s.db.Close()
 	var ver int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 13 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 15 {
 		t.Fatalf("user_version=%d err=%v", ver, err)
+	}
+	var oldSpace string
+	if err = s.db.QueryRow("SELECT space FROM memories WHERE id='m_old'").Scan(&oldSpace); err != nil || oldSpace != "" {
+		t.Fatalf("expected legacy space to remain unassigned, got %q err=%v", oldSpace, err)
+	}
+	for _, tbl := range []string{"project_spaces", "decision_reviews", "media_jobs"} {
+		var name string
+		if err = s.db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?", tbl).Scan(&name); err != nil || name != tbl {
+			t.Fatalf("table %s missing after migration: %v", tbl, err)
+		}
 	}
 	var previewCol string
 	if err = s.db.QueryRow("SELECT preview FROM memories WHERE id='m_old'").Scan(&previewCol); err != nil {

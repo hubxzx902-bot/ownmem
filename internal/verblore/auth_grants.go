@@ -17,22 +17,26 @@ import (
 )
 
 const (
-	accessLifetime  = time.Hour
-	refreshLifetime = 90 * 24 * time.Hour
-	maxGrants       = 128
-	grantFileLimit  = 256 << 10
+	accessLifetime    = time.Hour
+	refreshLifetime   = 90 * 24 * time.Hour
+	writeOnlyLifetime = 365 * 24 * time.Hour
+	maxGrants         = 128
+	grantFileLimit    = 256 << 10
 )
 
 // A grant belongs to the unique account of this data directory. Only this
 // projection is visible to the browser, never the token digests or client ID.
 type grantView struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Resource string `json:"resource"`
-	Scope    string `json:"scope"`
-	Created  int64  `json:"created"`
-	LastUsed int64  `json:"last_used"`
-	Expires  int64  `json:"expires"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Resource        string   `json:"resource"`
+	Scope           string   `json:"scope"`
+	AllowedSpaces   []string `json:"allowed_spaces,omitempty"`
+	AllowedProjects []string `json:"allowed_projects,omitempty"`
+	WriteOnly       bool     `json:"write_only,omitempty"`
+	Created         int64    `json:"created"`
+	LastUsed        int64    `json:"last_used"`
+	Expires         int64    `json:"expires"`
 }
 
 type mcpGrant struct {
@@ -77,7 +81,8 @@ func openMCPAuthorization(dir string, owner *ownerRecord) (*mcpAuthorization, er
 	seen := make(map[string]bool)
 	for _, g := range a.grants {
 		u, err := url.Parse(g.Resource)
-		if err != nil || !mcpResource(u.Path) || g.Account != digest(string(owner.Salt)) ||
+		validRes := err == nil && (mcpResource(u.Path) || (g.WriteOnly && u.Path == "/api/capture/quick"))
+		if !validRes || g.Account != digest(string(owner.Salt)) ||
 			g.ID == "" || seen[g.ID] || g.ClientID == "" || len(g.AccessHash) != 64 ||
 			g.AccessUntil <= 0 || g.Expires < g.AccessUntil ||
 			(g.RefreshHash != "" && len(g.RefreshHash) != 64) {
@@ -105,10 +110,111 @@ func (a *mcpAuthorization) list() []grantView {
 	out := []grantView{}
 	for i := len(a.grants) - 1; i >= 0; i-- {
 		if g := a.grants[i]; g.Expires > now {
-			out = append(out, g.grantView)
+			v := g.grantView
+			if len(v.AllowedSpaces) == 0 && !v.WriteOnly {
+				v.AllowedSpaces = append([]string(nil), defaultGrantSpaces...)
+			}
+			out = append(out, v)
 		}
 	}
 	return out
+}
+
+func (a *mcpAuthorization) update(id string, name *string, spaces *[]string, projects *[]string) (grantView, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i, g := range a.grants {
+		if g.ID != id {
+			continue
+		}
+		next := slices.Clone(a.grants)
+		if name != nil {
+			n := strings.TrimSpace(*name)
+			if !validClientName(n) {
+				return grantView{}, errors.New("设备名称应为 1 至 64 个字符")
+			}
+			next[i].Name = n
+		}
+		if spaces != nil {
+			norm, err := normalizeSpaceList(*spaces)
+			if err != nil {
+				return grantView{}, err
+			}
+			if !next[i].WriteOnly && len(norm) == 0 {
+				return grantView{}, errors.New("至少保留一个可见空间")
+			}
+			next[i].AllowedSpaces = norm
+		}
+		if projects != nil {
+			seen := map[string]bool{}
+			clean := []string{}
+			for _, raw := range *projects {
+				p := strings.TrimSpace(raw)
+				if p == "" || seen[p] {
+					continue
+				}
+				seen[p] = true
+				clean = append(clean, p)
+			}
+			next[i].AllowedProjects = clean
+		}
+		if err := a.save(next); err != nil {
+			return grantView{}, err
+		}
+		v := next[i].grantView
+		if len(v.AllowedSpaces) == 0 && !v.WriteOnly {
+			v.AllowedSpaces = append([]string(nil), defaultGrantSpaces...)
+		}
+		return v, nil
+	}
+	return grantView{}, os.ErrNotExist
+}
+
+func (a *mcpAuthorization) createWriteOnly(origin, account, name string, spaces []string) (grantView, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "移动端快捷写入"
+	}
+	if !validClientName(name) {
+		return grantView{}, "", errors.New("令牌名称应为 1 至 64 个字符")
+	}
+	norm := []string{}
+	if len(spaces) > 0 {
+		var err error
+		if norm, err = normalizeSpaceList(spaces); err != nil {
+			return grantView{}, "", err
+		}
+	}
+	now := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := slices.DeleteFunc(slices.Clone(a.grants), func(g mcpGrant) bool { return now.Unix() >= g.Expires })
+	if len(next) >= maxGrants {
+		return grantView{}, "", errors.New("授权数量已达上限，请先撤销旧授权")
+	}
+	token := "sk-verblore-at-" + randomID(32)
+	exp := now.Add(writeOnlyLifetime).Unix()
+	g := mcpGrant{
+		grantView: grantView{
+			ID:            randomID(16),
+			Name:          name,
+			Resource:      origin + "/api/capture/quick",
+			Scope:         "capture:write",
+			AllowedSpaces: norm,
+			WriteOnly:     true,
+			Created:       now.Unix(),
+			Expires:       exp,
+		},
+		Account:     account,
+		ClientID:    "verblore-capture",
+		AccessHash:  digest(token),
+		AccessUntil: exp,
+	}
+	next = append(next, g)
+	if err := a.save(next); err != nil {
+		return grantView{}, "", err
+	}
+	return g.grantView, token, nil
 }
 
 func (a *mcpAuthorization) revoke(id string) error {
@@ -160,17 +266,31 @@ func hasRefreshTokenPrefix(raw string) bool {
 }
 
 func isWorkerEndpoint(path string) bool {
-	return path == "/api/knowledge/worker/claim" || path == "/api/knowledge/worker/complete" || path == "/api/knowledge/worker/fail"
+	return path == "/api/knowledge/worker/claim" ||
+		path == "/api/knowledge/worker/complete" ||
+		path == "/api/knowledge/worker/fail" ||
+		path == "/api/media/worker/claim" ||
+		path == "/api/media/worker/complete" ||
+		path == "/api/media/worker/fail" ||
+		strings.HasPrefix(path, "/api/media/worker/blob/")
 }
 
-func (a *mcpAuthorization) authorized(r *http.Request) bool {
+func isQuickWriteEndpoint(path string) bool {
+	return path == "/api/capture/quick" || path == "/api/sync/document"
+}
+
+func (a *mcpAuthorization) authorized(r *http.Request) (authScope, bool) {
 	path := r.URL.Path
-	if r.Method != http.MethodPost || (!mcpResource(path) && path != "/api/hooks/context" && path != "/api/sync/session" && path != "/api/resume" && !isWorkerEndpoint(path)) {
-		return false
+	isMediaBlob := r.Method == http.MethodGet && strings.HasPrefix(path, "/api/media/worker/blob/")
+	if !isMediaBlob && r.Method != http.MethodPost {
+		return authScope{}, false
+	}
+	if !isMediaBlob && !mcpResource(path) && path != "/api/hooks/context" && path != "/api/sync/session" && path != "/api/resume" && !isWorkerEndpoint(path) && !isQuickWriteEndpoint(path) {
+		return authScope{}, false
 	}
 	raw := bearerToken(r)
 	if !hasAccessTokenPrefix(raw) {
-		return false
+		return authScope{}, false
 	}
 	hash := digest(raw)
 	a.mu.Lock()
@@ -181,12 +301,16 @@ func (a *mcpAuthorization) authorized(r *http.Request) bool {
 			continue
 		}
 		origin := requestOriginFor(r, a.publicOrigin, a.publicHost)
-		if path == "/api/hooks/context" || path == "/api/sync/session" || path == "/api/resume" || isWorkerEndpoint(path) {
+		if g.WriteOnly {
+			if !isQuickWriteEndpoint(path) {
+				return authScope{}, false
+			}
+		} else if path == "/api/hooks/context" || path == "/api/sync/session" || path == "/api/resume" || isWorkerEndpoint(path) || isQuickWriteEndpoint(path) {
 			if !hasScope(g.Scope, "hooks") || (g.Resource != origin+"/mcp" && g.Resource != origin+"/mcp/antigravity") {
-				return false
+				return authScope{}, false
 			}
 		} else if g.Resource != origin+path {
-			return false
+			return authScope{}, false
 		}
 		// Last access is informational. Avoid rewriting the file on every
 		// request, and never make the Hook wait for disk persistence.
@@ -196,7 +320,7 @@ func (a *mcpAuthorization) authorized(r *http.Request) bool {
 			_ = a.save(next)
 		}
 		a.grants[i].LastUsed = now
-		return true
+		return grantToAuthScope(g), true
 	}
-	return false
+	return authScope{}, false
 }

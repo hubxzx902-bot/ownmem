@@ -1,0 +1,15 @@
+{
+  "name": "Verblore 随手记",
+  "short_name": "Verblore",
+  "start_url": "/mobile",
+  "display": "standalone",
+  "background_color": "#0f1115",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

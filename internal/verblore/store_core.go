@@ -50,6 +50,8 @@ type Meta struct {
 	Retention       string   `json:"retention,omitempty"`
 	RetentionReason string   `json:"retention_reason,omitempty"`
 	AutoArchived    bool     `json:"auto_archived,omitempty"`
+	Space           string   `json:"space,omitempty"`
+	SpaceLocked     bool     `json:"space_locked,omitempty"`
 }
 
 type Memory struct {
@@ -147,7 +149,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	// A single connection keeps sqlite pragmas and write order deterministic.
 	db.SetMaxOpenConns(1)
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 13 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 15 {
 		err = errors.New("数据库版本较新，请升级应用后再打开")
 	}
 	if err == nil {
@@ -188,6 +190,12 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	}
 	if err == nil && v < 13 {
 		err = initV13(db)
+	}
+	if err == nil && v < 14 {
+		err = initV14(db)
+	}
+	if err == nil && v < 15 {
+		err = initV15(db)
 	}
 	if err != nil {
 		db.Close()
@@ -249,6 +257,13 @@ func (m *Memory) validate() error {
 		out = append(out, tag)
 	}
 	m.Tags = out
+	if m.Space != "" {
+		sp, ok := normalizeSpace(m.Space)
+		if !ok {
+			return errors.New("空间必须为 work、personal、casual 或 vault")
+		}
+		m.Space = sp
+	}
 	m.Count = len(m.Messages)
 	if m.Count == 0 {
 		return errors.New("没有可保存的文本")
@@ -323,8 +338,8 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 		if duplicate {
 			change.Merged++
 		}
-		_, err = tx.Exec(`INSERT INTO memories(id,title,source,project,kind,tags,at,saved,url,file,count,body,digest,revision,fingerprint,first_saved,source_updated,time_source,channel,writer,preview)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Title, m.Source, m.Project, m.Kind, string(tags), m.At, m.Saved, m.URL, m.File, m.Count, body, hash, m.revision, fp, m.Saved, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText)
+		_, err = tx.Exec(`INSERT INTO memories(id,title,source,project,kind,tags,at,saved,url,file,count,body,digest,revision,fingerprint,first_saved,source_updated,time_source,channel,writer,preview,space,space_locked)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Title, m.Source, m.Project, m.Kind, string(tags), m.At, m.Saved, m.URL, m.File, m.Count, body, hash, m.revision, fp, m.Saved, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText, m.Space, m.SpaceLocked)
 		change.Added++
 	case err != nil:
 		return err
@@ -445,11 +460,11 @@ func reindex(tx *sql.Tx, m *Memory) error {
 	return err
 }
 
-const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer,tier,access_count,retention,retention_reason,auto_archived"
+const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer,tier,access_count,retention,retention_reason,auto_archived,space,space_locked"
 
 func (m *Meta) scan(row interface{ Scan(...any) error }, more ...any) error {
 	var tags string
-	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer, &m.Tier, &m.AccessCount, &m.Retention, &m.RetentionReason, &m.AutoArchived}
+	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer, &m.Tier, &m.AccessCount, &m.Retention, &m.RetentionReason, &m.AutoArchived, &m.Space, &m.SpaceLocked}
 	if err := row.Scan(append(cols, more...)...); err != nil {
 		return err
 	}
@@ -473,13 +488,15 @@ func readMemory(r reader, id string) (Memory, error) {
 }
 
 type Edit struct {
-	OccurredAt *string   `json:"occurred_at"`
-	Source     *string   `json:"source"`
-	Title      *string   `json:"title"`
-	Project    *string   `json:"project"`
-	Tags       *[]string `json:"tags"`
-	Favorite   *bool     `json:"favorite"`
-	Archived   *bool     `json:"archived"`
+	OccurredAt  *string   `json:"occurred_at"`
+	Source      *string   `json:"source"`
+	Title       *string   `json:"title"`
+	Project     *string   `json:"project"`
+	Tags        *[]string `json:"tags"`
+	Favorite    *bool     `json:"favorite"`
+	Archived    *bool     `json:"archived"`
+	Space       *string   `json:"space"`
+	SpaceLocked *bool     `json:"space_locked"`
 }
 
 func (s *Store) edit(id string, e Edit) error {
@@ -529,11 +546,25 @@ func (s *Store) edit(id string, e Edit) error {
 				m.RetentionReason = ""
 			}
 		}
+		if e.Space != nil {
+			sp, ok := normalizeSpace(*e.Space)
+			if !ok {
+				return errors.New("空间必须为 work、personal、casual、vault 或留空")
+			}
+			m.Space = sp
+			if e.SpaceLocked != nil {
+				m.SpaceLocked = *e.SpaceLocked
+			} else {
+				m.SpaceLocked = sp != spaceUnassigned
+			}
+		} else if e.SpaceLocked != nil {
+			m.SpaceLocked = *e.SpaceLocked
+		}
 		if err = m.validate(); err != nil {
 			return err
 		}
 		tags, _ := json.Marshal(m.Tags)
-		_, err = tx.Exec("UPDATE memories SET title=?,project=?,tags=?,favorite=?,archived=?,auto_archived=?,retention=?,retention_reason=?,edited=max(edited,?),at=?,time_source=?,source=? WHERE id=?", m.Title, m.Project, string(tags), m.Favorite, m.Archived, m.AutoArchived, m.Retention, m.RetentionReason, e.Title != nil, m.At, m.TimeSource, m.Source, id)
+		_, err = tx.Exec("UPDATE memories SET title=?,project=?,tags=?,favorite=?,archived=?,auto_archived=?,retention=?,retention_reason=?,edited=max(edited,?),at=?,time_source=?,source=?,space=?,space_locked=? WHERE id=?", m.Title, m.Project, string(tags), m.Favorite, m.Archived, m.AutoArchived, m.Retention, m.RetentionReason, e.Title != nil, m.At, m.TimeSource, m.Source, m.Space, m.SpaceLocked, id)
 		if err != nil {
 			return err
 		}
@@ -565,15 +596,24 @@ func (s *Store) remove(id string) error {
 }
 
 type BatchMemoryRequest struct {
-	Action  string   `json:"action"` // archive, unarchive, delete, move
+	Action  string   `json:"action"` // archive, unarchive, delete, move, space
 	IDs     []string `json:"ids"`
 	Project string   `json:"project,omitempty"`
+	Space   string   `json:"space,omitempty"`
 }
 
 func (s *Store) batchMemories(req BatchMemoryRequest) (int, error) {
 	act := strings.ToLower(strings.TrimSpace(req.Action))
-	if act != "archive" && act != "unarchive" && act != "delete" && act != "move" {
-		return 0, errors.New("批量操作必须为 archive、unarchive、delete 或 move")
+	if act != "archive" && act != "unarchive" && act != "delete" && act != "move" && act != "space" {
+		return 0, errors.New("批量操作必须为 archive、unarchive、delete、move 或 space")
+	}
+	targetSpace := ""
+	if act == "space" {
+		sp, ok := normalizeSpace(req.Space)
+		if !ok {
+			return 0, errors.New("空间必须为 work、personal、casual、vault 或留空")
+		}
+		targetSpace = sp
 	}
 	targetProject := strings.TrimSpace(req.Project)
 	if act == "move" {
@@ -626,6 +666,12 @@ func (s *Store) batchMemories(req BatchMemoryRequest) (int, error) {
 				if err = reindex(tx, &m); err != nil {
 					return err
 				}
+			case "space":
+				locked := 0
+				if targetSpace != "" {
+					locked = 1
+				}
+				res, err = tx.Exec("UPDATE memories SET space=?,space_locked=? WHERE id=?", targetSpace, locked, id)
 			case "delete":
 				var exists bool
 				if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?)", id).Scan(&exists); err != nil {

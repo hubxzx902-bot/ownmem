@@ -347,6 +347,10 @@ func (s *Store) overview(base string, in OverviewInput) (Overview, error) {
 
 func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInput) (Overview, error) {
 	out := Overview{Projects: []ProjectInfo{}, Tags: []string{}, Context: []Evidence{}}
+	sc := authScopeFromContext(ctx)
+	if sc.WriteOnly {
+		return out, errors.New("当前令牌仅允许写入，不可读取概览")
+	}
 	name, err := s.resolve(in)
 	if err != nil {
 		return out, err
@@ -360,6 +364,12 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 		return out, err
 	}
 	for _, p := range ps {
+		if !sc.Unrestricted {
+			effSpace := s.effectiveSpaceFor(s.db, "", p.Name)
+			if !sc.allowsSpace(effSpace, p.Name) {
+				continue
+			}
+		}
 		if name == "" || name == p.Name {
 			out.Projects = append(out.Projects, p)
 		}
@@ -403,6 +413,7 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 	if err != nil {
 		return out, err
 	}
+	facts = s.filterInsightsByScope(ctx, facts)
 	seen := map[string]bool{}
 	var briefFacts []Insight
 	for _, fact := range facts {
@@ -416,7 +427,7 @@ func (s *Store) overviewContext(ctx context.Context, base string, in OverviewInp
 			seen[key] = true
 			out.Topics = append(out.Topics, fact.Topic)
 		}
-		if len(out.Context) < 6 && slices.Contains([]string{"decision", "preference", "goal", "fact"}, fact.Type) {
+		if len(out.Context) < 6 && slices.Contains([]string{"decision", "preference", "goal", "fact", "principle", "pattern"}, fact.Type) {
 			out.Context = append(out.Context, factEvidence(base, fact))
 		}
 	}

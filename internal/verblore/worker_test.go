@@ -168,8 +168,8 @@ func TestWorkerEndToEndAndDualCLIFailover(t *testing.T) {
 	defer s.db.Close()
 
 	var uv int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 13 {
-		t.Fatalf("expected schema user_version 13, got %d err=%v", uv, err)
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 15 {
+		t.Fatalf("expected schema user_version 15, got %d err=%v", uv, err)
 	}
 
 	auth, err := openAccess(dir)

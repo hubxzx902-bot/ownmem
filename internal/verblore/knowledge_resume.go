@@ -3,6 +3,7 @@ package verblore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -470,6 +471,9 @@ func buildResumePrompt(b ResumeBundle, note string) string {
 }
 
 func (s *Store) buildResumeBundle(ctx context.Context, base string, in ResumeInput) (ResumeBundle, error) {
+	if authScopeFromContext(ctx).WriteOnly {
+		return ResumeBundle{}, errors.New("当前令牌仅允许写入，不可读取会话")
+	}
 	id, err := s.resolveResumeMemoryID(ctx, base, in)
 	if err != nil {
 		return ResumeBundle{}, err
@@ -477,6 +481,9 @@ func (s *Store) buildResumeBundle(ctx context.Context, base string, in ResumeInp
 	m, err := readMemory(s.db, id)
 	if err != nil {
 		return ResumeBundle{}, err
+	}
+	if !s.allowMemoryInContext(ctx, m) {
+		return ResumeBundle{}, errors.New("未找到可续聊的历史记忆")
 	}
 	if err := s.enrich(&m); err != nil {
 		return ResumeBundle{}, err

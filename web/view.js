@@ -27,6 +27,7 @@ export const initial = () => ({
   channel: '',
   tag: '',
   project: '',
+  space: '',
   sort: 'newest',
   mode: '',
 });
@@ -39,6 +40,7 @@ export const st = {
   aliasSuggestions: [],
   entities: [],
   entityView: false,
+  profileView: false,
   entityShowCandidates: false,
   entityQuery: '',
   activeEntity: '',
@@ -232,8 +234,10 @@ function ensureNavSkeleton(root) {
       )
       .join('') +
     `<button class="nav-item" data-action="library"><span>${ico('BookMarked', 18)}</span><span class="clip">结构化记忆</span><small>0</small></button>` +
+    `<button class="nav-item" data-action="profile"><span>${ico('UserRound', 18)}</span><span class="clip">自我档案</span><small>0</small></button>` +
     `<button class="nav-item" data-action="entities"><span>${ico('Link2', 18)}</span><span class="clip">线索</span><small>0</small></button>` +
     `</div>` +
+    `<div class="group" data-group="spaces"><div class="caption"><span>空间</span><span class="caption-end"></span></div><div class="space-list"></div></div>` +
     `<div class="group" data-group="projects" hidden><div class="caption"><span>项目</span><button data-action="projects" aria-label="项目管理">管理</button></div><div class="project-list"></div></div>` +
     `<div class="group" data-group="sources" hidden><div class="caption"><span>记忆来源</span><span class="caption-end"></span></div><div class="source-list"></div></div>` +
     `<div class="group" data-group="tags" hidden><div class="caption"><span class="caption-title">标签</span><span class="caption-end"></span></div><div class="tag-list"></div></div>`;
@@ -272,16 +276,48 @@ export function drawNav(syncFacets = true) {
         ? f.insights || 0
         : act === 'entities'
           ? f.entities || 0
-          : f[k === 'archive' ? 'archived' : k] || 0;
+          : act === 'profile'
+            ? f.due_decisions || 0
+            : f[k === 'archive' ? 'archived' : k] || 0;
     const small = btn.querySelector('small');
     if (small.textContent !== String(count)) small.textContent = String(count);
     const active =
       act === 'entities'
         ? Boolean(st.entityView)
-        : act === 'page' && !st.entityView && v.view === k && !v.project && !v.tag && !v.source && !v.channel;
+        : act === 'profile'
+          ? Boolean(st.profileView)
+          : act === 'page' && !st.entityView && !st.profileView && v.view === k && !v.project && !v.tag && !v.source && !v.channel && !v.space;
     btn.classList.toggle('active', active);
     if (active) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
+  }
+
+  const spacesGroup = root.querySelector('[data-group="spaces"]');
+  if (spacesGroup) {
+    const sp = f.spaces || {};
+    const spaceItems = [
+      ['work', '工作', sp.work || 0],
+      ['personal', '个人', sp.personal || 0],
+      ['casual', '闲聊', sp.casual || 0],
+      ['vault', '私密', sp.vault || 0],
+      ['unassigned', '待分类', sp.unassigned || 0],
+    ];
+    const spaceList = spacesGroup.querySelector('.space-list');
+    syncChildren(spaceList, spaceItems, (el, [key, label, n]) => {
+      if (!el) {
+        const wrap = document.createElement('div');
+        wrap.innerHTML = `<button class="nav-item" data-action="space" data-key="${esc(key)}"><span class="space-dot space-${esc(key)}"></span><span class="clip">${esc(label)}</span><small>${n}</small></button>`;
+        el = wrap.firstElementChild;
+      } else {
+        const small = el.querySelector('small');
+        if (small.textContent !== String(n)) small.textContent = String(n);
+      }
+      const active = !st.profileView && !st.entityView && v.space === key;
+      el.classList.toggle('active', active);
+      if (active) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+      return el;
+    });
   }
 
   const projectItems = ordered(f.projects);
@@ -578,13 +614,14 @@ export function drawList() {
   drawBatchBar();
   drawArchiveBar();
   const ranking = st.rerank === 'applied' ? ' · 本地重排' : st.rerank ? ' · 已回退' : '';
+  const spaceNames = { work: '工作', personal: '个人', casual: '闲聊', vault: '私密', unassigned: '待分类' };
   $('#choices').innerHTML =
     (f.q ? `<span class="hint">${st.mode === 'hybrid' ? '混合检索' + ranking : '关键词检索'}</span>` : '') +
-    ['project', 'tag', 'channel']
-      .filter((k) => f[k] && (f.q || k === 'channel' || (k === 'tag' && f.project)))
+    ['project', 'tag', 'channel', 'space']
+      .filter((k) => f[k] && (f.q || k === 'channel' || k === 'space' || (k === 'tag' && f.project)))
       .map(
         (k) =>
-          `<button data-action="removefilter" data-key="${k}">${esc(k === 'channel' ? channelName(f[k]) : f[k])} ${ico('X', 13)}</button>`,
+          `<button data-action="removefilter" data-key="${k}">${esc(k === 'channel' ? channelName(f[k]) : k === 'space' ? '空间：' + (spaceNames[f[k]] || f[k]) : f[k])} ${ico('X', 13)}</button>`,
       )
       .join('') +
     selectedSources()
@@ -615,7 +652,7 @@ export function drawList() {
       <span class="meta">${sourceIcon(h.source)} <span class="clip">${esc(h.source)}</span>${h.favorite ? `<span class="gold">${ico('Star', 13)}</span>` : ''}${h.auto_archived ? `<span class="auto-badge" title="${esc(h.retention_reason || '系统自动归档')}">自动归档</span>` : ''}<time title="${esc('原始时间 ' + precise(h.at) + ' · 保存于 ' + precise(h.saved))}">${!f.q && f.sort === 'saved' ? '保存于 ' + shortDate(h.saved) : h.at ? shortDate(h.at) : '时间未知'}</time></span>
       <strong class="clip">${highlight(cleanReferences(h.title, true))}</strong>
       <span class="clip extract">${highlight(cleanReferences(h.preview, true).replace(/\*\*|#{1,6}\s|\s---\s/g, ' '))}</span>
-      <span class="foot"><i class="${colorFor(h.project)}"></i><span class="clip">${esc(h.project)}</span>${matchLabel ? `<small>${matchLabel}</small>` : ephemeralBadge}</span>
+      <span class="foot"><i class="${colorFor(h.project)}"></i><span class="clip">${esc(h.project)}</span>${h.space ? `<small class="space-tag space-${esc(h.space)}">${esc(spaceNames[h.space] || h.space)}</small>` : ''}${matchLabel ? `<small>${matchLabel}</small>` : ephemeralBadge}</span>
     </div>
     ${
       st.batchMode
@@ -708,7 +745,7 @@ export function drawDoc(focus = false) {
  </div>
  <article>
   <h2>${highlight(cleanReferences(m.title, true))}</h2>
-  <div class="facts">${meta}${m.file ? '<span>' + esc(m.file) + '</span>' : ''}${external ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">原始链接 ${ico('ExternalLink', 13)}</a>` : ''}</div>
+  <div class="facts">${meta}<select class="space-picker" data-memory-space="${esc(m.id)}" aria-label="记忆空间" title="切换空间（手动设定后会锁定不被自动覆盖）"><option value="" ${!m.space ? 'selected' : ''}>空间：待分类</option><option value="work" ${m.space === 'work' ? 'selected' : ''}>空间：工作</option><option value="personal" ${m.space === 'personal' ? 'selected' : ''}>空间：个人</option><option value="casual" ${m.space === 'casual' ? 'selected' : ''}>空间：闲聊</option><option value="vault" ${m.space === 'vault' ? 'selected' : ''}>空间：私密</option></select>${m.file ? '<span>' + esc(m.file) + '</span>' : ''}${external ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">原始链接 ${ico('ExternalLink', 13)}</a>` : ''}</div>
   <div class="labels">${m.tags.map((t) => `<button class="tag" data-action="tag" data-key="${esc(t)}"><span>#</span>${esc(t)}</button>`).join('')}<button data-action="edit" class="tag edit-tag" aria-label="编辑标题、项目与标签" title="编辑标题、项目与标签">${ico('Plus', 14)}${m.tags.length ? '' : '添加标签'}</button></div>
   ${provenance(m)}
   ${attachment(m)}

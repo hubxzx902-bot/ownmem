@@ -63,21 +63,21 @@ verblore/
 | 文件 | 职责 |
 | --- | --- |
 | [cmd/verblore/main.go](../cmd/verblore/main.go) | 可执行文件入口，调用 `verblore.Run()` |
-| [server_app.go](../internal/verblore/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-flush-spool`、`-worker-once`/`-worker-backend`/`-worker-model`/`-worker-max`/`-worker-timeout`/`-worker-force`、`-setup`、`-sync`、`-resume`、`-project`、`-sync-new-only`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`、`-healthcheck`、`-repair-times`）、HTTP 路由装配（含 `GET /install.sh`、`GET /install.ps1`、`GET /api/sync/status`、`GET /api/sessions`）、响应 `gzip` 压缩与内嵌静态资源 `ETag` 缓存、安全响应头（Host/Origin/CSP/HSTS/扩展 CORS）与六大后台协程生命周期管理 |
-| [server_settings.go](../internal/verblore/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary 提供方（内容整理支持 `local`/`external`/`worker`/`off`）与多套已保存模型配置（`profiles`，每次仅激活 1 套，按配置独立隔离与遮蔽密钥）校验、`autoConsolidate` / `autoRouteProject` 开关、人民币月度预算预留与缓存感知结算（`spend` 表，支持 Prompt Cache 折扣与 4xx/5xx 退回）、测试连接与手动摘要 |
-| [auth_access.go](../internal/verblore/auth_access.go)、[auth_oauth.go](../internal/verblore/auth_oauth.go)、[auth_grants.go](../internal/verblore/auth_grants.go) | 单账户认领与登录（按客户端 IP 隔离限流 + 全局保护，`-public-url` 下仅信任回环/私网反代透传的 `X-Real-IP`/`X-Forwarded-For`）、会话 Cookie（云端 HTTPS 自动 `Secure`）、OAuth2 发现与授权码兑换、授权持久化与撤销 |
+| [server_app.go](../internal/verblore/server_app.go) | CLI 参数解析（服务、`-public-url`、`-server`、`-hook`、`-flush-spool`、`-worker-once`/`-worker-backend`/`-worker-model`/`-worker-max`/`-worker-timeout`/`-worker-force`、`-setup`、`-sync`、`-resume`、`-project`、`-sync-new-only`、`-mcp-login`、`-mcp-stdio`、`-bind-project`、`-remote`、`-backup`、`-backup-interval`/`-backup-keep`/`-backup-dir`/`-backup-key-file`/`-generate-backup-key`/`-decrypt-backup`/`-out`、`-healthcheck`、`-repair-times`）、HTTP 路由装配（含 `/mobile`、`GET /install.sh`、`GET /install.ps1`、`GET /api/sync/status`、`GET /api/sessions`）、响应 `gzip` 压缩与内嵌静态资源 `ETag` 缓存、安全响应头与七大后台协程（含音频转写 `mediaLoop`）生命周期管理 |
+| [server_settings.go](../internal/verblore/server_settings.go) | 私有配置文件 `settings.json`（`0600`）读写、Embedding / Reranker / Summary（支持 `local`/`external`/`worker`/`cli`/`off`，其中 `cli` 支持服务端同机直接拉起 `codex`/`agy` CLI）/ Transcribe（音频转写：`off`/`local`/`worker`/`external`）与多套已保存模型配置校验、`autoConsolidate` / `autoRouteProject` 开关、人民币月度预算预留与缓存感知结算（`spend` 表） |
+| [auth_access.go](../internal/verblore/auth_access.go)、[auth_oauth.go](../internal/verblore/auth_oauth.go)、[auth_grants.go](../internal/verblore/auth_grants.go)、[auth_scope.go](../internal/verblore/auth_scope.go) | 单账户认领与登录、OAuth2 PKCE 与按空间可见性授权（`work`/`personal`/`casual`/`vault`，默认老授权不含 `vault`）、移动端/快捷指令专用仅写令牌（`WriteOnly`）、请求级 Fail-Closed 空间过滤器（`scopeSQL`）与 `vault`/`no_external` 第三方 API 禁外发硬保护 |
 | [auth_adapter.go](../internal/verblore/auth_adapter.go) | `-mcp-login` 浏览器授权（同时支持本机端口与 `-server https://...`）、凭据保管与目录锁串行续期 |
 
 ### 3.2 存储与多源导入
 | 文件 | 职责 |
 | --- | --- |
-| [store_core.go](../internal/verblore/store_core.go)、[store_cache.go](../internal/verblore/store_cache.go) | SQLite 初始化（WAL + `synchronous=NORMAL` + 32 MiB 页缓存 + 64 MiB mmap）与 `PRAGMA user_version`（v13 含 `memories.preview` 与浏览/同步复合索引）迁移入口、修订号强一致内存读缓存（`readCache`）、查询向量 LRU 缓存（`embedQueryCache`）、基础模型、`saveMemory`、`readMemory`、`edit`、`remove`、`VACUUM INTO` 快照备份 |
-| [store_backup.go](../internal/verblore/store_backup.go) | 内置定时明文 SQLite 滚动备份协程（`backupLoop`）：临时文件 `VACUUM INTO` + 原子重命名、启动补备、保留份数裁剪与健康度状态汇总（`-container` 模式默认 `24h` / 保留 7 份） |
+| [store_core.go](../internal/verblore/store_core.go)、[store_cache.go](../internal/verblore/store_cache.go) | SQLite 初始化（WAL + `synchronous=NORMAL` + 32 MiB 页缓存 + 64 MiB mmap）与 `PRAGMA user_version`（v15 含空间隔离 `space`/`project_spaces`、决策复盘 `decision_reviews` 与音频转写队列 `media_jobs`）迁移入口、按作用域隔离的修订号强一致内存读缓存（`readCache`）、查询向量 LRU 缓存（`embedQueryCache`）、基础模型与快照备份 |
+| [store_backup.go](../internal/verblore/store_backup.go) | 内置定时 SQLite 滚动备份协程（`backupLoop`）：临时文件 `VACUUM INTO` + 可选纯 Go AES-256-GCM 加密（`-backup-key-file` 生成 `.sqlite.enc`，配 `-decrypt-backup` 离线解密）+ 原子重命名与保留份数裁剪 |
 | [store_versions.go](../internal/verblore/store_versions.go) | 同源多版本历史（`versions` 表）、版本查看/切换与跨来源同文合并（`Origins`） |
 | [store_attachments.go](../internal/verblore/store_attachments.go) | Schema v8 迁移（`initV8`）、二进制附件与会话引用文件（`blobs` / `asset_links` / `memory_files`）内容寻址去重、安全预览/下载与孤立回收触发器 |
 | [store_timeline.go](../internal/verblore/store_timeline.go) | 原始时间解析、`time_source` 追踪、`-repair-times` 历史时间补齐（`restored_times` 表） |
 | [store_index.go](../internal/verblore/store_index.go) | 片段切分与 `vectors` 复用键计算 |
-| [ingest_batch.go](../internal/verblore/ingest_batch.go)、[ingest_chatgpt.go](../internal/verblore/ingest_chatgpt.go)、[ingest_providers.go](../internal/verblore/ingest_providers.go)、[ingest_gemini.go](../internal/verblore/ingest_gemini.go)、[ingest_notebook.go](../internal/verblore/ingest_notebook.go)、[ingest_mobile.go](../internal/verblore/ingest_mobile.go)、[ingest_markdown.go](../internal/verblore/ingest_markdown.go)、[ingest_inbox.go](../internal/verblore/ingest_inbox.go)、[ingest_extract.go](../internal/verblore/ingest_extract.go) | ChatGPT / Codex / Gemini / DeepSeek / Antigravity / NotebookLM / Markdown / 手机采集包 / 附件批量导入、自动收件箱扫描（`inboxLoop`）、`/extension.zip` 动态打包与跨平台 PDF/图片文字提取 |
+| [ingest_batch.go](../internal/verblore/ingest_batch.go)、[ingest_chatgpt.go](../internal/verblore/ingest_chatgpt.go)、[ingest_providers.go](../internal/verblore/ingest_providers.go)、[ingest_gemini.go](../internal/verblore/ingest_gemini.go)、[ingest_notebook.go](../internal/verblore/ingest_notebook.go)、[ingest_mobile.go](../internal/verblore/ingest_mobile.go)、[ingest_markdown.go](../internal/verblore/ingest_markdown.go)、[ingest_inbox.go](../internal/verblore/ingest_inbox.go)、[ingest_extract.go](../internal/verblore/ingest_extract.go)、[ingest_transcribe.go](../internal/verblore/ingest_transcribe.go) | 多平台对话与附件批量导入、自动收件箱扫描（`inboxLoop`）、`/extension.zip` 动态打包、移动端快捷采集（`POST /api/capture/quick` + `/mobile` PWA）、外部文档增量同步（`POST /api/sync/document`）以及异步音频转写管线（`mediaLoop` + 本机 Whisper / 远程 Worker 领单 / 外部 Whisper API，硬保护 `vault` 录音不外发外部 API） |
 
 ### 3.3 检索、量化向量缓存、重排与语义召回
 | 文件 | 职责 |
@@ -87,12 +87,12 @@ verblore/
 | [recall_query.go](../internal/verblore/recall_query.go) | 中文短语切分、FTS5 查询构建与关键词规范化 |
 | [recall_search.go](../internal/verblore/recall_search.go) | FTS5 关键词检索 + Int8 内存向量余弦检索 + 按会话去重与 RRF 融合 + 生命周期评分修正（压低已替代/冷层记忆，回温高频访问）+ 原文锚点定位 |
 | [recall_reranker.go](../internal/verblore/recall_reranker.go) | 可选重排客户端：支持 Apple Silicon 本机 `Qwen3-Reranker-0.6B` 与预算受控的外部 `/rerank` API（兼容 SiliconFlow / Jina / Cohere / DashScope），单并发，异常自动回退原排序 |
-| [recall_evidence.go](../internal/verblore/recall_evidence.go) | MCP `memory_search` 证据装配（`manual` / `auto` 分级门槛）、小表 `insights` 语义召回 `semanticInsightMatches`、对比词/属性防误触护栏 `semanticInsightGuard`、`user_reply_link` 与 `<verblore-evidence>` 块生成 |
+| [recall_evidence.go](../internal/verblore/recall_evidence.go)、[recall_decision.go](../internal/verblore/recall_decision.go) | MCP `memory_search` 证据装配（`manual` / `auto` 分级门槛）、小表 `insights` 语义召回与防误触护栏；以及决策视角召回（`buildDecisionBrief` / `POST /api/decision/brief`：零模型毫秒级装配现行原则、历史同类决策及踩坑结果、跨时间立场演变、潜在冲突与反方线索和魔鬼代言人框架提示词） |
 
 ### 3.4 结构化记忆、生命周期与跨端自动化
 | 文件 | 职责 |
 | --- | --- |
-| [knowledge_core.go](../internal/verblore/knowledge_core.go) | 结构化结论（`insights` 表）创建、核对（confirm/reject/lock/unlock）、显式修订、锚点校验、`scope="global"`（偏好/事实/目标）统一校验与 `knowledge_jobs` 队列 |
+| [knowledge_core.go](../internal/verblore/knowledge_core.go)、[knowledge_profile.go](../internal/verblore/knowledge_profile.go) | 结构化结论（`insights` 表，含 `decision`/`preference`/`fact`/`goal`/`principle`/`pattern`）创建、核对、锚点校验；自我档案（`GET /api/profile`、`POST /api/profile/statement`）、决策复盘闭环（`decision_reviews` 与教训升格原则）以及存量记忆 CLI/模型自动空间分类（`POST /api/spaces/classify`、`mode='classify'`） |
 | [knowledge_derive.go](../internal/verblore/knowledge_derive.go) | 后台上下文感知整理协程（`knowledgeLoop`），读取项目与同线索跨项目活跃结论并执行 `ADD / REINFORCE / SUPERSEDE / NOOP`（硬保护 `locked` 与人工确认记录、禁止 `未分类` 跨会话互替、跨项目线索冲突一律挂起为 `candidate`），在同次调用中顺带标注 `scope="global"`、精炼 `handoffs`、输出实体 `mentions` 及 `retention`（`keep`/`ephemeral`）留存判定；实时同步会话默认 5 分钟静默防抖入队，避免多轮对话重复消耗模型 |
 | [knowledge_worker.go](../internal/verblore/knowledge_worker.go)、[agent_worker.go](../internal/verblore/agent_worker.go) | Schema v12 迁移（`initV12`：`knowledge_jobs` 租约列与 `worker_state` 表）、云端受鉴权 Worker 领单/回写/失败释放接口（`POST /api/knowledge/worker/{claim,complete,fail}`）与本机双 CLI 整理执行器（`-worker-once`，统一兼容 `codex exec` 与 `agy -p --output-format json --json-schema`，支持 `auto` 自动探测与跨端限额降级、`VERBLORE_WORKER_SUBPROCESS=1` 防递归熔断与采集哨兵过滤） |
 | [knowledge_entities.go](../internal/verblore/knowledge_entities.go) | Schema v9/v11 迁移（`initV9`、`initV11`）、轻量跨端实体/线索聚合（`entities` / `entity_aliases` / `entity_links` 三表与复合外键级联清理）：支持 `object`/`thread`/`custom` 三类、泛化词屏蔽、2 次独立会话指纹激活、身份优先精确召回、跨端原文时间线、合并/解绑/恢复/屏蔽，以及按项目/全库的 0 Token 规则回填（含新建/激活/别名变更自动回扫）与按项目仅线索模型补抽入队 |
@@ -100,7 +100,7 @@ verblore/
 | [knowledge_lifecycle.go](../internal/verblore/knowledge_lifecycle.go) | Schema v6/v10 迁移（`initV6`、`initV10`）、6 小时定时维护协程（`lifecycleLoop`：`compact` 冷静期自动归档一次性低价值对话、冷热分层、重复合并、过时目标标记、项目简报刷新）、访问统计、记忆健康度指标（`memoryHealth`）与 `insight_events` 一键回滚 |
 | [knowledge_projects.go](../internal/verblore/knowledge_projects.go)、[knowledge_project_match.go](../internal/verblore/knowledge_project_match.go)、[knowledge_workspace.go](../internal/verblore/knowledge_workspace.go) | 工作区绑定（支持本地符号链接核验与云端远端路径规范化）、别名项目家族联动与写入归一、未分类自动识别归类（提及/语义高置信）、跨端 `scope="global"` 通用偏好/事实/目标共享、默认启用的 `autoRouteProject` 跨项目软路由（高置信命中标注 `[项目名]`）、项目概览聚合与近期交接（`recent_handoffs`）及项目 L0 简报（`project_briefs`） |
 | [knowledge_discussions.go](../internal/verblore/knowledge_discussions.go)、[knowledge_library.go](../internal/verblore/knowledge_library.go) | 项目「相关讨论」分组聚类、侧栏筛选维度与永久删除前「保留通用经验」事务 |
-| [agent_mcp.go](../internal/verblore/agent_mcp.go)、[agent_sessions.go](../internal/verblore/agent_sessions.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径），暴露 `memory_sessions`（零门槛跨设备会话云盘目录）、`memory_overview`、`memory_search`、`memory_get`、`memory_resume`、`memory_save`，以及 `GET /api/sync/status` 多设备同步状态与 `GET /api/sessions` 会话盘接口 |
+| [agent_mcp.go](../internal/verblore/agent_mcp.go)、[agent_sessions.go](../internal/verblore/agent_sessions.go) | Streamable HTTP MCP 服务端（`/mcp` 及各客户端路径，全部工具受 Grant 空间作用域强制裁剪），暴露 `memory_sessions`、`memory_overview`、`memory_search`、`memory_get`、`memory_resume`、`memory_profile`、`memory_decision_brief`、`memory_review_decision`、`memory_save`，以及 `GET /api/sync/status` 与 `GET /api/sessions` |
 | [agent_resume.go](../internal/verblore/agent_resume.go) | `verblore -resume <id\|latest>` 跨端续聊启动器：通过 `POST /api/resume` 拉取上下文，支持直接拉起交互式 Codex 会话、在 Antigravity 内调用 `ConversationService/CreateConversation` 自动建新会话（外部终端自动回退剪贴板）或 `-resume-print` 输出 |
 | [agent_hooks.go](../internal/verblore/agent_hooks.go)、[agent_client.go](../internal/verblore/agent_client.go) | `-hook codex|antigravity` 与 `-mcp-stdio` 转发器（支持 `-server` 指向云端 HTTPS，含项目级与全局远程召回/Stop 异步队列直推）、`SessionStart` 与 `PrePrompt` 语义 Hook 召回（远程超时 1800ms，fail-open）、Stop 指针落盘与脱离父进程的短命 `-flush-spool` 推送 |
 | [agent_collector.go](../internal/verblore/agent_collector.go) | 本机后台队列消费协程（`automationLoop`），读取并清洗 Codex / Antigravity 会话、计划文档与消息中引用的本地文件（白名单校验 + 密钥过滤） |
@@ -110,13 +110,16 @@ verblore/
 
 ---
 
-## 4. 数据库模型（`PRAGMA user_version = 13`）
+## 4. 数据库模型（`PRAGMA user_version = 15`）
 
 所有升级均为幂等向前迁移，打开更高版本数据库时拒绝降级运行。
 
 | 表名 | 作用 |
 | --- | --- |
-| `memories` | 原始消息体 `body`（未加密 UTF-8 JSON）、元数据、反范式首段预览 `preview`、摘要 `digest`、修订戳 `revision`、冷热分层 `tier`（`hot`/`cold`）、留存判定（`retention`/`retention_reason`/`retention_at`/`auto_archived`）、线索模型扫描水位（`entities_digest`）与访问统计（`access_count`/`last_accessed_at`） |
+| `memories` | 原始消息体 `body`（未加密 UTF-8 JSON）、元数据、空间归属 `space`（`''`/`work`/`personal`/`casual`/`vault`）与 `space_locked`、反范式首段预览 `preview`、摘要 `digest`、修订戳 `revision`、冷热分层 `tier`、留存判定、线索模型扫描水位与访问统计 |
+| `project_spaces` | 按项目配置的默认可见空间与 `no_external` 第三方 API 禁外发覆盖开关 |
+| `decision_reviews` | 与 `insights(id)` 1:1 级联关联的决策复盘表：记录当时假设 `assumptions`、预期结果、复盘日期、结果状态（`pending`/`validated`/`mixed`/`regretted`/`abandoned`）、实际结果、教训与升格原则关联 |
+| `media_jobs` | 音频异步转写租约队列（关联 `memories` 与 `blobs`）：支持本机 Whisper、远程 Worker 领单（含 `vault` 录音）与受控外部转写 API |
 | `parts` + `terms` (FTS5) | 消息切分片段、向量键与 `unicode61` 全文索引；删除 `parts` 时由 `drop_terms` 触发器同步清理 FTS |
 | `vectors` | 按 `(key, model)` 缓存的片段与结构化结论向量复用表，查询时加载进 Int8 量化内存缓存 |
 | `versions` | 同一稳定 ID 历史版本与冲突副本 |
@@ -177,8 +180,8 @@ Web /api/memories 或 MCP memory_search(mode=manual)
 - Chrome 扩展固定 ID（`afjolnojhgibafgadcmdmiikfepcdcdf`）仅放行 `/api/clip`、`/api/clip/search` 与 `/api/clip/handoffs` 的 CORS 预检与 POST，且仍须携带有效 Bearer 凭据。
 
 ### 接口分组
-- **认证与授权**：`GET /api/auth/status`、`POST /api/auth/{register,login,logout}`、`GET /.well-known/oauth-{protected-resource,authorization-server}`、`POST /oauth/{register,token}`、`GET/POST /api/auth/authorize`、`GET /api/auth/grants`、`DELETE /api/auth/grants/{id}`；另有仅限本机直连回环的容器健康检查端点 `GET /healthz`
-- **记忆与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`POST /api/memories/batch`、`POST /api/memories/purge-auto-archived`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/clip`、`POST /api/clip/search`、`POST /api/clip/handoffs`、`GET /api/attachments/{id}`、`GET /api/files/{id}`、`GET /api/status`
-- **知识、审计与生命周期**：`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/alias-suggestions/accept`、`POST /api/projects/{preview,delete}`、`GET/POST /api/entities`、`POST /api/entities/backfill`、`GET /api/entities/{id}`、`POST /api/entities/{id}/{confirm,aliases,merge,block,unlink,restore}`、`GET /api/handoffs/recent`、`POST /api/handoffs/{id}/dismiss`、`GET/POST /api/memories/{id}/resume`、`POST /api/resume`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`POST /api/knowledge/worker/{claim,complete,fail}`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
+- **认证与授权**：`GET /api/auth/status`、`POST /api/auth/{register,login,logout}`、`GET /.well-known/oauth-{protected-resource,authorization-server}`、`POST /oauth/{register,token}`、`GET/POST /api/auth/authorize`、`GET /api/auth/grants`、`POST /api/auth/grants/write-only`、`PATCH/DELETE /api/auth/grants/{id}`；另有仅限本机直连回环的容器健康检查端点 `GET /healthz`
+- **记忆、快捷采集与检索**：`GET/POST /api/memories`、`GET/PATCH/DELETE /api/memories/{id}`、`POST /api/memories/batch`、`POST /api/memories/purge-auto-archived`、`GET /api/memories/{id}/versions/{hash}`、`POST /api/memories/{id}/versions/{hash}/use`、`POST /api/import`、`POST /api/transcripts`、`POST /api/capture/quick`、`POST /api/sync/document`、`POST /api/clip`、`POST /api/clip/search`、`POST /api/clip/handoffs`、`GET /api/attachments/{id}`、`GET /api/files/{id}`、`GET /api/status`
+- **知识、自我档案、决策复盘与生命周期**：`GET /api/profile`、`POST /api/profile/statement`、`GET /api/decisions`、`POST /api/decisions/{id}/review`、`POST /api/decision/brief`、`GET /api/spaces`、`PUT /api/projects/space`、`POST /api/spaces/classify`、`GET /api/filters`、`GET /api/projects`、`GET /api/projects/overview`、`GET /api/projects/discussions`、`POST /api/projects/alias-suggestions/accept`、`POST /api/projects/{preview,delete}`、`GET/POST /api/entities`、`POST /api/entities/backfill`、`GET /api/entities/{id}`、`POST /api/entities/{id}/{confirm,aliases,merge,block,unlink,restore}`、`GET /api/handoffs/recent`、`POST /api/handoffs/{id}/dismiss`、`GET/POST /api/memories/{id}/resume`、`POST /api/resume`、`GET /api/insights`、`GET /api/insights/events`、`POST /api/insights/events/{id}/revert`、`POST /api/memories/{id}/insights`、`POST /api/insights/{id}/{review,revision}`、`POST /api/memories/{id}/extract`、`POST /api/knowledge/worker/{claim,complete,fail}`、`POST /api/media/worker/{claim,complete,fail}`、`GET /api/media/worker/blob/{hash}`、`GET /api/health/memory`、`POST /api/maintenance/compact`、`POST /api/maintenance/extract`
 - **自动化、同步与设置**：`GET /api/overview`、`POST /api/recall`、`POST /api/hooks/context`、`POST /api/sync/session`、`GET/PUT /api/automation`、`POST /api/bindings`、`GET/PUT /api/settings`、`POST /api/settings/test`、`POST/DELETE /api/memories/{id}/summary`
 - **MCP 端点**：`POST /mcp` 及 `/mcp/{codex,claude,gemini,antigravity,deepseek,chatgpt,notebooklm,other}`

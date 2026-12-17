@@ -56,13 +56,13 @@ const maxQueryRunes = 512
 const maxQueryTerms = 128
 
 type Filter struct {
-	Strict                              bool
-	NoRerank                            bool
-	Channel                             string
-	WithInsights                        bool
-	Q, Project, Tag, Source, View, Sort string
-	Limit, Offset                       int
-	Lexical                             bool
+	Strict                                     bool
+	NoRerank                                   bool
+	Channel                                    string
+	WithInsights                               bool
+	Q, Project, Tag, Source, View, Sort, Space string
+	Limit, Offset                              int
+	Lexical                                    bool
 }
 type Hit struct {
 	MessageAt  string `json:"message_at,omitempty"`
@@ -116,6 +116,12 @@ func (f Filter) where() (string, []any) {
 		cond += " AND EXISTS(SELECT 1 FROM json_each(m.tags) WHERE value=?)"
 		args = append(args, f.Tag)
 	}
+	if strings.TrimSpace(f.Space) != "" {
+		if sp, ok := normalizeSpace(f.Space); ok {
+			cond += " AND " + effectiveSpaceExpr + "=?"
+			args = append(args, sp)
+		}
+	}
 	return cond, args
 }
 
@@ -152,10 +158,11 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 	f.Limit = min(f.Limit, 100)
 	f.Offset = max(0, f.Offset)
 	cacheable := f.Q == "" || (f.Lexical && (s.cfg.active.Load() == nil || s.cfg.active.Load().ranker == nil))
+	sc := authScopeFromContext(ctx)
 	searchCacheKey := ""
 	if cacheable {
 		if rawKey, err := json.Marshal(f); err == nil {
-			searchCacheKey = "search:" + string(rawKey)
+			searchCacheKey = "search:" + sc.cacheKey() + ":" + string(rawKey)
 			if cached, ok := s.readCacheGet(searchCacheKey); ok {
 				if res, ok2 := cached.(Results); ok2 {
 					return res, nil
@@ -164,6 +171,10 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 		}
 	}
 	cond, args := f.where()
+	if scCond, scArgs := scopeSQL(ctx); scCond != "" {
+		cond += scCond
+		args = append(args, scArgs...)
+	}
 	order := "(at='') ASC,julianday(at) DESC,saved DESC,id"
 	if f.Sort == "oldest" {
 		order = "(at='') ASC,julianday(at) ASC,saved DESC,id"
@@ -593,7 +604,19 @@ func (s *Store) search(ctx context.Context, f Filter) (Results, error) {
 	}
 	if window > 0 {
 		candidates := result.Hits[:window]
-		docs := rerankDocuments(ctx, tx, candidates)
+		skipExternalRerank := false
+		if cfg.ranker.external != nil {
+			for _, h := range candidates {
+				if !allowExternalAPIForMemoryOn(tx, h.ID) {
+					skipExternalRerank = true
+					break
+				}
+			}
+		}
+		var docs []string
+		if !skipExternalRerank {
+			docs = rerankDocuments(ctx, tx, candidates)
+		}
 		// Release SQLite's only connection before either loopback request.
 		if err := tx.Commit(); err != nil {
 			return result, err
@@ -662,6 +685,9 @@ type Facets struct {
 	Archived        int            `json:"archived"`
 	AutoArchived    int            `json:"auto_archived"`
 	Entities        int            `json:"entities"`
+	Spaces          SpaceStats     `json:"spaces"`
+	DueDecisions    int            `json:"due_decisions"`
+	Media           MediaJobStatus `json:"media"`
 	Model           string         `json:"model"`
 	Parts           int            `json:"parts"`
 	Ready           int            `json:"ready"`
@@ -695,6 +721,10 @@ func (s *Store) facets() (Facets, error) {
  LEFT JOIN entity_links l ON l.entity=e.id AND l.state='linked'
  LEFT JOIN memories m ON m.id=l.memory AND m.archived=0
  WHERE e.state='active' AND (m.id IS NOT NULL OR e.kind='custom')`).Scan(&f.Entities)
+	f.Spaces = s.spaceStats(context.Background())
+	_ = s.db.QueryRow(`SELECT count(*) FROM decision_reviews dr JOIN insights i ON i.id=dr.insight_id JOIN memories m ON m.id=i.memory
+ WHERE m.archived=0 AND i.valid=1 AND i.status IN ('confirmed','inferred') AND dr.outcome_status='pending' AND dr.review_at<>'' AND dr.review_at<=date('now')`).Scan(&f.DueDecisions)
+	f.Media = s.mediaStatus(context.Background())
 	for col, dst := range map[string]map[string]int{"project": f.Projects, "source": f.Sources, "j.value": f.Tags} {
 		table := "memories"
 		if col == "j.value" {

@@ -8,10 +8,16 @@ async function decide(decision) {
   allow.disabled = deny.disabled = true;
   error.textContent = '';
   try {
+    const allowed_spaces = [...document.querySelectorAll('input[name="space"]:checked')].map((el) => el.value);
     const response = await fetch('/api/auth/authorize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: form.dataset.id, name: document.querySelector('#name').value, decision }),
+      body: JSON.stringify({
+        id: form.dataset.id,
+        name: document.querySelector('#name').value,
+        decision,
+        allowed_spaces,
+      }),
       redirect: 'error',
     });
     const result = await response.json();

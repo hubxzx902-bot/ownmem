@@ -2,6 +2,7 @@ import { tagPicker, projects, selectedSources } from './library.js';
 import { createInsight, reviewFact, reviseFact, library } from './knowledge.js';
 import { drawOverview, copyOverview } from './overview.js';
 import { loadEntities, handleEntityAction } from './entities.js';
+import { openProfileView } from './profile.js';
 import {
   $,
   api,
@@ -132,6 +133,9 @@ async function toggleFavoriteById(id) {
 }
 function hashTarget() {
   const parts = location.hash.slice(1).split('/');
+  if (parts[0] === 'profile') {
+    return { profile: true, tab: parts[1] || '' };
+  }
   if (parts[0] === 'entity' && parts[1]) {
     try {
       return { entity: decodeURIComponent(parts[1]) };
@@ -352,6 +356,8 @@ function toggleNav(open) {
 }
 async function browse(filter = {}, multiple = false, tab = 'current') {
   st.entityView = false;
+  st.profileView = false;
+  document.body.classList.remove('profile-mode', 'entity-mode');
   st.batchMode = false;
   st.selectedIds.clear();
   closeEntryMenu();
@@ -567,8 +573,19 @@ async function perform(btn) {
     case 'entities':
       toggleNav(false);
       st.entityView = true;
+      st.profileView = false;
+      document.body.classList.remove('profile-mode');
       drawNav(false);
       return loadEntities();
+    case 'profile':
+      toggleNav(false);
+      st.entityView = false;
+      st.profileView = true;
+      drawNav(false);
+      history.replaceState({}, '', '#profile');
+      return openProfileView();
+    case 'space':
+      return browse({ ...st.filter, space: st.filter.space === key ? '' : key, view: 'all' });
     case 'entity-open':
     case 'entity-toggle-candidates':
     case 'entity-copy':
@@ -717,6 +734,24 @@ document.addEventListener('click', (ev) => {
     }
     perform(btn).catch((e) => notify(e.message));
   }
+});
+document.addEventListener('change', (ev) => {
+  const picker = ev.target.closest?.('.space-picker[data-memory-space]');
+  if (!picker) return;
+  const memId = picker.dataset.memorySpace;
+  const nextSpace = picker.value;
+  api('memories/' + encodeURIComponent(memId), 'PATCH', { space: nextSpace, space_locked: Boolean(nextSpace) })
+    .then(async () => {
+      if (st.doc?.id === memId) {
+        st.doc.space = nextSpace;
+        st.doc.space_locked = Boolean(nextSpace);
+      }
+      st.hits.filter((h) => h.id === memId).forEach((h) => (h.space = nextSpace));
+      await refresh();
+      drawList();
+      notify(nextSpace ? '已更新空间并锁定（后台分类不会覆盖）' : '已重置为待分类');
+    })
+    .catch((e) => notify(e.message));
 });
 $('#entries').addEventListener('scroll', closeEntryMenu, { passive: true });
 window.addEventListener('resize', closeEntryMenu);
@@ -894,19 +929,33 @@ document.addEventListener('keydown', (ev) => {
 });
 window.addEventListener('popstate', () => {
   const t = hashTarget();
-  if (t.entity) {
+  if (t.profile) {
+    st.profileView = true;
+    st.entityView = false;
+    drawNav(false);
+    openProfileView(t.tab).catch((e) => notify(e.message));
+  } else if (t.entity) {
     st.entityView = true;
+    st.profileView = false;
     drawNav(false);
     loadEntities(t.entity).catch((e) => notify(e.message));
   } else if (t.project) browse({ project: t.project }, false, t.tab);
-  else if (t.id) openDoc(t.id, t.seq, t.focus, true, t.offset);
+  else if (t.id) {
+    st.profileView = false;
+    document.body.classList.remove('profile-mode');
+    openDoc(t.id, t.seq, t.focus, true, t.offset);
+  }
   else clearLocation();
 });
 async function start() {
   try {
     await refresh();
     const t = hashTarget();
-    if (t.entity) {
+    if (t.profile) {
+      st.profileView = true;
+      drawNav(false);
+      await openProfileView(t.tab);
+    } else if (t.entity) {
       st.entityView = true;
       drawNav(false);
       await loadEntities(t.entity);

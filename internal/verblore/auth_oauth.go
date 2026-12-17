@@ -60,6 +60,7 @@ type registeredClient struct {
 type consentRequest struct {
 	ClientID, Name, Redirect, Resource, Scope string
 	Challenge, State, Session, Account        string
+	AllowedSpaces                             []string
 	Expires                                   time.Time
 }
 
@@ -139,6 +140,46 @@ func (a *accessControl) serveAuthorization(w http.ResponseWriter, r *http.Reques
 			a.oauth.decide(w, r, origin, digest(c.Value))
 		case path == "/api/auth/grants" && read:
 			respond(w, a.oauth.list(), nil)
+		case path == "/api/auth/grants/write-only" && r.Method == http.MethodPost:
+			var in struct {
+				Name          string   `json:"name"`
+				AllowedSpaces []string `json:"allowed_spaces"`
+			}
+			if err := decode(w, r, &in); err != nil {
+				authError(w, 400, err.Error())
+				return true
+			}
+			a.mu.Lock()
+			owner := a.owner
+			a.mu.Unlock()
+			if owner == nil {
+				authError(w, 401, "请先创建账户")
+				return true
+			}
+			g, token, err := a.oauth.createWriteOnly(origin, digest(string(owner.Salt)), in.Name, in.AllowedSpaces)
+			if err != nil {
+				authError(w, 400, err.Error())
+				return true
+			}
+			respond(w, map[string]any{"grant": g, "token": token}, nil)
+		case r.Method == http.MethodPatch && strings.HasPrefix(path, "/api/auth/grants/"):
+			var in struct {
+				Name            *string   `json:"name"`
+				AllowedSpaces   *[]string `json:"allowed_spaces"`
+				AllowedProjects *[]string `json:"allowed_projects"`
+			}
+			if err := decode(w, r, &in); err != nil {
+				authError(w, 400, err.Error())
+				return true
+			}
+			g, err := a.oauth.update(strings.TrimPrefix(path, "/api/auth/grants/"), in.Name, in.AllowedSpaces, in.AllowedProjects)
+			if err == os.ErrNotExist {
+				authError(w, 404, "授权已失效或已撤销")
+			} else if err != nil {
+				authError(w, 400, err.Error())
+			} else {
+				respond(w, g, nil)
+			}
 		case r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/auth/grants/"):
 			err := a.oauth.revoke(strings.TrimPrefix(path, "/api/auth/grants/"))
 			if err == os.ErrNotExist {
@@ -351,9 +392,10 @@ func (a *mcpAuthorization) authorize(w http.ResponseWriter, r *http.Request, ori
 
 func (a *mcpAuthorization) decide(w http.ResponseWriter, r *http.Request, origin, session string) {
 	var in struct {
-		ID       string `json:"id"`
-		Decision string `json:"decision"`
-		Name     string `json:"name"`
+		ID            string   `json:"id"`
+		Decision      string   `json:"decision"`
+		Name          string   `json:"name"`
+		AllowedSpaces []string `json:"allowed_spaces"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2048)
 	if decode(w, r, &in) != nil || (in.Decision != "allow" && in.Decision != "deny") {
@@ -364,6 +406,15 @@ func (a *mcpAuthorization) decide(w http.ResponseWriter, r *http.Request, origin
 	if in.Decision == "allow" && !validClientName(name) {
 		authError(w, 400, "设备名称应为 1 至 64 个字符")
 		return
+	}
+	spaces := append([]string(nil), defaultGrantSpaces...)
+	if in.Decision == "allow" && len(in.AllowedSpaces) > 0 {
+		norm, err := normalizeSpaceList(in.AllowedSpaces)
+		if err != nil || len(norm) == 0 {
+			authError(w, 400, "请至少选择一个有效的可见空间")
+			return
+		}
+		spaces = norm
 	}
 	a.mu.Lock()
 	a.prune(time.Now())
@@ -377,7 +428,7 @@ func (a *mcpAuthorization) decide(w http.ResponseWriter, r *http.Request, origin
 	query := url.Values{"state": {p.State}, "iss": {origin}}
 	if in.Decision == "allow" && len(a.codes) < 64 {
 		code := "sk-verblore-code-" + randomID(32)
-		p.Name, p.Session, p.Expires = name, "", time.Now().Add(time.Minute)
+		p.Name, p.Session, p.AllowedSpaces, p.Expires = name, "", spaces, time.Now().Add(time.Minute)
 		a.codes[digest(code)] = p
 		query.Set("code", code)
 	} else {
@@ -435,8 +486,12 @@ func (a *mcpAuthorization) exchange(v url.Values, origin string) (oauthTokens, s
 		if len(next) >= maxGrants {
 			return oauthTokens{}, "server_error"
 		}
+		spaces := p.AllowedSpaces
+		if len(spaces) == 0 {
+			spaces = append([]string(nil), defaultGrantSpaces...)
+		}
 		g := mcpGrant{
-			grantView: grantView{ID: randomID(16), Name: p.Name, Resource: resource, Scope: p.Scope, Created: now.Unix()},
+			grantView: grantView{ID: randomID(16), Name: p.Name, Resource: resource, Scope: p.Scope, AllowedSpaces: spaces, Created: now.Unix()},
 			ClientID:  clientID, Account: p.Account,
 		}
 		tokens = g.rotate(now)

@@ -174,14 +174,14 @@ func normalizedTopic(topic string) string {
 func checkInsight(in *InsightInput, m Memory) error {
 	in.Topic = strings.TrimSpace(in.Topic)
 	in.Statement = strings.TrimSpace(in.Statement)
-	if !slices.Contains([]string{"decision", "preference", "fact", "event", "knowledge", "goal"}, in.Type) {
+	if !slices.Contains([]string{"decision", "preference", "fact", "event", "knowledge", "goal", "principle", "pattern"}, in.Type) {
 		return errors.New("未知的记忆类型")
 	}
 	if in.Scope == "" {
 		in.Scope = "project"
 	}
-	if in.Scope != "project" && (in.Scope != "global" || !slices.Contains([]string{"preference", "fact", "goal"}, in.Type)) {
-		return errors.New("只有明确的个人偏好、事实或目标可以跨项目使用")
+	if in.Scope != "project" && (in.Scope != "global" || !slices.Contains([]string{"preference", "fact", "goal", "principle", "pattern"}, in.Type)) {
+		return errors.New("只有明确的个人偏好、事实、目标、原则或行为模式可以跨项目使用")
 	}
 	if in.Status == "" {
 		in.Status = "candidate"
@@ -256,7 +256,7 @@ func putInsight(tx *sql.Tx, m Memory, in InsightInput, origin string) (string, e
 
 // Replacing a decision must name its predecessor, not just a similar title.
 func settleTopic(tx *sql.Tx, project, id string, in *InsightInput, origin string) error {
-	if in.Type != "decision" && in.Type != "preference" && in.Type != "goal" && in.Supersedes == "" {
+	if in.Type != "decision" && in.Type != "preference" && in.Type != "goal" && in.Type != "principle" && in.Type != "pattern" && in.Supersedes == "" {
 		return nil
 	}
 	others, err := insights(tx, `i.id<>? AND i.kind=? AND i.scope=? AND (m.project=? OR i.scope='global') AND i.status='confirmed'`, id, in.Type, in.Scope, project)

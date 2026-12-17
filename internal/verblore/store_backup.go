@@ -2,8 +2,16 @@ package verblore
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -19,17 +27,23 @@ const (
 	defaultBackupInterval = 24 * time.Hour
 	backupFilePrefix      = "verblore-"
 	backupFileSuffix      = ".sqlite"
+	backupEncSuffix       = ".sqlite.enc"
 	backupTempPrefix      = ".verblore-backup-"
+	backupEncMagic        = "VLBE1"
+	backupEncChunkSize    = 64 << 10
+	backupPBKDF2Iter      = 200_000
 )
 
 type BackupConfig struct {
 	Dir      string
 	Interval time.Duration
 	Keep     int
+	KeyFile  string
 }
 
 type BackupStatus struct {
 	Enabled       bool   `json:"backup_enabled"`
+	Encrypted     bool   `json:"backup_encrypted,omitempty"`
 	IntervalHours int    `json:"backup_interval_hours,omitempty"`
 	Keep          int    `json:"backup_keep,omitempty"`
 	Count         int    `json:"backup_count"`
@@ -72,7 +86,203 @@ func (s *Store) normalizeBackupConfig(cfg BackupConfig) (BackupConfig, error) {
 		return BackupConfig{}, errors.New("备份目录必须是独立的子目录")
 	}
 	cfg.Dir = abs
+	if strings.TrimSpace(cfg.KeyFile) != "" {
+		kf, err := filepath.Abs(strings.TrimSpace(cfg.KeyFile))
+		if err != nil {
+			return BackupConfig{}, errors.New("无效的备份密钥文件路径")
+		}
+		if _, err := readBackupPassphrase(kf); err != nil {
+			return BackupConfig{}, err
+		}
+		cfg.KeyFile = kf
+	}
 	return cfg, nil
+}
+
+func readBackupPassphrase(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("无法读取备份密钥文件：%w", err)
+	}
+	if !info.Mode().IsRegular() || hasInsecureUnixPerm(info.Mode()) || info.Size() == 0 || info.Size() > 4096 {
+		return "", errors.New("备份密钥文件必须是仅本人可读的非空普通文件（权限 0600）")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	pass := strings.TrimSpace(string(raw))
+	if len(pass) < 16 {
+		return "", errors.New("备份密钥内容至少需要 16 个字符")
+	}
+	return pass, nil
+}
+
+func generateBackupKeyFile(path string) error {
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		return errors.New("目标密钥文件已存在，拒绝覆盖")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	key := base64.RawURLEncoding.EncodeToString(randomSecret(32)) + "\n"
+	return os.WriteFile(path, []byte(key), 0600)
+}
+
+func encryptBackupFile(srcPath, dstPath, keyFile string) error {
+	pass, err := readBackupPassphrase(keyFile)
+	if err != nil {
+		return err
+	}
+	salt := make([]byte, 16)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		return err
+	}
+	key, err := pbkdf2.Key(sha256.New, pass, salt, backupPBKDF2Iter, 32)
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		dst.Close()
+		if err != nil {
+			_ = os.Remove(dstPath)
+		}
+	}()
+	if _, err = dst.Write([]byte(backupEncMagic)); err != nil {
+		return err
+	}
+	if _, err = dst.Write(salt); err != nil {
+		return err
+	}
+	buf := make([]byte, backupEncChunkSize)
+	var lenBuf [4]byte
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			nonce := make([]byte, gcm.NonceSize())
+			if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
+				return err
+			}
+			sealed := gcm.Seal(nil, nonce, buf[:n], nil)
+			binary.BigEndian.PutUint32(lenBuf[:], uint32(len(sealed)))
+			if _, err = dst.Write(nonce); err != nil {
+				return err
+			}
+			if _, err = dst.Write(lenBuf[:]); err != nil {
+				return err
+			}
+			if _, err = dst.Write(sealed); err != nil {
+				return err
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			err = rerr
+			return err
+		}
+	}
+	err = dst.Sync()
+	return err
+}
+
+func decryptBackupFile(srcPath, dstPath, keyFile string) error {
+	if _, err := os.Stat(dstPath); !os.IsNotExist(err) {
+		return errors.New("输出文件已存在，拒绝覆盖")
+	}
+	pass, err := readBackupPassphrase(keyFile)
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	magic := make([]byte, len(backupEncMagic))
+	if _, err := io.ReadFull(src, magic); err != nil || string(magic) != backupEncMagic {
+		return errors.New("备份文件格式无效或不是加密备份")
+	}
+	salt := make([]byte, 16)
+	if _, err := io.ReadFull(src, salt); err != nil {
+		return errors.New("备份文件头损坏")
+	}
+	key, err := pbkdf2.Key(sha256.New, pass, salt, backupPBKDF2Iter, 32)
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		dst.Close()
+		if err != nil {
+			_ = os.Remove(dstPath)
+		}
+	}()
+	nonce := make([]byte, gcm.NonceSize())
+	var lenBuf [4]byte
+	for {
+		_, rerr := io.ReadFull(src, nonce)
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			err = errors.New("加密备份数据不完整")
+			return err
+		}
+		if _, err = io.ReadFull(src, lenBuf[:]); err != nil {
+			err = errors.New("加密备份块长度损坏")
+			return err
+		}
+		clen := binary.BigEndian.Uint32(lenBuf[:])
+		if clen == 0 || clen > backupEncChunkSize+1024 {
+			err = errors.New("加密备份块大小异常")
+			return err
+		}
+		ct := make([]byte, clen)
+		if _, err = io.ReadFull(src, ct); err != nil {
+			err = errors.New("加密备份密文截断")
+			return err
+		}
+		plain, oerr := gcm.Open(nil, nonce, ct, nil)
+		if oerr != nil {
+			err = errors.New("备份解密失败：密钥不匹配或文件已被篡改")
+			return err
+		}
+		if _, err = dst.Write(plain); err != nil {
+			return err
+		}
+	}
+	err = dst.Sync()
+	return err
 }
 
 func ensureBackupDir(dir string) error {
@@ -105,7 +315,7 @@ func listBackupEntries(dir string) ([]backupEntry, error) {
 	var out []backupEntry
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, backupFilePrefix) || !strings.HasSuffix(name, backupFileSuffix) {
+		if entry.IsDir() || !strings.HasPrefix(name, backupFilePrefix) || (!strings.HasSuffix(name, backupFileSuffix) && !strings.HasSuffix(name, backupEncSuffix)) {
 			continue
 		}
 		full := filepath.Join(dir, name)
@@ -176,15 +386,29 @@ func (s *Store) runScheduledBackup(ctx context.Context, cfg BackupConfig) (strin
 		return "", err
 	}
 	stampName := now.Format("20060102-150405")
-	finalPath := filepath.Join(cfg.Dir, backupFilePrefix+stampName+backupFileSuffix)
+	suffixExt := backupFileSuffix
+	publishPath := tmpPath
+	if cfg.KeyFile != "" {
+		suffixExt = backupEncSuffix
+		encTmp := tmpPath + ".enc"
+		if err := encryptBackupFile(tmpPath, encTmp, cfg.KeyFile); err != nil {
+			_ = os.Remove(tmpPath)
+			_ = os.Remove(encTmp)
+			s.recordBackupError(err)
+			return "", err
+		}
+		_ = os.Remove(tmpPath)
+		publishPath = encTmp
+	}
+	finalPath := filepath.Join(cfg.Dir, backupFilePrefix+stampName+suffixExt)
 	for suffix := 1; ; suffix++ {
 		if _, statErr := os.Lstat(finalPath); os.IsNotExist(statErr) {
 			break
 		}
-		finalPath = filepath.Join(cfg.Dir, fmt.Sprintf("%s%s-%d%s", backupFilePrefix, stampName, suffix, backupFileSuffix))
+		finalPath = filepath.Join(cfg.Dir, fmt.Sprintf("%s%s-%d%s", backupFilePrefix, stampName, suffix, suffixExt))
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := os.Rename(publishPath, finalPath); err != nil {
+		_ = os.Remove(publishPath)
 		s.recordBackupError(err)
 		return "", err
 	}
@@ -241,6 +465,7 @@ func (s *Store) backupStatus() BackupStatus {
 		return out
 	}
 	out.Enabled = true
+	out.Encrypted = cfg.KeyFile != ""
 	out.IntervalHours = max(1, int(cfg.Interval/time.Hour))
 	out.Keep = cfg.Keep
 	out.LastError = lastErr

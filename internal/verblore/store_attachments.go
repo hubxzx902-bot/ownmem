@@ -398,6 +398,12 @@ func (b *batch) attachment(name string, r io.ReaderAt, size int64, source string
 		}
 	}
 	_, err = b.tx.Exec("INSERT OR IGNORE INTO asset_links VALUES(?,?,?,?,?)", m.ID, hash, name, typ, blobKey)
+	if err == nil && strings.HasPrefix(typ, "audio/") {
+		jobID := "mj_" + digest(m.ID+"\x00"+blobKey)[:24]
+		now := stamp()
+		_, _ = b.tx.Exec(`INSERT OR IGNORE INTO media_jobs(id,memory,blob_hash,mime,status,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)`,
+			jobID, m.ID, blobKey, typ, now, now)
+	}
 	return err
 }
 func (s *Store) enrich(m *Memory) error {
