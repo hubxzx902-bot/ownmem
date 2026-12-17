@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -55,8 +56,17 @@ type SpoolEvent struct {
 
 var safeSession = regexp.MustCompile(`^[a-zA-Z0-9_-]{6,160}$`)
 
+func sameLocalPath(a, b string) bool {
+	na := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(a), "\\", "/"), "/")
+	nb := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(b), "\\", "/"), "/")
+	if runtime.GOOS == "windows" || (isWindowsDrivePath(na) && isWindowsDrivePath(nb)) {
+		return strings.EqualFold(na, nb)
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 func under(root, child string) bool {
-	return child == root || strings.HasPrefix(child, root+string(os.PathSeparator))
+	return pathUnder(root, child)
 }
 func spoolDir(root string) string {
 	return filepath.Join(root, ".local", "verblore-hooks", "pending")
@@ -76,7 +86,7 @@ func spoolAt(event SpoolEvent, pending string) error {
 		return err
 	}
 	real, err := filepath.EvalSymlinks(pending)
-	if err != nil || real != pending {
+	if err != nil || !sameLocalPath(real, pending) {
 		return errors.New("不允许使用符号链接作为队列目录")
 	}
 	f, err := os.CreateTemp(pending, ".pending-*")

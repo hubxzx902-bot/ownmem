@@ -161,8 +161,8 @@ func defaultCopyClipboard(text string) error {
 }
 
 func defaultRunCodex(ctx context.Context, workdir, prompt string, stdin io.Reader, stdout, stderr io.Writer) error {
-	bin, err := exec.LookPath("codex")
-	if err != nil {
+	bin, ok := defaultLookCLIBinary("codex")
+	if !ok {
 		return errors.New("未在 PATH 中找到 codex 命令")
 	}
 	args := []string{}

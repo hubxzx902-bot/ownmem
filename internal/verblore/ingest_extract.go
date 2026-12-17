@@ -32,7 +32,14 @@ func extractLocal(ctx context.Context, typ string, data []byte) string {
 		}
 	}
 	if cmd == nil && typ == "application/pdf" {
-		cmd = exec.CommandContext(timed, "pdftotext", "-", "-")
+		if bin, err := exec.LookPath("pdftotext"); err == nil {
+			cmd = exec.CommandContext(timed, bin, "-", "-")
+		}
+	}
+	if cmd == nil && strings.HasPrefix(typ, "image/") {
+		if bin, err := exec.LookPath("tesseract"); err == nil {
+			cmd = exec.CommandContext(timed, bin, "stdin", "stdout")
+		}
 	}
 	if cmd == nil {
 		return ""

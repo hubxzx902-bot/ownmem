@@ -86,7 +86,7 @@ func ensureBackupDir(dir string) error {
 	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 		return errors.New("备份目录不能是符号链接")
 	}
-	if st.Mode().Perm()&0077 != 0 {
+	if hasInsecureUnixPerm(st.Mode()) {
 		if err := os.Chmod(dir, 0700); err != nil {
 			return err
 		}

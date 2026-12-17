@@ -4,11 +4,13 @@ import argparse
 import json
 import os
 import shlex
+import subprocess
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
+BIN_PATH = ROOT / ("bin/verblore.exe" if os.name == "nt" else "bin/verblore")
 
 
 def target_args(port, server):
@@ -22,9 +24,15 @@ def target_args(port, server):
     return ["-port", str(port)]
 
 
+def format_command(parts):
+    if os.name == "nt":
+        return subprocess.list2cmdline(parts)
+    return shlex.join(parts)
+
+
 def definition(client, target, include_stop=True, timeout=2):
-    cmd = shlex.join(
-        [str(ROOT / "bin/verblore"), "-hook", client, "-workspace", str(ROOT), *target]
+    cmd = format_command(
+        [str(BIN_PATH), "-hook", client, "-workspace", str(ROOT), *target]
     )
     keys = ["SessionStart"]
     if include_stop:
@@ -89,8 +97,8 @@ if __name__ == "__main__":
     cli.add_argument("--replace", action="store_true", help="Replace existing Verblore hook target")
     cli.add_argument("--no-stop", action="store_true", help="Omit local Stop hook (recommended when using cloud -sync)")
     args = cli.parse_args()
-    if not (ROOT / "bin/verblore").is_file():
-        cli.error("Build bin/verblore first.")
+    if not BIN_PATH.is_file():
+        cli.error(f"Build {BIN_PATH} first.")
     try:
         targs = target_args(args.port, args.server)
     except RuntimeError as exc:

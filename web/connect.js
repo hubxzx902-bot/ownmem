@@ -1,4 +1,4 @@
-import { $, esc, ico, notify } from './view.js';
+import { $, esc, ico, notify, writeClipboard } from './view.js';
 
 const addr = location.origin + '/mcp';
 export const clients = [
@@ -68,8 +68,9 @@ args = ${JSON.stringify(args)}`
   const template = name === 'Codex' ? { hooks } : { verblore: hooks };
   const syncCmd = `"$VERBLORE_BIN" -sync -sync-once -mcp-client ${platform} ${targetFlagStr} -workspace "$ROOT"`;
   const quickCmd = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}`;
+  const winQuickCmd = `& ([scriptblock]::Create((irm ${location.origin}/install.ps1))) -Client ${platform}`;
 
-  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实目标 Verblore 服务（${location.origin}）和本机可执行文件 VERBLORE_BIN。${isRemote ? `如新设备尚未安装 VERBLORE_BIN，可先运行一键安装与全局接入：\n${quickCmd}\n` : ''}不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
+  return `1. 核对服务。ROOT 取当前项目根目录的真实绝对路径。核实目标 Verblore 服务（${location.origin}）和本机可执行文件 VERBLORE_BIN（Windows 为 verblore.exe）。${isRemote ? `如新设备尚未安装 VERBLORE_BIN，可先运行一键安装与全局接入：\nmacOS / Linux: ${quickCmd}\nWindows PowerShell: ${winQuickCmd}\n` : ''}不要猜测库目录、创建空库或另启服务。无法使用本机转发器时，保留现有设置，改用下方 HTTP 方案。
 
 2. 在本机终端运行以下命令。它会复用有效授权，首次连接时打开浏览器，由我在 Verblore 登录并点「允许访问」。等待命令完成，不代替我点击，不转发授权链接。若旧配置显式指定了 VERBLORE_ACCESS_FILE，先说明冲突并在本项目接入时移除旧引用。不要读取、复制或打印任何凭证。
 "$VERBLORE_BIN" -mcp-login -mcp-client ${platform} ${targetFlagStr}
@@ -152,7 +153,7 @@ export async function quickCopy() {
     return;
   }
   try {
-    await navigator.clipboard.writeText(promptText);
+    await writeClipboard(promptText);
     notify('导出提示词已复制。首次连接请点旁边的箭头，选择「接入 Agent」。');
   } catch {
     await connectionDialog(true);
@@ -237,7 +238,7 @@ export async function connectionDialog(manual = false) {
   $('#connect-close').onclick = () => dialog.close();
   $('#connect-copy').onclick = async () => {
     try {
-      await navigator.clipboard.writeText(preview.value);
+      await writeClipboard(preview.value);
       result.textContent = '已复制到剪贴板';
     } catch {
       select();
@@ -366,7 +367,7 @@ export function bindPaste(pastedText) {
   loading.then(() => (copy.disabled = !promptText));
   copy.onclick = async () => {
     try {
-      await navigator.clipboard.writeText(promptText);
+      await writeClipboard(promptText);
       copy.querySelector('span').textContent = '已复制提示词';
     } catch {
       window.open('/export-prompt.txt', '_blank', 'noopener');

@@ -79,6 +79,15 @@ func TestCrossOSGitRepoAlignmentAndPathUnder(t *testing.T) {
 	if pathUnder(`C:\Work\OwnMem`, `D:\Work\OwnMem`) {
 		t.Fatalf("different drive letters must not match")
 	}
+	if !sameLocalPath(`C:\Users\Alice\.codex\sessions\rollout-1.jsonl`, `c:/users/alice/.codex/sessions/rollout-1.jsonl`) {
+		t.Fatalf("expected sameLocalPath to match Windows drive paths case-insensitively")
+	}
+	if got := decodeLocalFileTarget("file:///C:/Users/Alice/plan.md", false); !strings.HasSuffix(filepath.ToSlash(got), "C:/Users/Alice/plan.md") {
+		t.Fatalf("decodeLocalFileTarget windows file URI = %q", got)
+	}
+	if isSafeLocalRefPath(`C:\Users\Alice\AppData\Roaming\secret.txt`, `C:\Users\Alice\AppData\Roaming\secret.txt`, "", "", `C:\Users\Alice`) {
+		t.Fatalf("AppData must be blocked from local ref collection")
+	}
 	if got := parseGitOriginRepoName("[remote \"origin\"]\n\turl = git@github.com:alice/verblore.git\n"); got != "verblore" {
 		t.Fatalf("parseGitOriginRepoName ssh = %q, want verblore", got)
 	}

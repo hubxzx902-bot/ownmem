@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -160,12 +161,19 @@ func readPrivate(path string, value any) error {
 	return readPrivateLimit(path, value, 8192)
 }
 
+// hasInsecureUnixPerm checks Unix group/other permission bits (0077).
+// On Windows, Go's os.Lstat synthesizes 0666/0777 regardless of NTFS ACLs,
+// so POSIX mode bits cannot be used to judge privacy there.
+func hasInsecureUnixPerm(mode os.FileMode) bool {
+	return runtime.GOOS != "windows" && mode.Perm()&0077 != 0
+}
+
 func readPrivateLimit(path string, value any, maxBytes int64) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxBytes {
+	if !info.Mode().IsRegular() || hasInsecureUnixPerm(info.Mode()) || info.Size() > maxBytes {
 		return errors.New("认证文件必须是仅本人可读的普通文件（权限 0600）")
 	}
 	buf, err := os.ReadFile(path)
@@ -195,7 +203,7 @@ func openAccess(data string) (*accessControl, error) {
 		return nil, err
 	}
 	st, err := os.Lstat(dir)
-	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || hasInsecureUnixPerm(st.Mode()) {
 		return nil, errors.New("认证目录必须私有（权限 0700）")
 	}
 	a := &accessControl{

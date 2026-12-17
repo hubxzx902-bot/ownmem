@@ -284,7 +284,7 @@ func validateFile(event SpoolEvent, home string) (string, error) {
 		return "", errors.New("需使用绝对路径")
 	}
 	real, e := filepath.EvalSymlinks(file)
-	if e != nil || real != filepath.Clean(file) {
+	if e != nil || !sameLocalPath(real, file) {
 		return "", errors.New("无法核对会话路径")
 	}
 	allowed := false
@@ -296,7 +296,7 @@ func validateFile(event SpoolEvent, home string) (string, error) {
 	case "Antigravity":
 		for _, app := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
 			for _, name := range []string{"transcript.jsonl", "transcript_full.jsonl"} {
-				allowed = allowed || real == filepath.Join(home, ".gemini", app, "brain", event.Session, ".system_generated", "logs", name)
+				allowed = allowed || sameLocalPath(real, filepath.Join(home, ".gemini", app, "brain", event.Session, ".system_generated", "logs", name))
 			}
 		}
 	}
@@ -751,9 +751,14 @@ func decodeLocalFileTarget(raw string, allowBareAbs bool) string {
 		if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || u.Path == "" {
 			return ""
 		}
-		return filepath.Clean(u.Path)
+		p := u.Path
+		// file:///C:/Users/... parses as /C:/Users/...; strip leading slash for Windows drive paths.
+		if len(p) >= 3 && p[0] == '/' && isWindowsDrivePath(p[1:]) {
+			p = p[1:]
+		}
+		return filepath.Clean(filepath.FromSlash(p))
 	}
-	if allowBareAbs && strings.HasPrefix(s, "/") {
+	if allowBareAbs && (strings.HasPrefix(s, "/") || isWindowsDrivePath(s)) {
 		if idx := strings.IndexAny(s, "#?"); idx >= 0 {
 			s = s[:idx]
 		}
@@ -839,7 +844,7 @@ func isSafeLocalRefPath(candidate, real, realWorkspace, realBrainDir, realHome s
 	if isSensitiveLocalPath(candidate) || isSensitiveLocalPath(real) {
 		return false
 	}
-	if realWorkspace != "" && realWorkspace != "/" && realWorkspace != realHome && under(realWorkspace, real) {
+	if realWorkspace != "" && filepath.Dir(realWorkspace) != realWorkspace && !sameLocalPath(realWorkspace, realHome) && under(realWorkspace, real) {
 		return true
 	}
 	if realBrainDir != "" && under(realBrainDir, real) {
@@ -854,7 +859,7 @@ func isSafeLocalRefPath(candidate, real, realWorkspace, realBrainDir, realHome s
 			return false
 		}
 		firstSeg := strings.Split(filepath.ToSlash(rel), "/")[0]
-		if firstSeg == "" || strings.HasPrefix(firstSeg, ".") || strings.EqualFold(firstSeg, "Library") {
+		if firstSeg == "" || strings.HasPrefix(firstSeg, ".") || strings.EqualFold(firstSeg, "Library") || strings.EqualFold(firstSeg, "AppData") {
 			return false
 		}
 		return true

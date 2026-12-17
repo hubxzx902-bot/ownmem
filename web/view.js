@@ -108,9 +108,62 @@ export function notify(text, undo = null) {
   el.hidden = false;
   noticeTimer = setTimeout(() => (el.hidden = true), 3400);
 }
-export async function copyText(text) {
-  await navigator.clipboard.writeText(text);
-  notify('已复制到剪贴板');
+function fallbackCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = String(text ?? '');
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.left = '-9999px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, ta.value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+export async function writeClipboard(text) {
+  const value = String(text ?? '');
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      /* Fall back to execCommand for LAN HTTP, WebView, or restricted Safari contexts. */
+    }
+  }
+  if (!fallbackCopy(value)) {
+    throw Error('浏览器禁止自动写入剪贴板，请手动选中复制');
+  }
+}
+export async function copyText(text, message = '已复制到剪贴板') {
+  await writeClipboard(text);
+  notify(message);
+}
+export async function copyTextAsync(textPromise, message = '已复制到剪贴板') {
+  if (navigator.clipboard?.write && typeof ClipboardItem === 'function') {
+    try {
+      const item = new ClipboardItem({
+        'text/plain': Promise.resolve(textPromise).then(
+          (val) => new Blob([String(val ?? '')], { type: 'text/plain' }),
+        ),
+      });
+      await navigator.clipboard.write([item]);
+      notify(message);
+      return;
+    } catch {
+      /* Fall back to awaiting text and writing via writeClipboard/execCommand. */
+    }
+  }
+  const value = await textPromise;
+  await copyText(value, message);
 }
 export const shortDate = (s, format) => {
   if (!s) return '';

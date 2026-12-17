@@ -105,7 +105,7 @@ func checkPrivateAdapterDir(targetPath string, create bool) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || hasInsecureUnixPerm(info.Mode()) {
 			return errors.New("Verblore 客户端凭据目录必须私有（权限 0700）")
 		}
 	}

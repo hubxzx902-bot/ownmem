@@ -6,6 +6,7 @@ import {
   $,
   api,
   copyText,
+  copyTextAsync,
   drawDoc,
   drawHandoffs,
   drawList,
@@ -25,6 +26,10 @@ import { showDialog } from './dialogs.js';
 import { quickCopy, connectionDialog, isMemoryPaste } from './connect.js';
 
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = ico(el.dataset.icon)));
+if (/win|linux/i.test(navigator.platform || navigator.userAgent) && !/mac|iphone|ipad/i.test(navigator.userAgent)) {
+  const kbd = $('.search kbd');
+  if (kbd) kbd.textContent = 'Ctrl K';
+}
 let timer,
   searchNo = 0,
   readNo = 0,
@@ -392,9 +397,10 @@ async function perform(btn) {
     case 'quick-resume-copy': {
       if (!m?.id) return;
       try {
-        const bundle = await api(`memories/${encodeURIComponent(m.id)}/resume?turns=6`);
-        await copyText(bundle.prompt || '');
-        notify('续聊上下文已复制，可直接粘贴到平板或其他 AI 继续聊');
+        await copyTextAsync(
+          api(`memories/${encodeURIComponent(m.id)}/resume?turns=6`).then((bundle) => bundle.prompt || ''),
+          '续聊上下文已复制，可直接粘贴到平板或其他 AI 继续聊',
+        );
       } catch (err) {
         notify(err.message || '生成续聊包失败');
       }
