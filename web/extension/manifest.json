@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Verblore · 记忆助手",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "网页 AI 输入时自动浮出记忆提醒（点击塞入），对话结束后自动静默同步到 Verblore（支持本地与云端 HTTPS）。",
   "permissions": [
     "contextMenus",

@@ -1,4 +1,72 @@
 const DEFAULT_BASE = 'http://127.0.0.1:17836';
+const PAUSED_BADGE_TEXT = '停';
+const DEFAULT_ACTION_TITLE = 'Verblore 记忆助手';
+let badgeExpiryTimer = null;
+
+function normalizePageKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
+    return u.origin + path;
+  } catch {
+    return '';
+  }
+}
+
+function isGlobalRecallPaused(until, now = Date.now()) {
+  return until === -1 || (typeof until === 'number' && until > now);
+}
+
+function isPageRecallPaused(pages, pageUrl, now = Date.now()) {
+  const key = normalizePageKey(pageUrl);
+  return Boolean(key && pages && typeof pages[key] === 'number' && pages[key] > now);
+}
+
+async function getRecallPauseState(pageUrl = '') {
+  const loc = await chrome.storage.local.get(['autoRecall', 'recallPausedUntil', 'recallPausedPages']);
+  const now = Date.now();
+  let until = typeof loc.recallPausedUntil === 'number' ? loc.recallPausedUntil : 0;
+  if (until > 0 && until <= now) {
+    until = 0;
+    chrome.storage.local.set({ recallPausedUntil: 0 }).catch(() => {});
+  }
+  const autoRecall = loc.autoRecall !== false;
+  const globalPaused = isGlobalRecallPaused(until, now);
+  const pagePaused = isPageRecallPaused(loc.recallPausedPages, pageUrl, now);
+  return { autoRecall, globalPaused, pagePaused, paused: !autoRecall || globalPaused || pagePaused };
+}
+
+async function syncRecallBadge() {
+  clearTimeout(badgeExpiryTimer);
+  badgeExpiryTimer = null;
+  try {
+    const loc = await chrome.storage.local.get(['autoRecall', 'recallPausedUntil']);
+    const now = Date.now();
+    let until = typeof loc.recallPausedUntil === 'number' ? loc.recallPausedUntil : 0;
+    if (until > 0 && until <= now) {
+      until = 0;
+      await chrome.storage.local.set({ recallPausedUntil: 0 });
+    }
+    const autoRecall = loc.autoRecall !== false;
+    if (autoRecall && isGlobalRecallPaused(until, now)) {
+      await chrome.action.setBadgeText({ text: PAUSED_BADGE_TEXT });
+      await chrome.action.setBadgeBackgroundColor({ color: '#9a6700' });
+      await chrome.action.setTitle({ title: 'Verblore 记忆助手（自动召回已暂停）' });
+      if (until > now) {
+        badgeExpiryTimer = setTimeout(() => {
+          syncRecallBadge();
+        }, Math.min(until - now + 250, 2147483640));
+      }
+      return;
+    }
+    await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+    const currentText = await chrome.action.getBadgeText({});
+    if (currentText === PAUSED_BADGE_TEXT) {
+      await chrome.action.setBadgeText({ text: '' });
+    }
+  } catch {}
+}
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() =>
@@ -8,7 +76,20 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ['selection'],
     }),
   );
+  syncRecallBadge();
 });
+
+chrome.runtime.onStartup.addListener(() => {
+  syncRecallBadge();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && ('autoRecall' in changes || 'recallPausedUntil' in changes)) {
+    syncRecallBadge();
+  }
+});
+
+syncRecallBadge();
 
 function sourceOf(link) {
   try {
@@ -229,18 +310,27 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg.type === 'suggest') {
-    apiPost('/api/clip/search', { query: msg.query, project: msg.project || '', source: msg.source || '', mode: 'auto', limit: 3 }, { silent: true })
-      .then((data) => reply({ matches: data?.matches || [] }))
+    getRecallPauseState(sender.tab?.url || '')
+      .then((state) => {
+        if (state.paused) return { matches: [], paused: true };
+        return apiPost('/api/clip/search', { query: msg.query, project: msg.project || '', source: msg.source || '', mode: 'auto', limit: 3 }, { silent: true })
+          .then((data) => ({ matches: data?.matches || [] }));
+      })
+      .then((out) => reply(out))
       .catch(() => reply({ matches: [] }));
     return true;
   }
   if (msg.type === 'recent_handoffs') {
-    apiPost(
-      '/api/clip/handoffs',
-      { exclude_source: msg.source || '', project: msg.project || '', window_hours: 12, limit: 2 },
-      { silent: true },
-    )
-      .then((data) => reply({ handoffs: data?.handoffs || [] }))
+    getRecallPauseState(sender.tab?.url || '')
+      .then((state) => {
+        if (state.paused) return { handoffs: [], paused: true };
+        return apiPost(
+          '/api/clip/handoffs',
+          { exclude_source: msg.source || '', project: msg.project || '', window_hours: 12, limit: 2 },
+          { silent: true },
+        ).then((data) => ({ handoffs: data?.handoffs || [] }));
+      })
+      .then((out) => reply(out))
       .catch(() => reply({ handoffs: [] }));
     return true;
   }
@@ -258,8 +348,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const summary = `${nowHM()} 自动同步 ${msg.payload.source}（${turns} 段，${verb}）`;
       await chrome.storage.local.set({ lastAutoSync: summary });
       if (data.added > 0 || data.updated > 0 || data.merged > 0) {
-        await chrome.action.setBadgeText({ text: '✓' });
-        await chrome.action.setBadgeBackgroundColor({ color: '#22763e' });
+        const pause = await getRecallPauseState();
+        if (!pause.globalPaused) {
+          await chrome.action.setBadgeText({ text: '✓' });
+          await chrome.action.setBadgeBackgroundColor({ color: '#22763e' });
+        }
       }
       reply({ ok: true, added: data.added || 0, updated: data.updated || 0, merged: data.merged || 0, skipped: data.skipped || 0 });
     })().catch(async (e) => {

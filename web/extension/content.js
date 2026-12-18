@@ -313,18 +313,26 @@
   const adapter = buildAdapter();
   if (!adapter) return;
 
-  let prefs = { autoRecall: true, autoSync: true, defaultProject: '' };
+  const PAGE_PAUSE_TTL_MS = 24 * 60 * 60 * 1000;
+  const MAX_PAUSED_PAGES = 50;
+
+  let prefs = { autoRecall: true, autoSync: true, defaultProject: '', recallPausedUntil: 0, recallPausedPages: {} };
   let activeInput = null;
   let recallTimer = null;
+  let pauseResumeTimer = null;
   let recallSeq = 0;
   let lastQuery = '';
   let dismissedQuery = '';
   let handoffDismissedPath = '';
   let handoffLoadedPath = '';
   let currentMatches = [];
+  let currentChatPaused = false;
   const injectedKeys = new Set();
 
   let lastPath = location.pathname;
+  let lastPageKey = '';
+  let lastStableSessionId = '';
+  let sentOnCurrentPath = false;
   let lastSeenSig = '';
   let lastChangedAt = 0;
   let lastSyncedHash = '';
@@ -338,23 +346,142 @@
   let pendingReplaceId = '';
   const sessionTurnCache = new Map();
 
+  function normalizePageKey(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+      const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
+      return u.origin + path;
+    } catch {
+      return '';
+    }
+  }
+
+  function currentPageKey() {
+    return normalizePageKey(location.href);
+  }
+
+  function prunePausedPages(raw, now = Date.now()) {
+    const entries = Object.entries(raw && typeof raw === 'object' ? raw : {})
+      .filter(([, exp]) => typeof exp === 'number' && exp > now)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_PAUSED_PAGES);
+    return Object.fromEntries(entries);
+  }
+
+  function isGlobalRecallPaused(until, now = Date.now()) {
+    return until === -1 || (typeof until === 'number' && until > now);
+  }
+
+  function isPageRecallPaused(pages, key, now = Date.now()) {
+    return Boolean(key && pages && typeof pages[key] === 'number' && pages[key] > now);
+  }
+
+  function endOfTodayMs(now = Date.now()) {
+    const d = new Date(now);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+  }
+
+  function isRecallPausedNow() {
+    if (!prefs.autoRecall) return true;
+    const now = Date.now();
+    if (isGlobalRecallPaused(prefs.recallPausedUntil, now)) return true;
+    if (currentChatPaused) return true;
+    return isPageRecallPaused(prefs.recallPausedPages, currentPageKey(), now);
+  }
+
+  function cancelPendingRecall() {
+    clearTimeout(recallTimer);
+    recallTimer = null;
+    recallSeq++;
+    lastQuery = '';
+    dismissedQuery = '';
+    hideBar();
+  }
+
+  function schedulePauseResumeTimer() {
+    clearTimeout(pauseResumeTimer);
+    pauseResumeTimer = null;
+    const until = prefs.recallPausedUntil;
+    if (typeof until === 'number' && until > 0) {
+      const delay = until - Date.now();
+      if (delay <= 0) {
+        prefs.recallPausedUntil = 0;
+        chrome.storage.local.set({ recallPausedUntil: 0 }).catch(() => {});
+      } else {
+        pauseResumeTimer = setTimeout(() => {
+          schedulePauseResumeTimer();
+        }, Math.min(delay + 250, 2147483640));
+      }
+    }
+  }
+
+  function pauseRecallGlobally(until, toastMsg) {
+    prefs.recallPausedUntil = until;
+    schedulePauseResumeTimer();
+    cancelPendingRecall();
+    chrome.storage.local.set({ recallPausedUntil: until }).catch(() => {});
+    showToast(toastMsg);
+  }
+
+  function pauseRecallCurrentChat() {
+    const key = currentPageKey();
+    const now = Date.now();
+    const next = prunePausedPages(prefs.recallPausedPages, now);
+    if (key) next[key] = now + PAGE_PAUSE_TTL_MS;
+    prefs.recallPausedPages = next;
+    currentChatPaused = true;
+    lastPageKey = key;
+    const info = adapter.sessionInfo();
+    lastStableSessionId = info.stable ? info.id : '';
+    cancelPendingRecall();
+    chrome.storage.local.set({ recallPausedPages: next }).catch(() => {});
+    showToast('Verblore 已暂停本对话召回（可在扩展弹窗恢复）');
+  }
+
+  lastPageKey = currentPageKey();
+  {
+    const initInfo = adapter.sessionInfo();
+    lastStableSessionId = initInfo.stable ? initInfo.id : '';
+  }
+
   function loadPrefs() {
-    chrome.storage.local.get(['autoRecall', 'autoSync', 'defaultProject']).then((x) => {
+    chrome.storage.local.get(['autoRecall', 'autoSync', 'defaultProject', 'recallPausedUntil', 'recallPausedPages']).then((x) => {
+      const prunedPages = prunePausedPages(x.recallPausedPages);
       prefs = {
         autoRecall: x.autoRecall !== false,
         autoSync: x.autoSync !== false,
         defaultProject: (x.defaultProject || '').trim(),
+        recallPausedUntil: typeof x.recallPausedUntil === 'number' ? x.recallPausedUntil : 0,
+        recallPausedPages: prunedPages,
       };
-      if (!prefs.autoRecall) hideBar();
+      currentChatPaused = isPageRecallPaused(prunedPages, currentPageKey());
+      schedulePauseResumeTimer();
+      if (isRecallPausedNow()) cancelPendingRecall();
     }).catch(() => {});
   }
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    const wasPaused = isRecallPausedNow();
     if ('autoRecall' in changes) prefs.autoRecall = changes.autoRecall.newValue !== false;
     if ('autoSync' in changes) prefs.autoSync = changes.autoSync.newValue !== false;
     if ('defaultProject' in changes) prefs.defaultProject = (changes.defaultProject.newValue || '').trim();
-    if (!prefs.autoRecall) hideBar();
+    if ('recallPausedUntil' in changes) {
+      prefs.recallPausedUntil = typeof changes.recallPausedUntil.newValue === 'number' ? changes.recallPausedUntil.newValue : 0;
+      schedulePauseResumeTimer();
+    }
+    if ('recallPausedPages' in changes) {
+      prefs.recallPausedPages = prunePausedPages(changes.recallPausedPages.newValue);
+      currentChatPaused = isPageRecallPaused(prefs.recallPausedPages, currentPageKey());
+    }
+    const nowPaused = isRecallPausedNow();
+    if (nowPaused) {
+      cancelPendingRecall();
+    } else if (wasPaused) {
+      lastQuery = '';
+      dismissedQuery = '';
+    }
   });
 
   function findInput() {
@@ -512,6 +639,21 @@
       color: #ffffff;
     }
     .btn.primary:hover { opacity: 0.9; }
+    .pause-strip {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      padding: 6px 8px;
+      margin-bottom: 6px;
+      border-radius: 8px;
+      background: #fdf6e7;
+      border: 1px solid rgba(180, 128, 30, 0.35);
+      font-size: 11.5px;
+      color: #7a5200;
+    }
+    .pause-strip[hidden] { display: none; }
+    .pause-strip-label { font-weight: 600; margin-right: 2px; }
     .list {
       display: flex;
       flex-direction: column;
@@ -607,6 +749,11 @@
         border-color: #ededea;
         color: #141413;
       }
+      .pause-strip {
+        background: #2c2414;
+        border-color: rgba(232, 196, 116, 0.32);
+        color: #e8c474;
+      }
       .chip {
         background: #232321;
         border-color: rgba(255, 255, 255, 0.1);
@@ -688,7 +835,38 @@
     return `${m.insight_id || m.id || ''}:${m.seq || 0}:${m.passage || ''}`;
   }
 
+  function buildPauseStrip() {
+    const strip = document.createElement('div');
+    strip.className = 'pause-strip';
+    strip.hidden = true;
+    const label = document.createElement('span');
+    label.className = 'pause-strip-label';
+    label.textContent = '暂停召回：';
+    strip.appendChild(label);
+
+    const choices = [
+      { label: '仅本对话', run: () => pauseRecallCurrentChat() },
+      { label: '30分钟', run: () => pauseRecallGlobally(Date.now() + 30 * 60 * 1000, 'Verblore 已暂停召回 30 分钟（可在扩展弹窗恢复）') },
+      { label: '2小时', run: () => pauseRecallGlobally(Date.now() + 2 * 60 * 60 * 1000, 'Verblore 已暂停召回 2 小时（可在扩展弹窗恢复）') },
+      { label: '今天', run: () => pauseRecallGlobally(endOfTodayMs(), 'Verblore 今日已暂停召回（可在扩展弹窗恢复）') },
+      { label: '手动恢复前', run: () => pauseRecallGlobally(-1, 'Verblore 已暂停自动召回（可在扩展弹窗恢复）') },
+    ];
+    for (const c of choices) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn';
+      b.textContent = c.label;
+      b.onclick = c.run;
+      strip.appendChild(b);
+    }
+    return strip;
+  }
+
   function renderMatches(matches) {
+    if (isRecallPausedNow()) {
+      hideBar();
+      return;
+    }
     ensureMounted();
     currentMatches = matches;
     panel.replaceChildren();
@@ -710,6 +888,7 @@
 
     const actions = document.createElement('div');
     actions.className = 'actions';
+    const pauseStrip = buildPauseStrip();
 
     if (matches.length > 1) {
       const allBtn = document.createElement('button');
@@ -731,6 +910,17 @@
       };
       actions.appendChild(allBtn);
     }
+
+    const pauseBtn = document.createElement('button');
+    pauseBtn.type = 'button';
+    pauseBtn.className = 'btn';
+    pauseBtn.textContent = '暂停';
+    pauseBtn.title = '临时暂停自动召回';
+    pauseBtn.onclick = () => {
+      pauseStrip.hidden = !pauseStrip.hidden;
+      positionPanel();
+    };
+    actions.appendChild(pauseBtn);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -797,12 +987,16 @@
       list.appendChild(chip);
     }
 
-    panel.append(head, list);
+    panel.append(head, pauseStrip, list);
     panel.hidden = false;
     positionPanel();
   }
 
   function renderHandoffs(handoffs) {
+    if (isRecallPausedNow()) {
+      hideBar();
+      return;
+    }
     ensureMounted();
     panel.replaceChildren();
     if (!handoffs.length) {
@@ -823,6 +1017,19 @@
 
     const actions = document.createElement('div');
     actions.className = 'actions';
+    const pauseStrip = buildPauseStrip();
+
+    const pauseBtn = document.createElement('button');
+    pauseBtn.type = 'button';
+    pauseBtn.className = 'btn';
+    pauseBtn.textContent = '暂停';
+    pauseBtn.title = '临时暂停自动召回';
+    pauseBtn.onclick = () => {
+      pauseStrip.hidden = !pauseStrip.hidden;
+      positionPanel();
+    };
+    actions.appendChild(pauseBtn);
+
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'btn';
@@ -880,13 +1087,14 @@
       list.appendChild(chip);
     }
 
-    panel.append(head, list);
+    panel.append(head, pauseStrip, list);
     panel.hidden = false;
     positionPanel();
   }
 
   async function maybeShowHandoff(target) {
-    if (!prefs.autoRecall) return;
+    checkRouteChange();
+    if (isRecallPausedNow()) return;
     if (handoffDismissedPath === location.pathname || handoffLoadedPath === location.pathname) return;
     if (adapter.extractTurns().length > 0) return;
     const el = target || findInput();
@@ -901,7 +1109,7 @@
         source: adapter.source,
         project: prefs.defaultProject,
       });
-      if (seq !== recallSeq) return;
+      if (seq !== recallSeq || isRecallPausedNow()) return;
       if (cleanText(readInputText(findInput())).length > 0 || adapter.extractTurns().length > 0) return;
       const list = Array.isArray(res?.handoffs) ? res.handoffs : [];
       if (!list.length) return;
@@ -912,10 +1120,18 @@
   }
 
   function scheduleRecall(target) {
-    if (!prefs.autoRecall) return;
+    checkRouteChange();
+    if (isRecallPausedNow()) {
+      cancelPendingRecall();
+      return;
+    }
     if (target) activeInput = target;
     clearTimeout(recallTimer);
     recallTimer = setTimeout(async () => {
+      if (isRecallPausedNow()) {
+        hideBar();
+        return;
+      }
       const el = findInput();
       const raw = readInputText(el);
       const q = cleanText(raw);
@@ -938,7 +1154,10 @@
           source: adapter.source,
           project: prefs.defaultProject,
         });
-        if (seq !== recallSeq) return;
+        if (seq !== recallSeq || isRecallPausedNow()) {
+          if (isRecallPausedNow()) hideBar();
+          return;
+        }
         if (!res || res.error || !Array.isArray(res.matches) || !res.matches.length) {
           hideBar();
           return;
@@ -1002,6 +1221,7 @@
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey) {
+        if (isTargetInput(e.target)) sentOnCurrentPath = true;
         hideBar();
         injectedKeys.clear();
         lastQuery = '';
@@ -1267,7 +1487,26 @@
 
   function checkRouteChange() {
     if (location.pathname !== lastPath) {
+      const prevPageKey = lastPageKey;
+      const wasProvisional = !lastStableSessionId;
+      const hadSent = sentOnCurrentPath;
+      const newPageKey = currentPageKey();
+      const info = adapter.sessionInfo();
       lastPath = location.pathname;
+      lastPageKey = newPageKey;
+      lastStableSessionId = info.stable ? info.id : '';
+      sentOnCurrentPath = false;
+      if (wasProvisional && currentChatPaused && hadSent && info.stable && info.id) {
+        const now = Date.now();
+        const next = prunePausedPages(prefs.recallPausedPages, now);
+        if (prevPageKey && prevPageKey !== newPageKey) delete next[prevPageKey];
+        if (newPageKey) next[newPageKey] = now + PAGE_PAUSE_TTL_MS;
+        prefs.recallPausedPages = next;
+        currentChatPaused = true;
+        chrome.storage.local.set({ recallPausedPages: next }).catch(() => {});
+      } else {
+        currentChatPaused = isPageRecallPaused(prefs.recallPausedPages, newPageKey);
+      }
       lastSeenSig = '';
       lastChangedAt = 0;
       lastSyncedHash = '';

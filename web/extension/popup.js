@@ -7,15 +7,220 @@ const secret = document.querySelector('#token');
 const rememberBox = document.querySelector('#remember-token');
 const autoRecallBox = document.querySelector('#auto-recall');
 const autoSyncBox = document.querySelector('#auto-sync');
+const pauseBar = document.querySelector('#pause-bar');
 const defaultProjectInput = document.querySelector('#default-project');
 const syncMeta = document.querySelector('#sync-meta');
 const openApp = document.querySelector('#open-app');
 const hitsEl = document.querySelector('#hits');
 
+const PAGE_PAUSE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_PAUSED_PAGES = 50;
+
+let pauseState = {
+  autoRecall: true,
+  recallPausedUntil: 0,
+  recallPausedPages: {},
+  activePageKey: '',
+  activePageSupported: false,
+};
+
+function normalizePageKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
+    return u.origin + path;
+  } catch {
+    return '';
+  }
+}
+
+function isSupportedAiUrl(rawUrl) {
+  try {
+    const h = new URL(rawUrl).hostname;
+    const match = (d) => h === d || h.endsWith('.' + d);
+    return (
+      match('gemini.google.com') ||
+      match('chatgpt.com') ||
+      match('chat.openai.com') ||
+      match('claude.ai') ||
+      match('chat.deepseek.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function prunePausedPages(raw, now = Date.now()) {
+  const entries = Object.entries(raw && typeof raw === 'object' ? raw : {})
+    .filter(([, exp]) => typeof exp === 'number' && exp > now)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_PAUSED_PAGES);
+  return Object.fromEntries(entries);
+}
+
+function isGlobalRecallPaused(until, now = Date.now()) {
+  return until === -1 || (typeof until === 'number' && until > now);
+}
+
+function endOfTodayMs(now = Date.now()) {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+}
+
+function formatUntil(ts, now = Date.now()) {
+  const d = new Date(ts);
+  const cur = new Date(now);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (d.getDate() !== cur.getDate() || d.getMonth() !== cur.getMonth() || d.getFullYear() !== cur.getFullYear()) {
+    return `次日 ${hm}`;
+  }
+  return hm;
+}
+
+function formatRemaining(ms) {
+  const mins = Math.ceil(ms / 60000);
+  if (mins <= 1) return '不足 1 分钟';
+  if (mins < 60) return `${mins} 分钟`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem ? `${hrs} 小时 ${rem} 分` : `${hrs} 小时`;
+}
+
+async function setGlobalPause(until, label) {
+  pauseState.recallPausedUntil = until;
+  await chrome.storage.local.set({ recallPausedUntil: until });
+  renderPauseBar();
+  feedback.textContent = label;
+}
+
+async function pauseCurrentPage() {
+  if (!pauseState.activePageKey) return;
+  const now = Date.now();
+  const next = prunePausedPages(pauseState.recallPausedPages, now);
+  next[pauseState.activePageKey] = now + PAGE_PAUSE_TTL_MS;
+  pauseState.recallPausedPages = next;
+  await chrome.storage.local.set({ recallPausedPages: next });
+  renderPauseBar();
+  feedback.textContent = '已暂停当前对话的自动召回。';
+}
+
+async function resumeRecall({ clearGlobal = true, clearPage = true } = {}) {
+  const patch = {};
+  if (clearGlobal && pauseState.recallPausedUntil !== 0) {
+    pauseState.recallPausedUntil = 0;
+    patch.recallPausedUntil = 0;
+  }
+  if (clearPage && pauseState.activePageKey && pauseState.recallPausedPages[pauseState.activePageKey]) {
+    const next = prunePausedPages(pauseState.recallPausedPages);
+    delete next[pauseState.activePageKey];
+    pauseState.recallPausedPages = next;
+    patch.recallPausedPages = next;
+  }
+  if (Object.keys(patch).length) {
+    await chrome.storage.local.set(patch);
+  }
+  renderPauseBar();
+  feedback.textContent = '已恢复自动召回。';
+}
+
+function renderPauseBar() {
+  pauseBar.replaceChildren();
+  if (!pauseState.autoRecall) {
+    pauseBar.hidden = true;
+    pauseBar.classList.remove('paused');
+    return;
+  }
+  const now = Date.now();
+  if (typeof pauseState.recallPausedUntil === 'number' && pauseState.recallPausedUntil > 0 && pauseState.recallPausedUntil <= now) {
+    pauseState.recallPausedUntil = 0;
+    chrome.storage.local.set({ recallPausedUntil: 0 }).catch(() => {});
+  }
+  pauseBar.hidden = false;
+  const globalPaused = isGlobalRecallPaused(pauseState.recallPausedUntil, now);
+  const pagePaused =
+    pauseState.activePageSupported &&
+    Boolean(pauseState.activePageKey && pauseState.recallPausedPages[pauseState.activePageKey] > now);
+
+  if (globalPaused) {
+    pauseBar.classList.add('paused');
+    const head = document.createElement('div');
+    head.className = 'pause-head';
+    const text = document.createElement('span');
+    text.textContent =
+      pauseState.recallPausedUntil === -1
+        ? '自动召回已暂停（手动恢复前）'
+        : `召回已暂停至 ${formatUntil(pauseState.recallPausedUntil, now)}（剩 ${formatRemaining(pauseState.recallPausedUntil - now)}）`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pause-resume';
+    btn.textContent = '恢复召回';
+    btn.onclick = () => resumeRecall({ clearGlobal: true, clearPage: true });
+    head.append(text, btn);
+    pauseBar.append(head);
+    return;
+  }
+
+  if (pagePaused) {
+    pauseBar.classList.add('paused');
+    const head = document.createElement('div');
+    head.className = 'pause-head';
+    const text = document.createElement('span');
+    text.textContent = '当前对话已暂停自动召回';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pause-resume';
+    btn.textContent = '恢复本对话';
+    btn.onclick = () => resumeRecall({ clearGlobal: false, clearPage: true });
+    head.append(text, btn);
+    pauseBar.append(head);
+    return;
+  }
+
+  pauseBar.classList.remove('paused');
+  const head = document.createElement('div');
+  head.className = 'pause-head';
+  const label = document.createElement('span');
+  label.textContent = '临时暂停召回（不影响自动同步）';
+  head.append(label);
+
+  const opts = document.createElement('div');
+  opts.className = 'pause-opts';
+  const actions = [];
+  if (pauseState.activePageSupported && pauseState.activePageKey) {
+    actions.push({ label: '仅本对话', run: () => pauseCurrentPage() });
+  }
+  actions.push(
+    { label: '30分钟', run: () => setGlobalPause(Date.now() + 30 * 60 * 1000, '已暂停自动召回 30 分钟。') },
+    { label: '2小时', run: () => setGlobalPause(Date.now() + 2 * 60 * 60 * 1000, '已暂停自动召回 2 小时。') },
+    { label: '今天', run: () => setGlobalPause(endOfTodayMs(), '已暂停自动召回至次日 00:00。') },
+    { label: '手动恢复前', run: () => setGlobalPause(-1, '已暂停自动召回，需手动恢复。') },
+  );
+  for (const act of actions) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = act.label;
+    b.onclick = act.run;
+    opts.append(b);
+  }
+  pauseBar.append(head, opts);
+}
+
 Promise.all([
-  chrome.storage.local.get(['status', 'server', 'persistedToken', 'autoRecall', 'autoSync', 'defaultProject', 'lastAutoSync']),
+  chrome.storage.local.get([
+    'status',
+    'server',
+    'persistedToken',
+    'autoRecall',
+    'autoSync',
+    'defaultProject',
+    'lastAutoSync',
+    'recallPausedUntil',
+    'recallPausedPages',
+  ]),
   chrome.storage.session.get('token'),
-]).then(async ([loc, sess]) => {
+  chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []),
+]).then(async ([loc, sess, tabs]) => {
   feedback.textContent = loc.status || '';
   const base = (loc.server || 'http://127.0.0.1:17836').replace(/\/+$/, '');
   serverInput.value = base;
@@ -25,6 +230,15 @@ Promise.all([
   autoSyncBox.checked = loc.autoSync !== false;
   defaultProjectInput.value = loc.defaultProject || '';
   syncMeta.textContent = loc.lastAutoSync || '已就绪：刷新已打开的 Gemini 标签页即可自动同步';
+  const activeUrl = tabs?.[0]?.url || '';
+  pauseState = {
+    autoRecall: loc.autoRecall !== false,
+    recallPausedUntil: typeof loc.recallPausedUntil === 'number' ? loc.recallPausedUntil : 0,
+    recallPausedPages: prunePausedPages(loc.recallPausedPages),
+    activePageKey: normalizePageKey(activeUrl),
+    activePageSupported: isSupportedAiUrl(activeUrl),
+  };
+  renderPauseBar();
   const hasToken = Boolean(sess.token || loc.persistedToken);
   let missingPerm = false;
   if (base.startsWith('https://')) {
@@ -38,18 +252,46 @@ Promise.all([
   access.open = !hasToken || missingPerm;
 });
 
+setInterval(() => {
+  if (pauseState.recallPausedUntil > 0) renderPauseBar();
+}, 15000);
+
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.lastAutoSync) {
+  if (area !== 'local') return;
+  if (changes.lastAutoSync) {
     syncMeta.textContent = changes.lastAutoSync.newValue || '';
   }
+  let dirty = false;
+  if ('autoRecall' in changes) {
+    pauseState.autoRecall = changes.autoRecall.newValue !== false;
+    autoRecallBox.checked = pauseState.autoRecall;
+    dirty = true;
+  }
+  if ('recallPausedUntil' in changes) {
+    pauseState.recallPausedUntil = typeof changes.recallPausedUntil.newValue === 'number' ? changes.recallPausedUntil.newValue : 0;
+    dirty = true;
+  }
+  if ('recallPausedPages' in changes) {
+    pauseState.recallPausedPages = prunePausedPages(changes.recallPausedPages.newValue);
+    dirty = true;
+  }
+  if (dirty) renderPauseBar();
 });
 
 function saveAutoPrefs() {
-  chrome.storage.local.set({
+  const wasDisabled = !pauseState.autoRecall;
+  const next = {
     autoRecall: autoRecallBox.checked,
     autoSync: autoSyncBox.checked,
     defaultProject: defaultProjectInput.value.trim(),
-  });
+  };
+  if (wasDisabled && autoRecallBox.checked && isGlobalRecallPaused(pauseState.recallPausedUntil)) {
+    next.recallPausedUntil = 0;
+    pauseState.recallPausedUntil = 0;
+  }
+  pauseState.autoRecall = autoRecallBox.checked;
+  chrome.storage.local.set(next);
+  renderPauseBar();
 }
 
 autoRecallBox.onchange = saveAutoPrefs;

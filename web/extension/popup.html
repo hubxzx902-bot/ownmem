@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="zh"><meta charset="utf-8"><title>Verblore 记忆助手</title>
 <style>
-:root{color-scheme:light dark;--bg:#ffffff;--ink:#171716;--sub:#61615c;--line:#d0d0ca;--accent:#1d5a85;--solid:#1c1c1a;--solid-h:#30302d;--on-solid:#ffffff;--card:#f6f6f3}
-@media(prefers-color-scheme:dark){:root{--bg:#181817;--ink:#ededea;--sub:#9b9b94;--line:#383834;--accent:#7ab2da;--solid:#ededea;--solid-h:#ffffff;--on-solid:#141413;--card:#222220}}
+:root{color-scheme:light dark;--bg:#ffffff;--ink:#171716;--sub:#61615c;--line:#d0d0ca;--accent:#1d5a85;--solid:#1c1c1a;--solid-h:#30302d;--on-solid:#ffffff;--card:#f6f6f3;--warn-bg:#fdf6e7;--warn-line:#d8b36a;--warn-ink:#7a5200}
+@media(prefers-color-scheme:dark){:root{--bg:#181817;--ink:#ededea;--sub:#9b9b94;--line:#383834;--accent:#7ab2da;--solid:#ededea;--solid-h:#ffffff;--on-solid:#141413;--card:#222220;--warn-bg:#2c2414;--warn-line:#785b22;--warn-ink:#e8c474}}
 body{font:13px/1.5 -apple-system,'PingFang SC',system-ui,sans-serif;margin:14px;width:330px;background:var(--bg);color:var(--ink)}
 header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 h3{font-size:15px;font-weight:650;margin:0}
@@ -20,6 +20,16 @@ details{border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin-bo
 summary{cursor:pointer;font-size:12px;color:var(--sub)}
 .auto-box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px}
 .check{display:flex;align-items:center;gap:7px;font-size:12.5px;margin:4px 0;cursor:pointer}
+.pause-bar{margin:5px 0 6px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.pause-bar[hidden]{display:none}
+.pause-bar.paused{background:var(--warn-bg);border-color:var(--warn-line)}
+.pause-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--sub)}
+.pause-bar.paused .pause-head{color:var(--warn-ink);font-weight:550}
+.pause-opts{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.pause-opts button,.pause-resume{width:auto;margin:0;padding:3px 7px;font-size:11px;border-radius:5px}
+.pause-opts button{background:var(--card);color:var(--ink);border-color:var(--line);font-weight:500}
+.pause-opts button:hover{border-color:var(--accent);color:var(--accent)}
+.pause-resume{flex:none;padding:3px 9px}
 .sync-meta{font-size:11.5px;color:var(--sub);margin:6px 0 0}
 .btn-row{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:7px}
 .btn-row button{margin-top:0;font-size:12px;padding:7px 6px}
@@ -40,6 +50,7 @@ summary{cursor:pointer;font-size:12px;color:var(--sub)}
 </details>
 <div class="auto-box">
 <label class="check"><input id="auto-recall" type="checkbox">网页输入时浮出记忆提醒（点击塞入）</label>
+<div class="pause-bar" id="pause-bar" hidden></div>
 <label class="check"><input id="auto-sync" type="checkbox">对话结束后自动静默同步</label>
 <input id="default-project" placeholder="默认限定项目（留空则自动跨项目匹配）" maxlength="60">
 <p class="sync-meta" id="sync-meta"></p>
