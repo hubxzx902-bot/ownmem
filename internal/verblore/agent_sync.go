@@ -20,32 +20,39 @@ import (
 )
 
 type SyncSessionRequest struct {
-	Device    string     `json:"device"`
-	BatchKey  string     `json:"batch_key"`
-	Client    string     `json:"client"`
-	SessionID string     `json:"session_id"`
-	Workspace string     `json:"workspace,omitempty"`
-	Repo      string     `json:"repo,omitempty"`
-	Project   string     `json:"project,omitempty"`
-	Title     string     `json:"title,omitempty"`
-	Kind      string     `json:"kind,omitempty"`
-	At        string     `json:"at,omitempty"`
-	Revision  float64    `json:"revision,omitempty"`
-	Messages  []Message  `json:"messages"`
-	Files     []SyncFile `json:"files,omitempty"`
+	Device       string     `json:"device"`
+	BatchKey     string     `json:"batch_key"`
+	Client       string     `json:"client"`
+	SessionID    string     `json:"session_id"`
+	Workspace    string     `json:"workspace,omitempty"`
+	Repo         string     `json:"repo,omitempty"`
+	Remote       string     `json:"remote,omitempty"`
+	GitBranch    string     `json:"git_branch,omitempty"`
+	GitHead      string     `json:"git_head,omitempty"`
+	GitDirty     int        `json:"git_dirty,omitempty"`
+	ParentMemory string     `json:"parent_memory,omitempty"`
+	Project      string     `json:"project,omitempty"`
+	Title        string     `json:"title,omitempty"`
+	Kind         string     `json:"kind,omitempty"`
+	At           string     `json:"at,omitempty"`
+	Revision     float64    `json:"revision,omitempty"`
+	Messages     []Message  `json:"messages"`
+	Files        []SyncFile `json:"files,omitempty"`
 }
 
 type SyncReceipt struct {
-	ID        string  `json:"id"`
-	Project   string  `json:"project,omitempty"`
-	Revision  float64 `json:"revision"`
-	Turns     int     `json:"turns"`
-	Added     int     `json:"added,omitempty"`
-	Updated   int     `json:"updated,omitempty"`
-	Files     int     `json:"files,omitempty"`
-	Skipped   bool    `json:"skipped,omitempty"`
-	Duplicate bool    `json:"duplicate,omitempty"`
-	Removed   bool    `json:"removed,omitempty"`
+	ID           string  `json:"id"`
+	Project      string  `json:"project,omitempty"`
+	ThreadID     string  `json:"thread_id,omitempty"`
+	ParentMemory string  `json:"parent_memory,omitempty"`
+	Revision     float64 `json:"revision"`
+	Turns        int     `json:"turns"`
+	Added        int     `json:"added,omitempty"`
+	Updated      int     `json:"updated,omitempty"`
+	Files        int     `json:"files,omitempty"`
+	Skipped      bool    `json:"skipped,omitempty"`
+	Duplicate    bool    `json:"duplicate,omitempty"`
+	Removed      bool    `json:"removed,omitempty"`
 }
 
 // syncSession handles idempotent incremental session uploads from remote or
@@ -103,6 +110,10 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 	extract := true
 	boundRoot := ""
 	existingBound := false
+	reqRemote := normalizeGitRemoteURL(req.Remote)
+	if reqRemote == "" && strings.TrimSpace(req.Remote) != "" {
+		reqRemote = strings.ToLower(strings.TrimSpace(req.Remote))
+	}
 	if req.Workspace != "" {
 		if b, ok := s.bindingFor(req.Workspace); ok {
 			existingBound = true
@@ -120,11 +131,19 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 			boundRoot = w.Root
 			extract = w.Extract
 			if project == "" {
-				if repo := strings.TrimSpace(req.Repo); repo != "" {
-					if matched, err := s.resolve(OverviewInput{Project: repo}); err == nil && matched != "" {
-						project = matched
-					} else {
-						project = s.matchWorkspaceProject(repo)
+				if reqRemote != "" {
+					if rb, ok := s.bindingForRemote(reqRemote); ok && rb.Project != "" {
+						project = rb.Project
+						extract = rb.Extract
+					}
+				}
+				if project == "" {
+					if repo := strings.TrimSpace(req.Repo); repo != "" {
+						if matched, err := s.resolve(OverviewInput{Project: repo, Remote: reqRemote}); err == nil && matched != "" {
+							project = matched
+						} else {
+							project = s.matchWorkspaceProject(repo)
+						}
 					}
 				}
 				if project == "" || project == defaultProject {
@@ -132,11 +151,18 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 				}
 			}
 		}
-	} else if project == "" && strings.TrimSpace(req.Repo) != "" {
-		if matched, err := s.resolve(OverviewInput{Project: req.Repo}); err == nil && matched != "" {
-			project = matched
-		} else {
-			project = s.matchWorkspaceProject(req.Repo)
+	} else if project == "" && (reqRemote != "" || strings.TrimSpace(req.Repo) != "") {
+		if reqRemote != "" {
+			if rb, ok := s.bindingForRemote(reqRemote); ok && rb.Project != "" {
+				project = rb.Project
+			}
+		}
+		if project == "" && strings.TrimSpace(req.Repo) != "" {
+			if matched, err := s.resolve(OverviewInput{Project: req.Repo, Remote: reqRemote}); err == nil && matched != "" {
+				project = matched
+			} else {
+				project = s.matchWorkspaceProject(req.Repo)
+			}
 		}
 	}
 	if project == "" || project == defaultProject {
@@ -158,10 +184,21 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 	if req.At != "" {
 		started, _ = parseTime(req.At)
 	}
+	gitBranch := excerpt(strings.TrimSpace(req.GitBranch), 80)
+	gitHead := excerpt(strings.TrimSpace(req.GitHead), 96)
+	if privateText(gitHead) {
+		gitHead = ""
+	}
+	gitDirty := max(0, req.GitDirty)
+	explicitParent := strings.TrimSpace(req.ParentMemory)
+	if explicitParent != "" && !safeSession.MatchString(explicitParent) {
+		explicitParent = ""
+	}
 	m := Memory{
 		Meta: Meta{
 			ID: id, Title: title, Source: req.Client, Channel: "hook", Writer: req.Client,
 			Project: project, Kind: kind, At: started, File: req.SessionID,
+			ParentMemory: explicitParent, GitBranch: gitBranch, GitHead: gitHead, GitDirty: gitDirty,
 		},
 		Messages: cleaned,
 		revision: req.Revision,
@@ -216,6 +253,14 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 				fc, ferr := saveMemoryFilesTx(tx, id, req.Files)
 				if ferr != nil {
 					return ferr
+				}
+				if gitBranch != "" || gitHead != "" || gitDirty > 0 {
+					_, _ = tx.ExecContext(ctx, `UPDATE memories SET git_branch=CASE WHEN ?<>'' THEN ? ELSE git_branch END, git_head=CASE WHEN ?<>'' THEN ? ELSE git_head END, git_dirty=CASE WHEN ?<>'' OR ?>0 THEN ? ELSE git_dirty END WHERE id=?`,
+						gitBranch, gitBranch, gitHead, gitHead, gitBranch, gitDirty, gitDirty, id)
+					_, _ = tx.ExecContext(ctx, `UPDATE handoffs SET device=?, git_branch=CASE WHEN ?<>'' THEN ? ELSE git_branch END, git_head=CASE WHEN ?<>'' THEN ? ELSE git_head END, git_dirty=CASE WHEN ?<>'' OR ?>0 THEN ? ELSE git_dirty END WHERE memory=?`,
+						req.Device, gitBranch, gitBranch, gitHead, gitHead, gitBranch, gitDirty, gitDirty, id)
+				} else if req.Device != "" {
+					_, _ = tx.ExecContext(ctx, `UPDATE handoffs SET device=? WHERE memory=? AND device=''`, req.Device, id)
 				}
 				if fc > 0 {
 					if _, ferr = tx.ExecContext(ctx, "UPDATE memories SET saved=? WHERE id=?", stamp(), id); ferr != nil {
@@ -283,9 +328,28 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 				return err
 			}
 		}
+		if boundRoot != "" && reqRemote != "" {
+			_, _ = tx.ExecContext(ctx, "UPDATE bindings SET repo_remote=? WHERE root=? AND repo_remote=''", reqRemote, boundRoot)
+		}
 		if boundRoot != "" {
 			if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO sync_sources VALUES(?,?,?,?,?)", m.ID, boundRoot, req.SessionID, req.Client, len(m.Messages)); err != nil {
 				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE handoffs SET device=?, git_branch=CASE WHEN ?<>'' THEN ? ELSE git_branch END, git_head=CASE WHEN ?<>'' THEN ? ELSE git_head END, git_dirty=CASE WHEN ?<>'' OR ?>0 THEN ? ELSE git_dirty END WHERE memory=?`,
+			req.Device, gitBranch, gitBranch, gitHead, gitHead, gitBranch, gitDirty, gitDirty, m.ID); err != nil {
+			return err
+		}
+		parentID := explicitParent
+		if parentID == "" && changes.Added > 0 {
+			parentID = lookupResumeIntentTx(tx, m.Project, req.Device, m.ID)
+		}
+		var threadID string
+		if parentID != "" && parentID != m.ID {
+			if tid, lerr := linkThreadChainTx(tx, m.ID, parentID); lerr != nil {
+				return lerr
+			} else {
+				threadID = tid
 			}
 		}
 		if err = deriveRules(tx, m); err != nil {
@@ -300,7 +364,8 @@ func (s *Store) syncSession(ctx context.Context, req SyncSessionRequest) (SyncRe
 			return err
 		}
 		receipt = SyncReceipt{
-			ID: m.ID, Project: m.Project, Revision: m.revision, Turns: len(m.Messages),
+			ID: m.ID, Project: m.Project, ThreadID: threadID, ParentMemory: parentID,
+			Revision: m.revision, Turns: len(m.Messages),
 			Added: changes.Added, Updated: changes.Updated, Files: filesChanged,
 		}
 		return nil
@@ -458,11 +523,7 @@ type syncOptions struct {
 
 func loadSyncState(path string) (syncState, error) {
 	st := syncState{Cursors: map[string]syncCursor{}}
-	host, _ := os.Hostname()
-	if host == "" {
-		host = "local-device"
-	}
-	st.Device = excerpt(host, 48)
+	st.Device = localDeviceName()
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return st, nil
@@ -476,8 +537,13 @@ func loadSyncState(path string) (syncState, error) {
 	if st.Cursors == nil {
 		st.Cursors = map[string]syncCursor{}
 	}
-	if st.Device == "" {
-		st.Device = excerpt(host, 48)
+	// Prefer explicit local device alias/env over stale cached hostname.
+	if configured := sanitizeDeviceName(envFirst("VERBLORE_DEVICE", "OWNMEM_DEVICE")); configured != "" {
+		st.Device = configured
+	} else if saved := readSavedDeviceName(); saved != "" {
+		st.Device = saved
+	} else if st.Device == "" {
+		st.Device = localDeviceName()
 	}
 	return st, nil
 }
@@ -693,20 +759,27 @@ func syncOnceWithOptions(ctx context.Context, home, server, platform, statePath 
 			}
 		}
 		refFiles, refMtimes := collectReferencedFiles(msgs, item.client, sid, item.path, syncWorkspace, home)
+		gitSnap := detectGitSnapshot(syncWorkspace, true)
+		parentMem := extractConversationParentID(item.path, item.client)
 		filesFP := syncFilesFingerprint(refFiles)
-		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", item.client, sid, item.size, item.modNano, filesFP))[:32]
+		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s\x00%s\x00%d", item.client, sid, item.size, item.modNano, filesFP, gitSnap.Branch, gitSnap.Dirty))[:32]
 		payload := SyncSessionRequest{
-			Device:    st.Device,
-			BatchKey:  batchKey,
-			Client:    item.client,
-			SessionID: sid,
-			Workspace: syncWorkspace,
-			Repo:      detectGitRepoName(syncWorkspace),
-			Project:   filterProject,
-			At:        started,
-			Revision:  messagesMaxRevision(msgs, item.modNano),
-			Messages:  msgs,
-			Files:     refFiles,
+			Device:       st.Device,
+			BatchKey:     batchKey,
+			Client:       item.client,
+			SessionID:    sid,
+			Workspace:    syncWorkspace,
+			Repo:         gitSnap.Repo,
+			Remote:       gitSnap.Remote,
+			GitBranch:    gitSnap.Branch,
+			GitHead:      gitSnap.Head,
+			GitDirty:     gitSnap.Dirty,
+			ParentMemory: parentMem,
+			Project:      filterProject,
+			At:           started,
+			Revision:     messagesMaxRevision(msgs, item.modNano),
+			Messages:     msgs,
+			Files:        refFiles,
 		}
 		rec, e := postSyncSession(ctx, httpClient, origin, token, payload)
 		if e != nil {
@@ -848,11 +921,7 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 		return 0, 0, 0, err
 	}
 
-	host, _ := os.Hostname()
-	if host == "" {
-		host = "local-device"
-	}
-	device := excerpt(host, 48)
+	device := localDeviceName()
 	httpClient := loopbackClient(30 * time.Second)
 	defer httpClient.CloseIdleConnections()
 
@@ -937,19 +1006,26 @@ func flushRemoteSpool(ctx context.Context, home, server, platform, spoolDir stri
 			cachedToken = tok
 		}
 		refFiles, _ := collectReferencedFiles(msgs, ev.Client, ev.Session, path, workspace, home)
+		gitSnap := detectGitSnapshot(workspace, true)
+		parentMem := extractConversationParentID(path, ev.Client)
 		filesFP := syncFilesFingerprint(refFiles)
-		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", ev.Client, ev.Session, stat.Size(), stat.ModTime().UnixNano(), filesFP))[:32]
+		batchKey := digest(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s\x00%s\x00%d", ev.Client, ev.Session, stat.Size(), stat.ModTime().UnixNano(), filesFP, gitSnap.Branch, gitSnap.Dirty))[:32]
 		payload := SyncSessionRequest{
-			Device:    device,
-			BatchKey:  batchKey,
-			Client:    ev.Client,
-			SessionID: ev.Session,
-			Workspace: workspace,
-			Repo:      detectGitRepoName(workspace),
-			At:        started,
-			Revision:  messagesMaxRevision(msgs, stat.ModTime().UnixNano()),
-			Messages:  msgs,
-			Files:     refFiles,
+			Device:       device,
+			BatchKey:     batchKey,
+			Client:       ev.Client,
+			SessionID:    ev.Session,
+			Workspace:    workspace,
+			Repo:         gitSnap.Repo,
+			Remote:       gitSnap.Remote,
+			GitBranch:    gitSnap.Branch,
+			GitHead:      gitSnap.Head,
+			GitDirty:     gitSnap.Dirty,
+			ParentMemory: parentMem,
+			At:           started,
+			Revision:     messagesMaxRevision(msgs, stat.ModTime().UnixNano()),
+			Messages:     msgs,
+			Files:        refFiles,
 		}
 		rec, e := postSyncSession(ctx, httpClient, origin, cachedToken, payload)
 		if e != nil {

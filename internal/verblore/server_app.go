@@ -136,7 +136,9 @@ func Run() {
 	flushSpool := flag.Bool("flush-spool", false, "将本机远程 Stop Hook 待发队列推送到 Verblore 后退出")
 	hookRefresh := flag.Bool("hook-refresh", false, "后台异步刷新本机远程 SessionStart Hook 缓存后退出")
 	setupMode := flag.Bool("setup", false, "一键完成浏览器授权并安全合并 Codex / Antigravity 的 MCP 与 Hook 配置")
+	deviceName := flag.String("device", "", "可选，与 -setup / -resume 搭配指定本机可读设备名（如 company-mac、home-win）")
 	resumeID := flag.String("resume", "", "按记忆 ID（或 latest）拉取跨端续聊上下文并一键拉起 Codex 或 Antigravity 新会话")
+	resumeBatch := flag.Int("resume-batch", 0, "一键拉取其他设备近期未收尾的活跃交接并批量创建 Antigravity 续聊会话（1 至 5）")
 	resumeTurns := flag.Int("resume-turns", defaultResumeTurns, "与 -resume 搭配，附带最近几轮原文（0 表示仅摘要与结论，最多 16）")
 	resumeNote := flag.String("resume-note", "", "与 -resume 搭配，补充给目标 AI 的下一步指示")
 	resumePrint := flag.Bool("resume-print", false, "与 -resume 搭配，仅输出组装好的续聊提示词到标准输出而不拉起客户端")
@@ -220,6 +222,7 @@ func Run() {
 			Port:          *port,
 			Client:        *mcpClient,
 			Workspace:     *workspace,
+			Device:        *deviceName,
 			NoBrowser:     *noBrowser,
 			WorkerBackend: *workerBackend,
 		})
@@ -296,6 +299,26 @@ func Run() {
 		}
 		return
 	}
+	if *resumeBatch > 0 {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if _, err := runResumeBatchCLI(ctx, ResumeCLIOptions{
+			Client:    *mcpClient,
+			Server:    *serverURL,
+			Port:      *port,
+			Workspace: *workspace,
+			Project:   *syncProject,
+			Device:    *deviceName,
+			Turns:     *resumeTurns,
+			TurnsSet:  resumeTurnsSet,
+			Note:      *resumeNote,
+			PrintOnly: *resumePrint,
+			Batch:     *resumeBatch,
+		}); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if strings.TrimSpace(*resumeID) != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -306,6 +329,7 @@ func Run() {
 			Port:      *port,
 			Workspace: *workspace,
 			Project:   *syncProject,
+			Device:    *deviceName,
 			Turns:     *resumeTurns,
 			TurnsSet:  resumeTurnsSet,
 			Note:      *resumeNote,
@@ -546,14 +570,19 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		out, err := s.listSessions(r.Context(), base, SessionListInput{
-			Project:   q.Get("project"),
-			Workspace: q.Get("workspace"),
-			Repo:      q.Get("repo"),
-			Source:    strings.Join(q["source"], ","),
-			Device:    q.Get("device"),
-			Query:     q.Get("q"),
-			Limit:     limit,
-			Offset:    offset,
+			Project:          q.Get("project"),
+			Workspace:        q.Get("workspace"),
+			Repo:             q.Get("repo"),
+			Remote:           q.Get("remote"),
+			Source:           strings.Join(q["source"], ","),
+			Device:           q.Get("device"),
+			ExcludeDevice:    q.Get("exclude_device"),
+			OtherDevicesOnly: q.Get("other_devices_only") == "1" || q.Get("other_devices_only") == "true",
+			ActiveOnly:       q.Get("active_only") == "1" || q.Get("active_only") == "true",
+			ThreadID:         q.Get("thread_id"),
+			Query:            q.Get("q"),
+			Limit:            limit,
+			Offset:           offset,
 		})
 		respond(w, out, err)
 	})
@@ -720,6 +749,9 @@ func (s *Store) serverHandler(base string, auth *accessControl) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if dev := sanitizeDeviceName(r.Header.Get(deviceHeaderName)); dev != "" {
+			r = r.WithContext(withRequestDevice(r.Context(), dev))
+		}
 		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && !isGzipSkipPath(r.URL.Path) {
 			gzw := &gzipResponseWriter{ResponseWriter: w}
 			defer gzw.Close()

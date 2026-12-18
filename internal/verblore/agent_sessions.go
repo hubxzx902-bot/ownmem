@@ -22,30 +22,43 @@ type SyncStatus struct {
 }
 
 type SessionListInput struct {
-	Project   string `json:"project,omitempty" jsonschema:"可选，按项目名筛选"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"可选，按工作区绝对路径筛选"`
-	Repo      string `json:"repo,omitempty" jsonschema:"可选，按 Git 仓库名跨设备对齐项目"`
-	Source    string `json:"source,omitempty" jsonschema:"可选，按平台筛选，多个用英文逗号分隔，如 Codex,Antigravity"`
-	Device    string `json:"device,omitempty" jsonschema:"可选，按同步设备名筛选"`
-	Query     string `json:"query,omitempty" jsonschema:"可选，标题或内容关键词快速筛选"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"返回条数，默认 20，最多 100"`
-	Offset    int    `json:"offset,omitempty" jsonschema:"分页偏移量，默认 0"`
+	Project          string `json:"project,omitempty" jsonschema:"可选，按项目名筛选"`
+	Workspace        string `json:"workspace,omitempty" jsonschema:"可选，按工作区绝对路径筛选"`
+	Repo             string `json:"repo,omitempty" jsonschema:"可选，按 Git 仓库名跨设备对齐项目"`
+	Remote           string `json:"remote,omitempty" jsonschema:"可选，规范化 Git Remote 指纹，跨操作系统对齐项目"`
+	Source           string `json:"source,omitempty" jsonschema:"可选，按平台筛选，多个用英文逗号分隔，如 Codex,Antigravity"`
+	Device           string `json:"device,omitempty" jsonschema:"可选，按同步设备名筛选"`
+	ExcludeDevice    string `json:"exclude_device,omitempty" jsonschema:"可选，排除指定同步设备名"`
+	OtherDevicesOnly bool   `json:"other_devices_only,omitempty" jsonschema:"为 true 时自动排除当前设备，仅列出其他设备的同步会话"`
+	ActiveOnly       bool   `json:"active_only,omitempty" jsonschema:"为 true 时仅列出仍有活跃未收尾交接（未 dismiss 且未被新会话接管）的会话"`
+	ThreadID         string `json:"thread_id,omitempty" jsonschema:"可选，按连续任务线 thread_id 查看该线的历次跨设备接续"`
+	Query            string `json:"query,omitempty" jsonschema:"可选，标题或内容关键词快速筛选"`
+	Limit            int    `json:"limit,omitempty" jsonschema:"返回条数，默认 20，最多 100"`
+	Offset           int    `json:"offset,omitempty" jsonschema:"分页偏移量，默认 0"`
 }
 
 type SessionSummary struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Project  string `json:"project"`
-	Source   string `json:"source"`
-	Device   string `json:"device,omitempty"`
-	Channel  string `json:"channel,omitempty"`
-	Count    int    `json:"count"`
-	Files    int    `json:"files,omitempty"`
-	Favorite bool   `json:"favorite,omitempty"`
-	At       string `json:"at,omitempty"`
-	Saved    string `json:"saved"`
-	Preview  string `json:"preview,omitempty"`
-	Link     string `json:"link"`
+	ID            string   `json:"id"`
+	Title         string   `json:"title"`
+	Project       string   `json:"project"`
+	Source        string   `json:"source"`
+	Device        string   `json:"device,omitempty"`
+	Channel       string   `json:"channel,omitempty"`
+	Count         int      `json:"count"`
+	Files         int      `json:"files,omitempty"`
+	Artifacts     []string `json:"artifacts,omitempty"`
+	GitBranch     string   `json:"git_branch,omitempty"`
+	GitHead       string   `json:"git_head,omitempty"`
+	GitDirty      int      `json:"git_dirty,omitempty"`
+	ParentMemory  string   `json:"parent_memory,omitempty"`
+	ThreadID      string   `json:"thread_id,omitempty"`
+	HandoffActive bool     `json:"handoff_active,omitempty"`
+	SupersededBy  string   `json:"superseded_by,omitempty"`
+	Favorite      bool     `json:"favorite,omitempty"`
+	At            string   `json:"at,omitempty"`
+	Saved         string   `json:"saved"`
+	Preview       string   `json:"preview,omitempty"`
+	Link          string   `json:"link"`
 }
 
 type SessionList struct {
@@ -117,9 +130,15 @@ func (s *Store) listSessions(ctx context.Context, base string, in SessionListInp
 	in.Project = strings.TrimSpace(in.Project)
 	in.Workspace = strings.TrimSpace(in.Workspace)
 	in.Repo = strings.TrimSpace(in.Repo)
+	in.Remote = strings.TrimSpace(in.Remote)
 	in.Source = strings.TrimSpace(in.Source)
-	in.Device = strings.TrimSpace(in.Device)
+	in.Device = sanitizeDeviceName(in.Device)
+	in.ExcludeDevice = sanitizeDeviceName(in.ExcludeDevice)
+	in.ThreadID = strings.TrimSpace(in.ThreadID)
 	in.Query = strings.TrimSpace(in.Query)
+	if in.OtherDevicesOnly && in.ExcludeDevice == "" {
+		in.ExcludeDevice = requestDeviceFromContext(ctx)
+	}
 
 	sc := authScopeFromContext(ctx)
 	cacheKey := ""
@@ -142,8 +161,8 @@ func (s *Store) listSessions(ctx context.Context, base string, in SessionListInp
 	}
 
 	resolvedProject := ""
-	if in.Project != "" || in.Workspace != "" || in.Repo != "" {
-		name, err := s.resolve(OverviewInput{Project: in.Project, Workspace: in.Workspace, Repo: in.Repo})
+	if in.Project != "" || in.Workspace != "" || in.Repo != "" || in.Remote != "" {
+		name, err := s.resolve(OverviewInput{Project: in.Project, Workspace: in.Workspace, Repo: in.Repo, Remote: in.Remote})
 		if err != nil {
 			return out, err
 		}
@@ -170,8 +189,20 @@ func (s *Store) listSessions(ctx context.Context, base string, in SessionListInp
 	}
 	cond, args = withSources(cond, args, in.Source)
 	if in.Device != "" {
-		cond += " AND EXISTS(SELECT 1 FROM sync_receipts sr WHERE sr.memory_id=m.id AND sr.device=?)"
-		args = append(args, in.Device)
+		cond += " AND (EXISTS(SELECT 1 FROM sync_receipts sr WHERE sr.memory_id=m.id AND lower(sr.device)=lower(?)) OR EXISTS(SELECT 1 FROM handoffs h WHERE h.memory=m.id AND lower(h.device)=lower(?)))"
+		args = append(args, in.Device, in.Device)
+	}
+	if in.ExcludeDevice != "" {
+		cond += " AND coalesce((SELECT nullif(h.device,'') FROM handoffs h WHERE h.memory=m.id), (SELECT sr.device FROM sync_receipts sr WHERE sr.memory_id=m.id ORDER BY sr.created_at DESC LIMIT 1), '') <> ''"
+		cond += " AND lower(coalesce((SELECT nullif(h.device,'') FROM handoffs h WHERE h.memory=m.id), (SELECT sr.device FROM sync_receipts sr WHERE sr.memory_id=m.id ORDER BY sr.created_at DESC LIMIT 1), '')) <> lower(?)"
+		args = append(args, in.ExcludeDevice)
+	}
+	if in.ActiveOnly {
+		cond += " AND EXISTS(SELECT 1 FROM handoffs h WHERE h.memory=m.id AND h.dismissed=0 AND h.superseded_by='')"
+	}
+	if in.ThreadID != "" {
+		cond += " AND (m.thread_id=? OR m.id=?)"
+		args = append(args, in.ThreadID, in.ThreadID)
 	}
 	if in.Query != "" {
 		like := "%" + strings.ToLower(in.Query) + "%"
@@ -195,8 +226,13 @@ func (s *Store) listSessions(ctx context.Context, base string, in SessionListInp
 
 	q := `SELECT m.id, m.title, m.project, m.source, coalesce(m.channel,''), m.count, m.favorite, m.at, m.saved,
  coalesce(nullif(m.preview,''), (SELECT p.passage FROM parts p WHERE p.memory=m.id ORDER BY p.id LIMIT 1), ''),
- coalesce((SELECT sr.device FROM sync_receipts sr WHERE sr.memory_id=m.id ORDER BY sr.created_at DESC LIMIT 1), ''),
- (SELECT count(*) FROM memory_files mf WHERE mf.memory=m.id)
+ coalesce((SELECT nullif(h.device,'') FROM handoffs h WHERE h.memory=m.id), (SELECT sr.device FROM sync_receipts sr WHERE sr.memory_id=m.id ORDER BY sr.created_at DESC LIMIT 1), ''),
+ (SELECT count(*) FROM memory_files mf WHERE mf.memory=m.id),
+ coalesce(m.git_branch,''), coalesce(m.git_head,''), m.git_dirty,
+ coalesce(m.parent_memory,''), coalesce(m.thread_id,''),
+ coalesce((SELECT CASE WHEN h.dismissed=0 AND h.superseded_by='' THEN 1 ELSE 0 END FROM handoffs h WHERE h.memory=m.id), 0),
+ coalesce((SELECT h.superseded_by FROM handoffs h WHERE h.memory=m.id), ''),
+ coalesce((SELECT group_concat(mf.name, ',') FROM memory_files mf WHERE mf.memory=m.id AND (mf.source_path LIKE 'artifact/%' OR lower(mf.name) IN ('task.md','implementation_plan.md','design.md','walkthrough.md'))), '')
  FROM memories m
  WHERE ` + cond + `
  ORDER BY m.saved DESC, m.at DESC, m.id
@@ -209,9 +245,19 @@ func (s *Store) listSessions(ctx context.Context, base string, in SessionListInp
 	defer rows.Close()
 	for rows.Next() {
 		var item SessionSummary
-		var rawPreview string
-		if err = rows.Scan(&item.ID, &item.Title, &item.Project, &item.Source, &item.Channel, &item.Count, &item.Favorite, &item.At, &item.Saved, &rawPreview, &item.Device, &item.Files); err != nil {
+		var rawPreview, artRaw string
+		var handoffActive int
+		if err = rows.Scan(&item.ID, &item.Title, &item.Project, &item.Source, &item.Channel, &item.Count, &item.Favorite, &item.At, &item.Saved, &rawPreview, &item.Device, &item.Files, &item.GitBranch, &item.GitHead, &item.GitDirty, &item.ParentMemory, &item.ThreadID, &handoffActive, &item.SupersededBy, &artRaw); err != nil {
 			return out, err
+		}
+		item.HandoffActive = handoffActive > 0
+		if artRaw != "" {
+			for _, a := range strings.Split(artRaw, ",") {
+				a = strings.TrimSpace(a)
+				if a != "" && !slices.Contains(item.Artifacts, a) {
+					item.Artifacts = append(item.Artifacts, a)
+				}
+			}
 		}
 		item.Preview = preview(rawPreview, in.Query)
 		item.Link = link(base, item.ID, 0, 0)

@@ -101,23 +101,27 @@ function quickstart(client) {
   }
   const platform = name.toLowerCase();
   const extra = isRemote ? '' : ' --workspace /你的项目绝对路径';
-  const oneLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform}${extra}`;
-  const bothLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client all${extra}`;
+  const oneLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client ${platform} --device company-mac${extra}`;
+  const bothLiner = `curl -fsSL ${location.origin}/install.sh | sh -s -- --client all --device company-mac${extra}`;
   const winExtra = isRemote ? '' : ' -Workspace C:\\你的项目路径';
-  const winOneLiner = `& ([scriptblock]::Create((irm ${location.origin}/install.ps1))) -Client ${platform}${winExtra}`;
-  const winBothLiner = `& ([scriptblock]::Create((irm ${location.origin}/install.ps1))) -Client all${winExtra}`;
+  const winOneLiner = `& ([scriptblock]::Create((irm ${location.origin}/install.ps1))) -Client ${platform} -Device home-win${winExtra}`;
+  const winBothLiner = `& ([scriptblock]::Create((irm ${location.origin}/install.ps1))) -Client all -Device home-win${winExtra}`;
+  const batchResume = `verblore -resume-batch 3 -mcp-client antigravity ${isRemote ? `-server ${location.origin}` : `-port ${location.port || '17836'}`}`;
   const backfill = `verblore -sync -sync-once -mcp-client ${platform} ${isRemote ? `-server ${location.origin}` : `-port ${location.port || '17836'}`} -workspace /你的项目绝对路径`;
-  return `# 1) macOS / Linux 新电脑终端一键接入（自动安装 verblore、浏览器授权、配置 MCP/Hook 与 15 分钟整理 Worker）
+  return `# 1) macOS / Linux 新电脑终端一键接入（--device 可自定义本机别名，跨设备交接更清晰）
 ${oneLiner}
 
 # 同时配置 Codex 与 Antigravity：
 ${bothLiner}
 
-# 2) Windows PowerShell 一键接入（自动下载 verblore.exe、写入 PATH、配置 MCP/Hook 与计划任务）
+# 2) Windows PowerShell 一键接入（-Device 可自定义本机别名，自动写入 PATH 与计划任务）
 ${winOneLiner}
 
 # Windows 同时配置 Codex 与 Antigravity：
 ${winBothLiner}
+
+# 3) 换设备后一键把另一台电脑未收尾的活跃交接批量拉进 Antigravity：
+${batchResume}
 
 # 3) 如需一次性补传本机已有历史会话（跨设备全量入云盘），手动执行：
 ${backfill}`;

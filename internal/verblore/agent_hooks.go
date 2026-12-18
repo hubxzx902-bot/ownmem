@@ -21,11 +21,13 @@ import (
 )
 
 const (
-	hookStartupCacheTTL     = 15 * time.Minute
-	hookStartupNegativeTTL  = 2 * time.Minute
-	hookStartupRefreshAfter = 60 * time.Second
-	hookInflightTTL         = 8 * time.Second
-	hookRefreshLockTTL      = 30 * time.Second
+	hookStartupCacheTTL       = 15 * time.Minute
+	hookStartupNegativeTTL    = 2 * time.Minute
+	hookStartupRefreshAfter   = 60 * time.Second
+	hookStartupFastRefreshMax = 450 * time.Millisecond
+	hookInflightTTL           = 8 * time.Second
+	hookRefreshLockTTL        = 30 * time.Second
+	maxHookContextBytes       = 4096
 )
 
 type hookStartupCacheEntry struct {
@@ -61,6 +63,8 @@ type HookRequest struct {
 	Session string `json:"session"`
 	Root    string `json:"workspace"`
 	Repo    string `json:"repo,omitempty"`
+	Remote  string `json:"remote,omitempty"`
+	Device  string `json:"device,omitempty"`
 	Client  string `json:"client"`
 	Event   string `json:"event"`
 	Query   string `json:"query"`
@@ -152,7 +156,7 @@ func hookCacheDir(bucket string) (string, error) {
 }
 
 func hookStartupCacheKey(client, root, repo string) string {
-	return digest(client + "\x00" + filepath.Clean(root) + "\x00" + strings.ToLower(strings.TrimSpace(repo)))[:32]
+	return digest(client + "\x00" + filepath.Clean(root) + "\x00" + strings.ToLower(strings.TrimSpace(repo)) + "\x00" + strings.ToLower(localDeviceName()))[:32]
 }
 
 func hookSessionStateKey(client, session string) string {
@@ -418,11 +422,14 @@ func refreshHookStartupCache(ctx context.Context, kind, root, server string, por
 	if err != nil {
 		return err
 	}
-	repo := detectGitRepoName(root)
+	snap := detectGitSnapshot(root, false)
+	repo := snap.Repo
 	reqBody := HookRequest{
 		Session: randomHookRefreshSession(),
 		Root:    root,
 		Repo:    repo,
+		Remote:  snap.Remote,
+		Device:  localDeviceName(),
 		Client:  client,
 		Event:   "SessionStart",
 	}
@@ -444,10 +451,10 @@ func refreshHookStartupCache(ctx context.Context, kind, root, server string, por
 		return fmt.Errorf("刷新启动缓存失败 (HTTP %d)", response.StatusCode)
 	}
 	var out HookOutput
-	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&out); err != nil {
 		return err
 	}
-	if len(out.Context) > 1600 {
+	if len(out.Context) > maxHookContextBytes {
 		out.Context = ""
 	}
 	writeHookStartupCache(bucket, hookStartupCacheKey(client, root, repo), out.Context)
@@ -602,9 +609,12 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	if err != nil {
 		return empty
 	}
-	repo := detectGitRepoName(root)
+	snap := detectGitSnapshot(root, false)
+	repo := snap.Repo
+	curDevice := localDeviceName()
 	sessionKey := hookSessionStateKey(client, input.Session)
 	startupCacheKey := hookStartupCacheKey(client, root, repo)
+	var staleFallback *hookStartupCacheEntry
 
 	if server != "" {
 		st := readHookSessionState(bucket, sessionKey)
@@ -621,15 +631,19 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 				if entry.Context != "" {
 					ttl = hookStartupCacheTTL
 				}
-				if age < ttl {
+				if age < hookStartupRefreshAfter {
 					st.StartupDone = true
 					st.StartupAt = time.Now().Unix()
 					st.SeenLines = hookEvidenceLines(entry.Context)
 					writeHookSessionState(bucket, sessionKey, st)
-					if age >= hookStartupRefreshAfter {
-						spawnHookRefresh(kind, root, origin, bucket, startupCacheKey, port)
-					}
 					return formatHookResponse(client, input.Event, entry.Context)
+				}
+				if age < ttl {
+					// Cache is still usable as fallback, but older than 60s (e.g. laptop
+					// resumed from sleep). Try a fast live fetch first to pick up fresh
+					// cross-device handoffs; fall back cleanly to cached context on timeout.
+					eCopy := entry
+					staleFallback = &eCopy
 				}
 			}
 		} else {
@@ -640,11 +654,27 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 		}
 	}
 
-	req := HookRequest{Session: input.Session, Root: root, Repo: repo, Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
+	req := HookRequest{Session: input.Session, Root: root, Repo: repo, Remote: snap.Remote, Device: curDevice, Client: client, Event: input.Event, Query: excerpt(input.Prompt, 190)}
 	raw, _ := json.Marshal(req)
 	timeout := 360 * time.Millisecond
 	if server != "" {
-		timeout = 1800 * time.Millisecond
+		if staleFallback != nil {
+			timeout = hookStartupFastRefreshMax
+		} else {
+			timeout = 1800 * time.Millisecond
+		}
+	}
+	fallbackCached := func() any {
+		if staleFallback == nil {
+			return empty
+		}
+		st := readHookSessionState(bucket, sessionKey)
+		st.StartupDone = true
+		st.StartupAt = time.Now().Unix()
+		st.SeenLines = hookEvidenceLines(staleFallback.Context)
+		writeHookSessionState(bucket, sessionKey, st)
+		spawnHookRefresh(kind, root, origin, bucket, startupCacheKey, port)
+		return formatHookResponse(client, input.Event, staleFallback.Context)
 	}
 	httpClient := http.Client{
 		Timeout: timeout,
@@ -658,22 +688,22 @@ func remoteHook(input HookInput, kind, workspace, server string, port int) any {
 	defer cancel()
 	token, err := clientKeyForServer(ctx, root, kind, server, port)
 	if err != nil {
-		return empty
+		return fallbackCached()
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/hooks/context", bytes.NewReader(raw))
 	if err != nil {
-		return empty
+		return fallbackCached()
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return empty
+		return fallbackCached()
 	}
 	defer response.Body.Close()
 	var out HookOutput
-	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&out) != nil || len(out.Context) > 1600 {
-		return empty
+	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&out) != nil || len(out.Context) > maxHookContextBytes {
+		return fallbackCached()
 	}
 	if server != "" {
 		st := readHookSessionState(bucket, sessionKey)
@@ -752,8 +782,15 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	w, ok := s.bindingFor(in.Root)
 	normRoot, _ := canonicalWorkspace(in.Root)
 	matchedByRepo := false
+	if !ok && strings.TrimSpace(in.Remote) != "" && normRoot != "" && !isRootOrHomePath(normRoot) {
+		if cand, rok := s.bindingForRemote(in.Remote); rok && cand.Recall {
+			w = cand
+			ok = true
+			matchedByRepo = true
+		}
+	}
 	if !ok && strings.TrimSpace(in.Repo) != "" && normRoot != "" && !isRootOrHomePath(normRoot) {
-		if proj, rerr := s.resolve(OverviewInput{Project: in.Repo}); rerr == nil && proj != "" {
+		if proj, rerr := s.resolve(OverviewInput{Project: in.Repo, Remote: in.Remote}); rerr == nil && proj != "" {
 			if ws, berr := s.bindings(); berr == nil {
 				for _, cand := range ws {
 					if cand.Recall && strings.EqualFold(cand.Project, proj) {
@@ -792,7 +829,7 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 		if err != nil {
 			return empty, err
 		}
-		hs, _, err = s.matchHookHandoffs(ctx, base, w.Project, in.Client, "", true)
+		hs, _, err = s.matchHookHandoffsForDevice(ctx, base, w.Project, in.Client, in.Device, "", true, &sharedQueryVec{})
 		if err != nil {
 			return empty, err
 		}
@@ -804,7 +841,7 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 		}
 		if len(fs) == 0 || continueCue {
 			var hSem bool
-			hs, hSem, err = s.matchHookHandoffsWithVec(ctx, base, w.Project, in.Client, in.Query, false, vecCache)
+			hs, hSem, err = s.matchHookHandoffsForDevice(ctx, base, w.Project, in.Client, in.Device, in.Query, false, vecCache)
 			if err != nil {
 				return empty, err
 			}
@@ -866,10 +903,10 @@ func (s *Store) hookContext(ctx context.Context, base string, in HookRequest) (H
 	if startup {
 		budget = 500
 		if len(handoffItems) > 0 {
-			budget = 840
+			budget = 960
 		}
 	} else if len(handoffItems) > 0 {
-		budget = 520
+		budget = 580
 	}
 	text, insightIDs, handoffIDs := contextBlockWithHandoffs(items, handoffItems, budget, primaryFamily)
 	if text == "" {

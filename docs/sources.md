@@ -113,25 +113,28 @@ Markdown 对话可在首个角色标题之前写 `created_at: 2025-03-06T16:20:0
 **新设备一键接入与云端实时同步（Codex / Antigravity）**　云端部署后，新电脑可直接从网页「AI 接入 → 新设备一键命令」复制执行：
 
 ```sh
-# macOS / Linux
-curl -fsSL https://<域名>/install.sh | sh -s -- --client all
+# macOS / Linux（可用 --device 指定可读设备名，如 company-mac）
+curl -fsSL https://<域名>/install.sh | sh -s -- --client all --device company-mac
 
-# Windows PowerShell
-& ([scriptblock]::Create((irm https://<域名>/install.ps1))) -Client all
+# Windows PowerShell（可用 -Device 指定可读设备名，如 home-win）
+& ([scriptblock]::Create((irm https://<域名>/install.ps1))) -Client all -Device home-win
 ```
 
-脚本自动下载并校验对应架构的 `verblore` 单文件二进制，随后执行 `verblore -setup -server https://<域名> -mcp-client all -worker-backend auto` 完成浏览器 OAuth 授权、安全合并全局 MCP 与 Hook（保留原有配置并写 `.verblore.bak` 备份），并自动为本机安装轻量 15 分钟定时整理任务（macOS `LaunchAgent` / Linux `systemd --user` timer；可用 `--no-worker` 关闭或 `--worker-backend antigravity,codex` 指定优先后端）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程）；首次遇到新工作区时自动按 Git 根目录或目录名创建项目并持久化工作区绑定（默认开启召回），已有手动绑定与关闭开关始终优先。同步与本机自动采集均会自动识别对话中通过 `file://` 或 Markdown 图片引用的本地文档/媒体（以及 Antigravity 会话的 `.user_uploaded/` 附件），在安全路径与密钥校验通过后随会话一并去重上传（单文件文本上限 2 MB、媒体/PDF/DOCX 上限 6 MB，单会话最多 12 个 / 总计 12 MB），并在网页端转为可点击预览与下载的引用文件。
+脚本自动下载并校验对应架构的 `verblore` 单文件二进制，随后执行 `verblore -setup -server https://<域名> -mcp-client all -device <设备名> -worker-backend auto` 完成浏览器 OAuth 授权、安全合并全局 MCP 与 Hook（保留原有配置并写 `.verblore.bak` 备份），并自动为本机安装轻量 15 分钟定时整理任务（macOS `LaunchAgent` / Linux `systemd --user` timer / Windows `schtasks`；可用 `--no-worker` 关闭或 `--worker-backend antigravity,codex` 指定优先后端）。启用云端 `Stop` Hook 后，每轮对话结束仅将**当前这一轮会话**落盘并异步短命推送到 `POST /api/sync/session`（不扫描历史会话、无常驻进程），同时顺带上报轻量只读 Git 现场（无凭据 `remote` 指纹、`branch`、`HEAD` 与未提交文件数，不上传代码 diff）与 Antigravity 会话的计划产物（`task.md`、`implementation_plan.md`、`design.md`、`walkthrough.md`）及 `.user_uploaded/`、`file://` 引用文件（安全路径与密钥校验通过后去重上传）。首次遇到新工作区时优先按规范化 Git Remote 指纹跨 macOS/Linux/Windows 自动对齐已有项目，次选 Git 根目录名或目录名建项并持久化绑定（默认开启召回）。
 
-**跨软件续聊（从记忆库拉回 Codex / Antigravity 继续）**　任意已入库会话（无论来自 Gemini、ChatGPT、Codex、Antigravity 还是另一台设备）均可通过三种入口打包为受控上下文并在新会话中继续，不改写任何客户端私有历史库：
+**跨设备 / 跨软件续聊（含同 Agent 跨电脑接棒：公司 Antigravity ↔ 家里 Antigravity）**　任意已入库会话均支持自动设备感知交接与受控上下文续聊，不改写任何客户端私有历史库：
 
-1. **网页端一键续聊**：在会话详情顶栏、列表右键菜单或「近期跨端交接」卡片点 **跨端续聊 / 续聊**，选择目标客户端（Codex / Antigravity / 通用网页 AI）、附带轮数（默认 6 轮、12 轮或仅摘要）与可选下一步指令，一键复制续聊提示词、MCP 口令或本机拉起命令。
-2. **MCP 直接调用 `memory_sessions` / `memory_resume`**：在已接入 Verblore MCP 的 Codex 或 Antigravity 对话中，可先用 `memory_sessions` 零门槛列出最新跨设备会话（按来源/设备/项目筛选），或直接调用 `memory_resume` 说「继续记忆 `<id>`」「接着刚才的话题继续」，一次取回进度摘要、已确认结论、引用文件与最近原文摘录。
-3. **本机 CLI 一键拉起（`-resume`）**：
+1. **自动热交接与任务线收敛**：`SessionStart` 与 `PrePrompt` Hook 及 MCP 转发器自动携带本机 `device`（支持 `VERBLORE_DEVICE` 或 `-setup -device` 配置），跨设备热交接默认保留 72 小时（覆盖跨夜与周末），不再屏蔽同平台另一台电脑的活跃会话，直接注入来源设备、Git 分支与关联计划文档摘要。续聊产生新会话同步上云后，自动串联 `thread_id` 并将旧设备交接标为已接管（`superseded`），避免往返切换重复弹出过时进度。
+2. **网页端「跨设备交接板」与一键续聊**：首页顶部交接板支持按来源设备筛选、查看 Git 分支/未提交提醒/计划文档/任务线徽章，一键「续聊」「复制交接」「原文」或「标为已收尾」。
+3. **MCP 直接调用 `memory_sessions` / `memory_resume`**：`memory_sessions` 支持 `other_devices_only=true`、`active_only=true` 与 `thread_id` 筛选；`memory_resume`（留空或传 `latest`）自动优先匹配其他设备的活跃会话，并把最新 `task.md` / `implementation_plan.md`、Git 分支现场、已确认结论与近期原文一次打包返回。
+4. **本机 CLI 一键单条或批量拉起（`-resume` / `-resume-batch`）**：
    ```sh
    verblore -resume <memory-id或latest> -mcp-client codex -server https://<域名>
    verblore -resume <memory-id或latest> -mcp-client antigravity -server https://<域名>
+   # 回家后一键把另一台电脑最近未收尾的 3 条活跃交接批量建为本机 Antigravity 新会话：
+   verblore -resume-batch 3 -mcp-client antigravity -server https://<域名>
    ```
-   Codex 会在绑定的项目目录直接拉起带上下文的交互式新会话；Antigravity 在语言服务环境下会调用 `ConversationService/CreateConversation` 自动创建新对话（在外部系统终端运行则自动复制到剪贴板）；加 `-resume-print` 可只输出提示词。
+   Codex 会在绑定的项目目录直接拉起带上下文的交互式新会话；Antigravity 在语言服务环境下会调用 `ConversationService/CreateConversation` 自动创建新对话（在外部系统终端运行则自动复制到剪贴板或输出批量交接摘要）；加 `-resume-print` 可只输出提示词。
 
 **按需补传历史会话（`-sync`）**　仅当需要把某个旧项目的历史对话补传到云端时，可手动按目录或项目过滤执行：
 

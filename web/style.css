@@ -3680,6 +3680,72 @@ label.check {
   padding-top: 8px;
 }
 
+.handoff-devices {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.handoff-dev-pill {
+  padding: 2px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--sub);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.handoff-dev-pill.active {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.handoff-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.handoff-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--rule);
+  background: var(--list);
+  color: var(--sub);
+  font-size: 10.5px;
+  line-height: 1.45;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.handoff-badge.device {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--tint);
+  font-weight: 600;
+}
+
+.handoff-badge.warn {
+  border-color: #d97706;
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.08);
+}
+
+.handoff-badge.artifact {
+  color: var(--ink);
+}
+
 .handoff-card {
   display: flex;
   flex-direction: column;

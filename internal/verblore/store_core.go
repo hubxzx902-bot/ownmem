@@ -52,6 +52,11 @@ type Meta struct {
 	AutoArchived    bool     `json:"auto_archived,omitempty"`
 	Space           string   `json:"space,omitempty"`
 	SpaceLocked     bool     `json:"space_locked,omitempty"`
+	ParentMemory    string   `json:"parent_memory,omitempty"`
+	ThreadID        string   `json:"thread_id,omitempty"`
+	GitBranch       string   `json:"git_branch,omitempty"`
+	GitHead         string   `json:"git_head,omitempty"`
+	GitDirty        int      `json:"git_dirty,omitempty"`
 }
 
 type Memory struct {
@@ -149,7 +154,7 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	// A single connection keeps sqlite pragmas and write order deterministic.
 	db.SetMaxOpenConns(1)
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 15 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err == nil && v > 16 {
 		err = errors.New("数据库版本较新，请升级应用后再打开")
 	}
 	if err == nil {
@@ -196,6 +201,9 @@ func openStore(path string, engine *Engine) (*Store, error) {
 	}
 	if err == nil && v < 15 {
 		err = initV15(db)
+	}
+	if err == nil && v < 16 {
+		err = initV16(db)
 	}
 	if err != nil {
 		db.Close()
@@ -338,8 +346,8 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 		if duplicate {
 			change.Merged++
 		}
-		_, err = tx.Exec(`INSERT INTO memories(id,title,source,project,kind,tags,at,saved,url,file,count,body,digest,revision,fingerprint,first_saved,source_updated,time_source,channel,writer,preview,space,space_locked)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Title, m.Source, m.Project, m.Kind, string(tags), m.At, m.Saved, m.URL, m.File, m.Count, body, hash, m.revision, fp, m.Saved, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText, m.Space, m.SpaceLocked)
+		_, err = tx.Exec(`INSERT INTO memories(id,title,source,project,kind,tags,at,saved,url,file,count,body,digest,revision,fingerprint,first_saved,source_updated,time_source,channel,writer,preview,space,space_locked,parent_memory,thread_id,git_branch,git_head,git_dirty)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Title, m.Source, m.Project, m.Kind, string(tags), m.At, m.Saved, m.URL, m.File, m.Count, body, hash, m.revision, fp, m.Saved, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText, m.Space, m.SpaceLocked, m.ParentMemory, m.ThreadID, m.GitBranch, m.GitHead, m.GitDirty)
 		change.Added++
 	case err != nil:
 		return err
@@ -397,7 +405,7 @@ func saveMemory(tx *sql.Tx, m *Memory, change *Change) error {
 		if old.TimeSource == "manual" || m.At == "" || (old.At != "" && m.TimeSource == "message") {
 			m.At, m.TimeSource = old.At, old.TimeSource
 		}
-		_, err = tx.Exec("UPDATE memories SET title=?,at=?,count=?,body=?,digest=?,revision=?,fingerprint=?,saved=?,url=?,file=?,source_updated=?,time_source=?,channel=?,writer=?,preview=?,retention=CASE WHEN retention='ephemeral' THEN '' ELSE retention END,retention_reason=CASE WHEN retention='ephemeral' THEN '' ELSE retention_reason END,retention_at=CASE WHEN retention='ephemeral' THEN '' ELSE retention_at END WHERE id=?", m.Title, m.At, m.Count, body, hash, m.revision, fp, stamp(), m.URL, m.File, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText, m.ID)
+		_, err = tx.Exec("UPDATE memories SET title=?,at=?,count=?,body=?,digest=?,revision=?,fingerprint=?,saved=?,url=?,file=?,source_updated=?,time_source=?,channel=?,writer=?,preview=?,parent_memory=CASE WHEN ?<>'' AND parent_memory='' THEN ? ELSE parent_memory END,thread_id=CASE WHEN ?<>'' AND thread_id='' THEN ? ELSE thread_id END,git_branch=CASE WHEN ?<>'' THEN ? ELSE git_branch END,git_head=CASE WHEN ?<>'' THEN ? ELSE git_head END,git_dirty=CASE WHEN ?<>'' OR ?>0 THEN ? ELSE git_dirty END,retention=CASE WHEN retention='ephemeral' THEN '' ELSE retention END,retention_reason=CASE WHEN retention='ephemeral' THEN '' ELSE retention_reason END,retention_at=CASE WHEN retention='ephemeral' THEN '' ELSE retention_at END WHERE id=?", m.Title, m.At, m.Count, body, hash, m.revision, fp, stamp(), m.URL, m.File, m.UpdatedAt, m.TimeSource, m.Channel, m.Writer, prevText, m.ParentMemory, m.ParentMemory, m.ThreadID, m.ThreadID, m.GitBranch, m.GitBranch, m.GitHead, m.GitHead, m.GitBranch, m.GitDirty, m.GitDirty, m.ID)
 		change.Updated++
 	}
 	if err != nil {
@@ -460,11 +468,11 @@ func reindex(tx *sql.Tx, m *Memory) error {
 	return err
 }
 
-const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer,tier,access_count,retention,retention_reason,auto_archived,space,space_locked"
+const fields = "id,title,source,project,kind,tags,at,saved,url,file,favorite,archived,count,fingerprint,first_saved,source_updated,time_source,channel,writer,tier,access_count,retention,retention_reason,auto_archived,space,space_locked,parent_memory,thread_id,git_branch,git_head,git_dirty"
 
 func (m *Meta) scan(row interface{ Scan(...any) error }, more ...any) error {
 	var tags string
-	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer, &m.Tier, &m.AccessCount, &m.Retention, &m.RetentionReason, &m.AutoArchived, &m.Space, &m.SpaceLocked}
+	cols := []any{&m.ID, &m.Title, &m.Source, &m.Project, &m.Kind, &tags, &m.At, &m.Saved, &m.URL, &m.File, &m.Favorite, &m.Archived, &m.Count, &m.key, &m.FirstSaved, &m.UpdatedAt, &m.TimeSource, &m.Channel, &m.Writer, &m.Tier, &m.AccessCount, &m.Retention, &m.RetentionReason, &m.AutoArchived, &m.Space, &m.SpaceLocked, &m.ParentMemory, &m.ThreadID, &m.GitBranch, &m.GitHead, &m.GitDirty}
 	if err := row.Scan(append(cols, more...)...); err != nil {
 		return err
 	}

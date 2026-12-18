@@ -132,8 +132,8 @@ docker compose down
 | `memory_overview` | 列出项目概况，或按 `project`/`workspace` 返回常用标签、最多 6 条已确认背景与 12 个主题名；传 `include_discussions=true` 可附带参考讨论组 |
 | `memory_search` | `manual` 支持 512 字主动检索；`auto` 限 200 字且须指定项目/工作区、最多返回 3 条，无充分证据返回空。支持 `source`、`channel` 过滤，命中助手提议且存在后续确认时附带 `user_reply_link` |
 | `memory_get` | 按 `id`、`seq`、`offset` 回读原文，支持 `before=1..4` 取前文与 `next` 分页 |
-| `memory_sessions` | 跨设备会话云盘目录：按最新同步时间确定性列出云端会话（支持按 `project` / `workspace` / `repo` / `source` / `device` / `query` 筛选），零模型门槛，拿到 `id` 后可直接调 `memory_resume` 或 `memory_get` |
-| `memory_resume` | 将记忆库中任意会话（支持传 `id` 或留空/`latest` 自动匹配）打包为跨端续聊上下文：一次返回进度摘要、关键结论、引用文件与最近原文摘录，供 Codex / Antigravity 接着继续 |
+| `memory_sessions` | 跨设备会话云盘目录：按最新同步时间确定性列出云端会话（支持 `project` / `workspace` / `repo` / `remote` / `source` / `device` / `exclude_device` / `other_devices_only` / `active_only` / `thread_id` / `query` 筛选），同时返回设备、Git 分支与关联计划文档标记 |
+| `memory_resume` | 将记忆库中任意会话（支持同 Agent 跨设备如公司 Antigravity → 家里 Antigravity，以及跨平台）打包为跨设备续聊上下文：一次返回进度摘要、Git 现场、关联 `task.md`/`implementation_plan.md`、关键结论与最近原文摘录，并自动串联续聊任务线 |
 | `memory_profile` | 读取用户的自我档案：已锁定/确认的原则（`principle`）、目标（`goal`）、偏好与行为模式（`pattern`）、待核对模型归纳及决策复盘统计 |
 | `memory_decision_brief` | 面向重大决策的综合证据包：一次返回现行原则底线、历史同类决策及踩坑/验证结果、跨时间立场演变、潜在冲突与反方线索及原文定位链接 |
 | `memory_review_decision` | 仅在用户明确要求记录历史决策结果或教训时调用：更新 `outcome_status`、`actual_outcome`、`lesson`，可选将教训升格为已锁定原则 |
@@ -155,7 +155,7 @@ python3 scripts/configure_hooks.py --port 17836
 
 `configure_hooks.py` 仅合并当前项目的 `.codex/hooks.json` 与 `.agents/hooks.json`，不修改全局配置。请在客户端核对并信任对应 Hook 后重载工作区：
 
-- **启动与按需语义召回**：`SessionStart` 注入项目核心记忆与近期跨端交接；云端模式内置本地 SWR 热缓存（命中 ~10ms 零阻塞，超 60s 后台异步刷新，会话同步后自动失效预热）与同轮重复 Hook 去重。`UserPromptSubmit` / `PreInvocation` 在本机模式下先做字面匹配、未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入）；在云端模式下仅在显式历史/决策/设计/续聊意图时发起远端查询，普通对话本地 ~10ms 直接放行，超时（本机 360ms / 云端 1800ms）或离线自动 fail-open 返回 `{}`。
+- **启动与按需语义召回**：`SessionStart` 注入项目核心记忆与设备感知的跨设备/跨端热交接（72h 跨设备窗口，含来源设备、Git 分支与关联计划文档标记，支持同 Agent 跨设备接棒与续聊链自动接管）；云端模式内置本地 SWR 热缓存（60s 内命中 ~10ms 零阻塞，超 60s 如休眠唤醒时优先 450ms 快速拉取新鲜跨设备交接并在超时后自动降级缓存与后台刷新）与同轮重复 Hook 去重。`UserPromptSubmit` / `PreInvocation` 在本机模式下先做字面匹配、未命中且启用向量时走项目小表 `insights` 的 Int8 内存语义匹配与防误触护栏（口语改写独立留出集 14/16，近似与无关题 0 误注入）；在云端模式下仅在显式历史/决策/设计/续聊意图时发起远端查询，普通对话本地 ~10ms 直接放行，超时（本机 360ms / 云端 1800ms）或离线自动 fail-open 返回 `{}`。
 - **异步采集、云端直推与零费本机 CLI 整理**：本机 `Stop` Hook 落盘队列由后台协程清洗入库；云端 `Stop` Hook 落盘后以短命后台任务异步直推当次会话至 `POST /api/sync/session`（不扫历史、无常驻进程，首次写入自动建项目并持久化绑定），实时会话默认静默 5 分钟防抖后整理，避免多轮对话重复消耗模型。在「记忆库设置 → 内容整理」切换为 **本机 CLI Worker** 后，云端不消耗外部整理 API，由已接入电脑上的 `codex` 或 `agy`（Antigravity CLI）自动领单、双端容错切换并回写（新设备通过 `curl -fsSL https://<域名>/install.sh | sh` 一键生效）；如需按项目补传历史会话，可按需运行 `verblore -sync -sync-once -mcp-client codex -server https://<域名> -workspace /项目绝对路径`。开启「自动整理与乐观合并」后，新记忆可直接生效并在「记忆库设置 → 自动记忆」中一键撤销。
 
 ---

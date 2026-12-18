@@ -148,6 +148,9 @@ func remoteMCP(workspace, platform, server string, port int, input io.Reader, ou
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Accept", "application/json, text/event-stream")
 			req.Header.Set("Authorization", "Bearer "+key)
+			if dev := localDeviceName(); dev != "" {
+				req.Header.Set(deviceHeaderName, dev)
+			}
 			resp, err = client.Do(req)
 			if err != nil {
 				return errors.New("无法连接 Verblore 服务")

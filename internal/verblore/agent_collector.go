@@ -691,7 +691,7 @@ func sessionPlans(event SpoolEvent, transcript, project string) []Memory {
 		return nil
 	}
 	var plans []Memory
-	for _, name := range []string{"implementation_plan.md", "design.md", "walkthrough.md"} {
+	for _, name := range []string{"task.md", "implementation_plan.md", "design.md", "walkthrough.md"} {
 		filename := filepath.Join(dir, name)
 		info, err := os.Lstat(filename)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
@@ -877,16 +877,89 @@ func allowedSyncFileExt(ext string) (int64, bool) {
 	return 0, false
 }
 
-// collectReferencedFiles inspects local file references mentioned in conversation
-// messages (and Antigravity user-uploaded files in the session brain directory),
-// reading safe, bounded files for attachment to the synced memory.
+// extractConversationParentID inspects the first few raw records of a local
+// transcript (before evidence stripping) to detect whether this session was
+// started from a Verblore resume bundle carrying a parent memory_id.
+func extractConversationParentID(file, client string) string {
+	f, err := os.Open(file)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	scan := bufio.NewScanner(f)
+	scan.Buffer(make([]byte, 32<<10), 4<<20)
+	var rawTexts []string
+	for scan.Scan() && len(rawTexts) < 6 {
+		line := strings.TrimSpace(scan.Text())
+		if line == "" {
+			continue
+		}
+		if !strings.Contains(line, "memory_id=") {
+			continue
+		}
+		var row object
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if client == "Codex" {
+			if p := obj(row["payload"]); p != nil {
+				if txt := messageText(p["content"]); txt != "" {
+					rawTexts = append(rawTexts, txt)
+				} else if txt := str(p["message"]); txt != "" {
+					rawTexts = append(rawTexts, txt)
+				}
+			}
+			continue
+		}
+		if txt := antigravityRowText(row); txt != "" {
+			rawTexts = append(rawTexts, txt)
+		} else if msg := obj(row["message"]); msg != nil {
+			if txt := messageText(msg["content"]); txt != "" {
+				rawTexts = append(rawTexts, txt)
+			}
+		}
+	}
+	return extractResumedParentID(rawTexts)
+}
+
+var sessionArtifactNames = []string{"task.md", "implementation_plan.md", "design.md", "walkthrough.md"}
+
+func isSessionArtifactPath(name, sourcePath string) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sourcePath)), "artifact/") {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, a := range sessionArtifactNames {
+		if lower == a {
+			return true
+		}
+	}
+	return false
+}
+
+// collectReferencedFiles inspects Antigravity session planning artifacts
+// (task.md, implementation_plan.md, design.md, walkthrough.md), local file
+// references mentioned in conversation messages, and user-uploaded files in
+// the session brain directory, reading safe, bounded files for attachment.
 func collectReferencedFiles(msgs []Message, client, session, transcriptPath, workspace, home string) ([]SyncFile, map[string]int64) {
-	candidates := extractLocalFilePaths(msgs)
+	var candidates []string
+	artifactRealToLogical := map[string]string{}
 	brainDir := ""
 	if client == "Antigravity" && transcriptPath != "" {
 		dir := filepath.Dir(filepath.Dir(filepath.Dir(transcriptPath)))
 		if filepath.Base(dir) == session {
 			brainDir = dir
+			// Prioritize core Antigravity planning artifacts so cross-device
+			// resume always has the latest task checklist and design plan.
+			for _, name := range sessionArtifactNames {
+				ap := filepath.Join(dir, name)
+				if info, err := os.Lstat(ap); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= 1<<20 {
+					candidates = append(candidates, ap)
+					if r, rerr := filepath.EvalSymlinks(ap); rerr == nil {
+						artifactRealToLogical[r] = "artifact/" + name
+					}
+				}
+			}
 			uploadDir := filepath.Join(dir, ".user_uploaded")
 			if entries, err := os.ReadDir(uploadDir); err == nil {
 				sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
@@ -898,6 +971,7 @@ func collectReferencedFiles(msgs []Message, client, session, transcriptPath, wor
 			}
 		}
 	}
+	candidates = append(candidates, extractLocalFilePaths(msgs)...)
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -957,8 +1031,12 @@ func collectReferencedFiles(msgs []Message, client, session, transcriptPath, wor
 		if err != nil || int64(len(data)) != info.Size() {
 			continue
 		}
+		logicalPath := filepath.ToSlash(filepath.Clean(cand))
+		if mapped, ok := artifactRealToLogical[real]; ok {
+			logicalPath = mapped
+		}
 		sf := SyncFile{
-			Path: filepath.ToSlash(filepath.Clean(cand)),
+			Path: logicalPath,
 			Name: filepath.Base(cand),
 			Data: data,
 		}

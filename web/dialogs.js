@@ -382,7 +382,13 @@ export async function showDialog(type, actions) {
           });
           if (seq !== loadSeq) return;
           const pills = [
+            b.device ? `设备：${b.device}` : '',
             `${b.project || '未分类'}`,
+            b.git_branch
+              ? `分支：${b.git_branch}${b.git_dirty ? `（${b.git_dirty}未提交）` : ''}`
+              : '',
+            b.artifacts?.length ? `含 ${b.artifacts.length} 份计划文档` : '',
+            b.thread_count > 1 ? `任务线第 ${b.thread_count} 段` : '',
             b.messages?.length
               ? `附带 ${b.messages.length}/${b.message_count} 条原文`
               : `仅摘要（共 ${b.message_count} 条）`,

@@ -26,14 +26,15 @@ CREATE TABLE IF NOT EXISTS sync_sources(
 `
 
 type Binding struct {
-	Root    string `json:"root"`
-	Project string `json:"project"`
-	Recall  bool   `json:"recall"`
-	Capture bool   `json:"capture"`
-	Extract bool   `json:"extract"`
-	Aliases string `json:"aliases"`
-	Result  string `json:"result,omitempty"`
-	EventAt string `json:"event_at,omitempty"`
+	Root       string `json:"root"`
+	Project    string `json:"project"`
+	Recall     bool   `json:"recall"`
+	Capture    bool   `json:"capture"`
+	Extract    bool   `json:"extract"`
+	Aliases    string `json:"aliases"`
+	Result     string `json:"result,omitempty"`
+	EventAt    string `json:"event_at,omitempty"`
+	RepoRemote string `json:"repo_remote,omitempty"`
 }
 type ProjectInfo struct {
 	Name   string `json:"name"`
@@ -44,6 +45,7 @@ type OverviewInput struct {
 	Project            string `json:"project,omitempty" jsonschema:"名称或别名"`
 	Workspace          string `json:"workspace,omitempty" jsonschema:"当前工作区的绝对路径。未匹配时不会猜测其他项目"`
 	Repo               string `json:"repo,omitempty" jsonschema:"可选，Git 仓库名，用于跨设备（macOS/Windows/Linux）对齐同一项目"`
+	Remote             string `json:"remote,omitempty" jsonschema:"可选，规范化 Git Remote 指纹（如 github.com/org/repo），跨操作系统精确对齐项目"`
 	IncludeDiscussions bool   `json:"include_discussions,omitempty" jsonschema:"仅在用户要求浏览项目相关讨论时开启。分组只供找原文，不能用作已确认结论。"`
 }
 type Overview struct {
@@ -120,7 +122,7 @@ func (s *Store) projectOverview(project string) ([]ProjectTopic, error) {
 }
 
 func (s *Store) bindings() ([]Binding, error) {
-	rows, err := s.db.Query("SELECT root,project,recall,capture,extract,aliases,result,event_at FROM bindings ORDER BY length(root) DESC")
+	rows, err := s.db.Query("SELECT root,project,recall,capture,extract,aliases,result,event_at,coalesce(repo_remote,'') FROM bindings ORDER BY length(root) DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +130,7 @@ func (s *Store) bindings() ([]Binding, error) {
 	items := []Binding{}
 	for rows.Next() {
 		var w Binding
-		if err = rows.Scan(&w.Root, &w.Project, &w.Recall, &w.Capture, &w.Extract, &w.Aliases, &w.Result, &w.EventAt); err != nil {
+		if err = rows.Scan(&w.Root, &w.Project, &w.Recall, &w.Capture, &w.Extract, &w.Aliases, &w.Result, &w.EventAt, &w.RepoRemote); err != nil {
 			return nil, err
 		}
 		items = append(items, w)
@@ -243,11 +245,16 @@ func (s *Store) bindWorkspaceMode(w Binding, keepBinding, allowRemote bool) erro
 		}
 	}
 	w.Project = strings.TrimSpace(w.Project)
-	_, err := s.db.Exec(`INSERT INTO bindings(root,project,recall,capture,extract,aliases) VALUES(?,?,?,?,?,?)
+	remote := strings.ToLower(strings.TrimSpace(w.RepoRemote))
+	if remote == "" && localExists {
+		remote = detectGitSnapshot(root, false).Remote
+	}
+	_, err := s.db.Exec(`INSERT INTO bindings(root,project,recall,capture,extract,aliases,repo_remote) VALUES(?,?,?,?,?,?,?)
  ON CONFLICT(root) DO UPDATE SET
  project=CASE WHEN ? THEN bindings.project ELSE excluded.project END,
  aliases=CASE WHEN ? THEN bindings.aliases ELSE excluded.aliases END,
- recall=excluded.recall,capture=excluded.capture,extract=excluded.extract`, root, w.Project, w.Recall, w.Capture, w.Extract, w.Aliases, keepBinding, keepBinding)
+ repo_remote=CASE WHEN excluded.repo_remote<>'' THEN excluded.repo_remote ELSE bindings.repo_remote END,
+ recall=excluded.recall,capture=excluded.capture,extract=excluded.extract`, root, w.Project, w.Recall, w.Capture, w.Extract, w.Aliases, remote, keepBinding, keepBinding)
 	if err == nil && s.rcache != nil {
 		s.rcache.clear()
 	}
@@ -261,6 +268,19 @@ func (s *Store) bindingFor(workspace string) (Binding, bool) {
 	ws, _ := s.bindings()
 	for _, w := range ws {
 		if pathUnder(w.Root, real) {
+			return w, true
+		}
+	}
+	return Binding{}, false
+}
+func (s *Store) bindingForRemote(remote string) (Binding, bool) {
+	fp := strings.ToLower(strings.TrimSpace(remote))
+	if fp == "" {
+		return Binding{}, false
+	}
+	ws, _ := s.bindings()
+	for _, w := range ws {
+		if strings.EqualFold(strings.TrimSpace(w.RepoRemote), fp) {
 			return w, true
 		}
 	}
@@ -289,6 +309,9 @@ func (s *Store) resolve(in OverviewInput) (string, error) {
 	var bound string
 	if in.Workspace != "" {
 		w, ok := s.bindingFor(in.Workspace)
+		if !ok && strings.TrimSpace(in.Remote) != "" {
+			w, ok = s.bindingForRemote(in.Remote)
+		}
 		if ok {
 			bound = w.Project
 			if requested == "" {
@@ -298,6 +321,10 @@ func (s *Store) resolve(in OverviewInput) (string, error) {
 			requested = repo
 		} else if !ok {
 			return "", nil
+		}
+	} else if requested == "" && strings.TrimSpace(in.Remote) != "" {
+		if w, ok := s.bindingForRemote(in.Remote); ok && w.Project != "" {
+			return w.Project, nil
 		}
 	}
 	if requested == "" {

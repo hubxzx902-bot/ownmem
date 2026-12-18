@@ -24,6 +24,7 @@ type setupOptions struct {
 	Port          int
 	Client        string
 	Workspace     string
+	Device        string
 	NoBrowser     bool
 	SkipLogin     bool
 	Binary        string
@@ -36,6 +37,7 @@ type setupOptions struct {
 type setupReport struct {
 	Origin         string
 	Binary         string
+	Device         string
 	Clients        []string
 	Files          []string
 	WorkerBackend  string
@@ -341,7 +343,15 @@ func runSetup(ctx context.Context, opts setupOptions) (setupReport, error) {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
-	report := setupReport{Origin: origin, Binary: binPath, Clients: targets}
+	deviceName := localDeviceName()
+	if dev := sanitizeDeviceName(opts.Device); dev != "" {
+		if saved, serr := saveLocalDeviceName(dev); serr == nil {
+			deviceName = saved
+		} else {
+			return setupReport{}, fmt.Errorf("保存设备名称失败: %w", serr)
+		}
+	}
+	report := setupReport{Origin: origin, Binary: binPath, Device: deviceName, Clients: targets}
 	for _, platform := range targets {
 		if !opts.SkipLogin {
 			adapter, e := adapterForServer(platform, opts.Server, opts.Port)
@@ -547,6 +557,7 @@ func renderInstallScript(origin string) string {
 	b.WriteString("SERVER=" + shellQuote(origin) + "\n")
 	b.WriteString("CLIENT=\"all\"\n")
 	b.WriteString("WORKSPACE=\"\"\n")
+	b.WriteString("DEVICE=\"\"\n")
 	b.WriteString("BIN_DIR=\"$HOME/.local/bin\"\n")
 	b.WriteString("REPO=\"" + defaultReleaseRepo + "\"\n")
 	b.WriteString("VERSION=\"latest\"\n")
@@ -556,6 +567,7 @@ func renderInstallScript(origin string) string {
   case "$1" in
     --client) CLIENT="$2"; shift 2 ;;
     --workspace) WORKSPACE="$2"; shift 2 ;;
+    --device) DEVICE="$2"; shift 2 ;;
     --bin-dir) BIN_DIR="$2"; shift 2 ;;
     --repo) REPO="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
@@ -563,7 +575,7 @@ func renderInstallScript(origin string) string {
     --no-worker) WORKER_BACKEND="off"; shift 1 ;;
     --no-browser) NO_BROWSER="-no-browser"; shift 1 ;;
     -h|--help)
-      echo "Usage: install.sh [--client codex|antigravity|all] [--workspace DIR] [--bin-dir DIR] [--worker-backend auto|codex|antigravity|off] [--no-worker] [--repo OWNER/REPO] [--version TAG] [--no-browser]"
+      echo "Usage: install.sh [--client codex|antigravity|all] [--device NAME] [--workspace DIR] [--bin-dir DIR] [--worker-backend auto|codex|antigravity|off] [--no-worker] [--repo OWNER/REPO] [--version TAG] [--no-browser]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -631,6 +643,9 @@ fi
 
 echo "正在完成授权与客户端接入 (${CLIENT})..."
 set -- -setup -server "$SERVER" -mcp-client "$CLIENT" -worker-backend "$WORKER_BACKEND"
+if [ -n "$DEVICE" ]; then
+  set -- "$@" -device "$DEVICE"
+fi
 if [ -n "$WORKSPACE" ]; then
   set -- "$@" -workspace "$WORKSPACE"
 fi
@@ -661,6 +676,7 @@ func renderPowerShellInstallScript(origin string) string {
 	b.WriteString("param(\r\n")
 	b.WriteString("  [string]$Server = " + psSingleQuote(origin) + ",\r\n")
 	b.WriteString("  [string]$Client = 'all',\r\n")
+	b.WriteString("  [string]$Device = '',\r\n")
 	b.WriteString("  [string]$Workspace = '',\r\n")
 	b.WriteString("  [string]$BinDir = (Join-Path $env:LOCALAPPDATA 'Verblore\\bin'),\r\n")
 	b.WriteString("  [string]$Repo = '" + defaultReleaseRepo + "',\r\n")
@@ -743,6 +759,7 @@ if ($userPath -notlike "*$BinDir*") {
 
 Write-Host "正在完成授权与客户端接入 ($Client)..."
 $setupArgs = @('-setup', '-server', $Server, '-mcp-client', $Client, '-worker-backend', $WorkerBackend)
+if ($Device) { $setupArgs += @('-device', $Device) }
 if ($Workspace) { $setupArgs += @('-workspace', $Workspace) }
 if ($NoBrowser) { $setupArgs += '-no-browser' }
 & $target @setupArgs
@@ -763,6 +780,9 @@ func servePowerShellInstallScript(auth *accessControl) http.HandlerFunc {
 func printSetupSummary(r setupReport) {
 	fmt.Printf("Verblore 接入完成：%s\n", r.Origin)
 	fmt.Printf("本机程序：%s\n", r.Binary)
+	if r.Device != "" {
+		fmt.Printf("本机设备名：%s（可用 -device <别名> 或 VERBLORE_DEVICE 修改）\n", r.Device)
+	}
 	fmt.Printf("已配置客户端：%s\n", strings.Join(r.Clients, ", "))
 	for _, f := range r.Files {
 		fmt.Printf("  - %s\n", f)

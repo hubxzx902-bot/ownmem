@@ -140,19 +140,39 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 	mux.HandleFunc("GET /api/handoffs/recent", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
+		if limit <= 0 {
+			limit = 6
+		}
 		window, _ := strconv.Atoi(q.Get("window"))
+		if window <= 0 {
+			window = 72
+		}
+		curDev := q.Get("current_device")
+		if curDev == "" {
+			curDev = requestDeviceFromContext(r.Context())
+		}
 		hs, err := s.recentHandoffs(r.Context(), base, HandoffQuery{
-			Project:       q.Get("project"),
-			ExcludeSource: q.Get("exclude_source"),
-			WindowHours:   window,
-			Limit:         limit,
+			Project:           q.Get("project"),
+			Workspace:         q.Get("workspace"),
+			Remote:            q.Get("remote"),
+			ExcludeSource:     q.Get("exclude_source"),
+			CurrentDevice:     curDev,
+			Device:            q.Get("device"),
+			ExcludeDevice:     q.Get("exclude_device"),
+			IncludeSuperseded: q.Get("include_superseded") == "1" || q.Get("include_superseded") == "true",
+			WindowHours:       window,
+			Limit:             limit,
 		})
 		if err != nil {
 			respond(w, nil, err)
 			return
 		}
 		suggestions, _ := s.suggestProjectAliases(r.Context())
-		respond(w, map[string]any{"handoffs": hs, "alias_suggestions": suggestions}, nil)
+		var devices []DeviceSyncStatus
+		if st, serr := s.syncStatus(r.Context()); serr == nil {
+			devices = st.Devices
+		}
+		respond(w, map[string]any{"handoffs": hs, "alias_suggestions": suggestions, "devices": devices}, nil)
 	})
 	mux.HandleFunc("POST /api/handoffs/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, true, s.dismissHandoff(r.PathValue("id")))
@@ -188,6 +208,9 @@ func (s *Store) automationAPI(mux *http.ServeMux, base string) {
 		if err := decode(w, r, &in); err != nil {
 			respond(w, nil, err)
 			return
+		}
+		if strings.TrimSpace(in.CurrentDevice) == "" {
+			in.CurrentDevice = requestDeviceFromContext(r.Context())
 		}
 		bundle, err := s.buildResumeBundle(r.Context(), base, in)
 		respond(w, bundle, err)

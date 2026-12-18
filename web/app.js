@@ -240,7 +240,7 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
         : [],
       showHandoffs
         ? api(
-            'handoffs/recent?limit=3&project=' + encodeURIComponent(project || ''),
+            'handoffs/recent?limit=8&window=72&project=' + encodeURIComponent(project || ''),
             'GET',
             undefined,
             controller.signal,
@@ -253,9 +253,11 @@ async function load(prefer = null, more = false, focusLink = false, revealProjec
     if (no !== searchNo) return;
     if (handoffData) {
       st.handoffs = handoffData.handoffs || [];
+      st.handoffDevices = handoffData.devices || [];
       st.aliasSuggestions = handoffData.alias_suggestions || [];
     } else if (!more) {
       st.handoffs = [];
+      st.handoffDevices = [];
       st.aliasSuggestions = [];
     }
     drawHandoffs();
@@ -538,6 +540,10 @@ async function perform(btn) {
       if (a === 'revise') return reviseFact(item, done);
       return reviewFact(item, btn.dataset.review, done);
     }
+    case 'handoff-device':
+      st.handoffDevice = btn.dataset.device || '';
+      drawHandoffs();
+      return;
     case 'resume-handoff':
       if (id) return showDialog('resume', { browse, afterChange, memory: { id } });
       return;

@@ -65,29 +65,43 @@ func initV7(db *sql.DB) error {
 }
 
 type Handoff struct {
-	Memory    string   `json:"memory"`
-	Project   string   `json:"project"`
-	Source    string   `json:"source"`
-	Title     string   `json:"title"`
-	Goal      string   `json:"goal"`
-	Decisions string   `json:"decisions,omitempty"`
-	NextSteps string   `json:"next_steps,omitempty"`
-	Keywords  []string `json:"keywords,omitempty"`
-	Origin    string   `json:"origin"`
-	UpdatedAt int64    `json:"updated_at"`
-	AgeText   string   `json:"age_text,omitempty"`
-	Link      string   `json:"link,omitempty"`
-	vectorKey string
+	Memory       string   `json:"memory"`
+	Project      string   `json:"project"`
+	Source       string   `json:"source"`
+	Device       string   `json:"device,omitempty"`
+	Title        string   `json:"title"`
+	Goal         string   `json:"goal"`
+	Decisions    string   `json:"decisions,omitempty"`
+	NextSteps    string   `json:"next_steps,omitempty"`
+	Keywords     []string `json:"keywords,omitempty"`
+	Origin       string   `json:"origin"`
+	UpdatedAt    int64    `json:"updated_at"`
+	AgeText      string   `json:"age_text,omitempty"`
+	Link         string   `json:"link,omitempty"`
+	GitBranch    string   `json:"git_branch,omitempty"`
+	GitHead      string   `json:"git_head,omitempty"`
+	GitDirty     int      `json:"git_dirty,omitempty"`
+	ParentMemory string   `json:"parent_memory,omitempty"`
+	ThreadID     string   `json:"thread_id,omitempty"`
+	ThreadCount  int      `json:"thread_count,omitempty"`
+	SupersededBy string   `json:"superseded_by,omitempty"`
+	Artifacts    []string `json:"artifacts,omitempty"`
+	vectorKey    string
 }
 
 type HandoffQuery struct {
-	Project       string `json:"project,omitempty"`
-	Workspace     string `json:"workspace,omitempty"`
-	ExcludeSource string `json:"exclude_source,omitempty"`
-	ExcludeMemory string `json:"exclude_memory,omitempty"`
-	Query         string `json:"query,omitempty"`
-	WindowHours   int    `json:"window_hours,omitempty"`
-	Limit         int    `json:"limit,omitempty"`
+	Project           string `json:"project,omitempty"`
+	Workspace         string `json:"workspace,omitempty"`
+	Remote            string `json:"remote,omitempty"`
+	ExcludeSource     string `json:"exclude_source,omitempty"`
+	CurrentDevice     string `json:"current_device,omitempty"`
+	Device            string `json:"device,omitempty"`
+	ExcludeDevice     string `json:"exclude_device,omitempty"`
+	ExcludeMemory     string `json:"exclude_memory,omitempty"`
+	IncludeSuperseded bool   `json:"include_superseded,omitempty"`
+	Query             string `json:"query,omitempty"`
+	WindowHours       int    `json:"window_hours,omitempty"`
+	Limit             int    `json:"limit,omitempty"`
 }
 
 type modelHandoff struct {
@@ -108,7 +122,7 @@ type AliasSuggestion struct {
 var (
 	handoffEvidenceTag    = regexp.MustCompile(`(?s)<(?:verblore|ownmem|supersleep)-evidence>.*?</(?:verblore|ownmem|supersleep)-evidence>`)
 	handoffNextStepCue    = regexp.MustCompile(`(?i)下一步|待办|待确认|待验证|接下来|计划|先做|后面|需要确认|还没|是否|\b(?:next|todo|tbd|follow[- ]?up|remaining)\b`)
-	handoffContinueIntent = regexp.MustCompile(`(?i)刚才|刚刚|接着|继续|上次|上一个|前面聊|刚刚聊|刚聊|刚才在|继续做|接上|交接|\b(?:continue|resume|earlier|just now|handoff|pick up)\b`)
+	handoffContinueIntent = regexp.MustCompile(`(?i)刚才|刚刚|接着|继续|上次|上一个|前面聊|刚刚聊|刚聊|刚才在|继续做|接上|交接|白天|昨晚|昨天|公司|家里|另一台|换电脑|接棒|\b(?:continue|resume|earlier|just now|handoff|pick up)\b`)
 	handoffPlatformCue    = regexp.MustCompile(`(?i)\b(gemini|chatgpt|codex|antigravity|claude|deepseek|notebooklm)\b`)
 )
 
@@ -274,8 +288,8 @@ func deriveHandoff(tx *sql.Tx, m *Memory) error {
 	var vkey string
 	_ = tx.QueryRow("SELECT vector_key FROM parts WHERE memory=? ORDER BY id DESC LIMIT 1", m.ID).Scan(&vkey)
 
-	_, err := tx.Exec(`INSERT INTO handoffs(memory,goal,decisions,next_steps,keywords,origin,vector_key,updated_at,dismissed)
- VALUES(?,?,?,?,?,'rule',?,?,0)
+	_, err := tx.Exec(`INSERT INTO handoffs(memory,goal,decisions,next_steps,keywords,origin,vector_key,updated_at,dismissed,git_branch,git_head,git_dirty)
+ VALUES(?,?,?,?,?,'rule',?,?,0,?,?,?)
  ON CONFLICT(memory) DO UPDATE SET
   goal=excluded.goal,
   decisions=excluded.decisions,
@@ -284,7 +298,10 @@ func deriveHandoff(tx *sql.Tx, m *Memory) error {
   origin='rule',
   vector_key=excluded.vector_key,
   updated_at=excluded.updated_at,
-  dismissed=0`, m.ID, goal, decisions, nextSteps, kwText, vkey, updatedAt)
+  dismissed=0,
+  git_branch=CASE WHEN excluded.git_branch<>'' THEN excluded.git_branch ELSE handoffs.git_branch END,
+  git_head=CASE WHEN excluded.git_head<>'' THEN excluded.git_head ELSE handoffs.git_head END,
+  git_dirty=CASE WHEN excluded.git_branch<>'' OR excluded.git_dirty>0 THEN excluded.git_dirty ELSE handoffs.git_dirty END`, m.ID, goal, decisions, nextSteps, kwText, vkey, updatedAt, m.GitBranch, m.GitHead, m.GitDirty)
 	return err
 }
 
@@ -388,12 +405,12 @@ func (s *Store) recentHandoffs(ctx context.Context, base string, q HandoffQuery)
 	if limit <= 0 {
 		limit = 3
 	}
-	if limit > 10 {
-		limit = 10
+	if limit > 20 {
+		limit = 20
 	}
 	project := strings.TrimSpace(q.Project)
-	if project == "" && strings.TrimSpace(q.Workspace) != "" {
-		if resolved, err := s.resolve(OverviewInput{Workspace: q.Workspace}); err == nil {
+	if project == "" && (strings.TrimSpace(q.Workspace) != "" || strings.TrimSpace(q.Remote) != "") {
+		if resolved, err := s.resolve(OverviewInput{Workspace: q.Workspace, Remote: q.Remote}); err == nil {
 			project = resolved
 		}
 	}
@@ -405,12 +422,26 @@ func (s *Store) recentHandoffs(ctx context.Context, base string, q HandoffQuery)
 	now := time.Now().UTC()
 	cutoff := now.Unix() - int64(windowHours)*3600
 	scCond, scArgs := scopeSQL(ctx)
+	extraCond := ""
+	if !q.IncludeSuperseded {
+		extraCond += " AND h.superseded_by=''"
+	}
 	qArgs := append([]any{cutoff}, scArgs...)
-	rows, err := s.db.QueryContext(ctx, `SELECT h.memory,m.project,m.source,m.title,h.goal,h.decisions,h.next_steps,h.keywords,h.origin,h.updated_at,h.vector_key,m.count
+	rows, err := s.db.QueryContext(ctx, `SELECT h.memory,m.project,m.source,
+ coalesce(nullif(h.device,''), (SELECT sr.device FROM sync_receipts sr WHERE sr.memory_id=h.memory ORDER BY sr.created_at DESC LIMIT 1), ''),
+ m.title,h.goal,h.decisions,h.next_steps,h.keywords,h.origin,h.updated_at,h.vector_key,m.count,
+ coalesce(nullif(h.git_branch,''), m.git_branch, ''),
+ coalesce(nullif(h.git_head,''), m.git_head, ''),
+ CASE WHEN h.git_dirty>0 THEN h.git_dirty ELSE m.git_dirty END,
+ coalesce(m.parent_memory,''),
+ coalesce(m.thread_id,''),
+ coalesce(h.superseded_by,''),
+ CASE WHEN m.thread_id<>'' THEN (SELECT count(*) FROM memories mt WHERE mt.thread_id=m.thread_id AND mt.archived=0) ELSE 0 END,
+ coalesce((SELECT group_concat(mf.name, ',') FROM memory_files mf WHERE mf.memory=h.memory AND (mf.source_path LIKE 'artifact/%' OR lower(mf.name) IN ('task.md','implementation_plan.md','design.md','walkthrough.md'))), '')
  FROM handoffs h JOIN memories m ON m.id=h.memory
- WHERE m.archived=0 AND h.dismissed=0 AND h.updated_at>=?`+scCond+`
+ WHERE m.archived=0 AND h.dismissed=0 AND h.updated_at>=?`+extraCond+scCond+`
   AND NOT (EXISTS(SELECT 1 FROM bindings b WHERE b.project=m.project) AND NOT EXISTS(SELECT 1 FROM bindings b WHERE b.project=m.project AND b.recall=1))
- ORDER BY h.updated_at DESC LIMIT 60`, qArgs...)
+ ORDER BY h.updated_at DESC LIMIT 80`, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -421,20 +452,37 @@ func (s *Store) recentHandoffs(ctx context.Context, base string, q HandoffQuery)
 		score float64
 	}
 	var cands []candidate
+	wantDevice := sanitizeDeviceName(q.Device)
+	exclDevice := sanitizeDeviceName(q.ExcludeDevice)
+	curDevice := sanitizeDeviceName(q.CurrentDevice)
 	for rows.Next() {
 		var h Handoff
-		var kwRaw string
+		var kwRaw, artRaw string
 		var msgCount int
-		if err = rows.Scan(&h.Memory, &h.Project, &h.Source, &h.Title, &h.Goal, &h.Decisions, &h.NextSteps, &kwRaw, &h.Origin, &h.UpdatedAt, &h.vectorKey, &msgCount); err != nil {
+		if err = rows.Scan(&h.Memory, &h.Project, &h.Source, &h.Device, &h.Title, &h.Goal, &h.Decisions, &h.NextSteps, &kwRaw, &h.Origin, &h.UpdatedAt, &h.vectorKey, &msgCount, &h.GitBranch, &h.GitHead, &h.GitDirty, &h.ParentMemory, &h.ThreadID, &h.SupersededBy, &h.ThreadCount, &artRaw); err != nil {
 			return nil, err
 		}
 		if q.ExcludeMemory != "" && h.Memory == q.ExcludeMemory {
+			continue
+		}
+		if wantDevice != "" && !strings.EqualFold(h.Device, wantDevice) {
+			continue
+		}
+		if exclDevice != "" && h.Device != "" && strings.EqualFold(h.Device, exclDevice) {
 			continue
 		}
 		if privateText(h.Goal + " " + h.Decisions + " " + h.NextSteps) {
 			continue
 		}
 		h.Keywords = splitHandoffKeywords(kwRaw)
+		if artRaw != "" {
+			for _, a := range strings.Split(artRaw, ",") {
+				a = strings.TrimSpace(a)
+				if a != "" && !slices.Contains(h.Artifacts, a) {
+					h.Artifacts = append(h.Artifacts, a)
+				}
+			}
+		}
 		h.AgeText = formatAgeText(h.UpdatedAt, now)
 		seq := 0
 		if msgCount > 0 {
@@ -451,8 +499,14 @@ func (s *Store) recentHandoffs(ctx context.Context, base string, q HandoffQuery)
 		} else if h.Project == defaultProject {
 			sc += 0.4
 		}
+		if curDevice != "" && h.Device != "" && !strings.EqualFold(h.Device, curDevice) {
+			sc += 2.2
+		}
 		if q.ExcludeSource != "" && !strings.EqualFold(h.Source, q.ExcludeSource) {
 			sc += 1.4
+		}
+		if len(h.Artifacts) > 0 {
+			sc += 0.35
 		}
 		if h.Origin == "model" {
 			sc += 0.25
@@ -524,21 +578,32 @@ func (s *Store) recentHandoffs(ctx context.Context, base string, q HandoffQuery)
 	return out, nil
 }
 
-// matchHookHandoffs selects concise recent cross-tool handoffs for SessionStart
-// or PrePrompt hooks without ever running raw full-text scans or blocking LLMs.
+// matchHookHandoffs selects concise recent cross-tool or cross-device handoffs
+// for SessionStart or PrePrompt hooks without ever running raw full-text scans
+// or blocking LLMs.
 func (s *Store) matchHookHandoffs(ctx context.Context, base, project, client, query string, startup bool) ([]Handoff, bool, error) {
-	return s.matchHookHandoffsWithVec(ctx, base, project, client, query, startup, &sharedQueryVec{})
+	return s.matchHookHandoffsForDevice(ctx, base, project, client, "", query, startup, &sharedQueryVec{})
 }
 
 func (s *Store) matchHookHandoffsWithVec(ctx context.Context, base, project, client, query string, startup bool, vecCache *sharedQueryVec) ([]Handoff, bool, error) {
+	return s.matchHookHandoffsForDevice(ctx, base, project, client, "", query, startup, vecCache)
+}
+
+func (s *Store) matchHookHandoffsForDevice(ctx context.Context, base, project, client, currentDevice, query string, startup bool, vecCache *sharedQueryVec) ([]Handoff, bool, error) {
 	family := s.projectFamily(project)
 	now := time.Now().UTC()
+	curDevice := sanitizeDeviceName(currentDevice)
 	if startup {
+		winHours := 12
+		if curDevice != "" {
+			winHours = 72
+		}
 		cands, err := s.recentHandoffs(ctx, base, HandoffQuery{
 			Project:       project,
 			ExcludeSource: client,
-			WindowHours:   12,
-			Limit:         6,
+			CurrentDevice: curDevice,
+			WindowHours:   winHours,
+			Limit:         8,
 		})
 		if err != nil || len(cands) == 0 {
 			return nil, false, err
@@ -546,17 +611,19 @@ func (s *Store) matchHookHandoffsWithVec(ctx context.Context, base, project, cli
 		var out []Handoff
 		crossAdded := false
 		for _, h := range cands {
-			// SessionStart focuses on cross-tool continuity (switching from another platform).
-			if strings.EqualFold(h.Source, client) {
+			isCrossPlatform := !strings.EqualFold(h.Source, client)
+			isCrossDevice := curDevice != "" && h.Device != "" && !strings.EqualFold(h.Device, curDevice)
+			// SessionStart surfaces cross-device handoffs (even on the same Agent,
+			// e.g. office Antigravity -> home Antigravity) as well as cross-tool
+			// handoffs, while skipping same-device same-tool noise.
+			if !isCrossPlatform && !isCrossDevice {
 				continue
 			}
 			sameProj := slices.ContainsFunc(family, func(p string) bool { return strings.EqualFold(p, h.Project) })
 			ageSec := now.Unix() - h.UpdatedAt
 			if sameProj {
 				out = append(out, h)
-			} else if !crossAdded && ageSec <= 2*3600 {
-				// Include at most one fresh cross-project/uncategorized handoff
-				// from another platform within the last 2 hours.
+			} else if !crossAdded && h.Project == defaultProject && ((isCrossDevice && ageSec <= 12*3600) || (isCrossPlatform && ageSec <= 2*3600)) {
 				out = append(out, h)
 				crossAdded = true
 			}
@@ -579,13 +646,14 @@ func (s *Store) matchHookHandoffsWithVec(ctx context.Context, base, project, cli
 	}
 	windowHours := 72
 	if continueCue {
-		windowHours = 24
+		windowHours = 48
 	}
 	cands, err := s.recentHandoffs(ctx, base, HandoffQuery{
 		Project:       project,
 		ExcludeSource: client,
+		CurrentDevice: curDevice,
 		WindowHours:   windowHours,
-		Limit:         10,
+		Limit:         12,
 	})
 	if err != nil || len(cands) == 0 {
 		return nil, false, err
@@ -617,18 +685,19 @@ func (s *Store) matchHookHandoffsWithVec(ctx context.Context, base, project, cli
 		}
 		sameProj := slices.ContainsFunc(family, func(p string) bool { return strings.EqualFold(p, h.Project) })
 		otherClient := !strings.EqualFold(h.Source, client)
+		otherDevice := curDevice != "" && h.Device != "" && !strings.EqualFold(h.Device, curDevice)
 		ageSec := now.Unix() - h.UpdatedAt
 
 		matched := false
 		sem := false
 		sc := lit
-		if shared >= 2 || (shared >= 1 && (sameProj || continueCue || platformHint != "")) {
+		if shared >= 2 || (shared >= 1 && (sameProj || continueCue || platformHint != "" || otherDevice)) {
 			matched = true
-		} else if sim >= 0.68 || (sim >= 0.62 && (sameProj || continueCue)) {
+		} else if sim >= 0.68 || (sim >= 0.62 && (sameProj || continueCue || otherDevice)) {
 			matched = true
 			sem = true
 			sc += sim * 3.0
-		} else if continueCue && (platformHint != "" || (otherClient && ageSec <= 4*3600) || (sameProj && ageSec <= 12*3600)) {
+		} else if continueCue && (platformHint != "" || (otherDevice && ageSec <= 48*3600) || (otherClient && ageSec <= 4*3600) || (sameProj && ageSec <= 12*3600)) {
 			matched = true
 			sc += 1.0
 		}
@@ -637,6 +706,9 @@ func (s *Store) matchHookHandoffsWithVec(ctx context.Context, base, project, cli
 		}
 		if sameProj {
 			sc += 1.5
+		}
+		if otherDevice {
+			sc += 1.2
 		}
 		if otherClient {
 			sc += 0.8
@@ -682,11 +754,24 @@ func formatHandoffSummary(h Handoff) string {
 
 func handoffLine(h Handoff, primaryFamily []string) string {
 	meta := "近期交接"
+	if h.Device != "" {
+		meta += " · 来自 " + h.Device
+	}
 	if h.Source != "" {
 		meta += " · " + h.Source
 	}
 	if h.Project != "" && (len(primaryFamily) == 0 || !slices.ContainsFunc(primaryFamily, func(p string) bool { return strings.EqualFold(p, h.Project) })) {
 		meta += " · " + h.Project
+	}
+	if h.GitBranch != "" {
+		branchMeta := "分支 " + h.GitBranch
+		if h.GitDirty > 0 {
+			branchMeta += fmt.Sprintf("(%d未提交)", h.GitDirty)
+		}
+		meta += " · " + branchMeta
+	}
+	if len(h.Artifacts) > 0 {
+		meta += " · 含 " + strings.Join(h.Artifacts[:min(2, len(h.Artifacts))], "/")
 	}
 	if h.AgeText != "" {
 		meta += " · " + h.AgeText
